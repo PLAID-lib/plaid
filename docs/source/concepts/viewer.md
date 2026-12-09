@@ -246,8 +246,8 @@ steps. Changing the plotted field starts a new Grow-only range. A fixed limit
 must be finite and the minimum must stay below the maximum; an invalid entry
 leaves the last valid color scale in use and shows an error.
 
-Use the sun/moon button in the top toolbar to switch between day (default)
-and night mode. 
+Use the sun/moon button in the top toolbar to switch between night (default)
+and day mode.
 
 ## Explore Globals across splits
 

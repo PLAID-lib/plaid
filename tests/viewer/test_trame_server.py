@@ -33,7 +33,7 @@ def headless_trame_view(monkeypatch: pytest.MonkeyPatch) -> None:
                 ScalarVisibilityOff=lambda: None,
             )
             self.scalar_bar = types.SimpleNamespace(SetVisibility=lambda _value: None)
-            self.dark_mode = False
+            self.dark_mode = True
 
         def set_theme(self, dark: bool) -> None:
             self.dark_mode = dark
@@ -788,8 +788,8 @@ def test_day_night_toggle_updates_scene_and_ui(tmp_path, monkeypatch):
     assert "mdi-weather-night" in template
     assert "dark_mode = !dark_mode" in template
     assert "aria-label" in template
-    assert server.state.dark_mode is False
-    for dark in (True, False):
+    assert server.state.dark_mode is True
+    for dark in (False, True):
         server.state.dark_mode = dark
         server.state.flush()
         assert pipeline.dark_mode is dark

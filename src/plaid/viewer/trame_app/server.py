@@ -989,7 +989,7 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
 
         self._current_dataset = None
         self.camera_initialized = False
-        self.set_theme(False)
+        self.set_theme(True)
 
     def set_theme(self, dark: bool) -> None:
         """Adapt neutral scene/annotation colors without changing field colors."""
@@ -1216,7 +1216,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     dataset_ids = local_dataset_ids + hub_dataset_ids
 
     # --- Default state ----------------------------------------------------
-    state.setdefault("dark_mode", False)
+    state.setdefault("dark_mode", True)
     # Datasets root panel. ``allow_root_change`` gates the UI on the
     # client: when False, the panel is hidden so a public deployment can
     # pin the root from the CLI (``--datasets-root /data
@@ -3100,7 +3100,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         _apply_user_filter()
 
     @state.change("dark_mode")
-    def _on_theme(dark_mode: bool = False, **_: object) -> None:
+    def _on_theme(dark_mode: bool = True, **_: object) -> None:
         pipeline.set_theme(bool(dark_mode))
         _update_view(server, ctrl)
 
