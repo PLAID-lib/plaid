@@ -989,6 +989,18 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
 
         self._current_dataset = None
         self.camera_initialized = False
+        self.set_theme(False)
+
+    def set_theme(self, dark: bool) -> None:
+        """Adapt neutral scene/annotation colors without changing field colors."""
+        background = (0.12, 0.12, 0.14) if dark else (0.96, 0.96, 0.97)
+        foreground = (0.94, 0.94, 0.95) if dark else (0.12, 0.12, 0.14)
+        self.renderer.SetBackground(*background)
+        self.scalar_bar.GetTitleTextProperty().SetColor(*foreground)
+        self.scalar_bar.GetLabelTextProperty().SetColor(*foreground)
+        for axis in ("X", "Y", "Z"):
+            caption = getattr(self.axes_actor, f"Get{axis}AxisCaptionActor2D")()
+            caption.GetCaptionTextProperty().SetColor(*foreground)
 
     def load(self, cgns_path: Path) -> None:
         """Load a new CGNS/series file without moving the current camera."""
@@ -1204,6 +1216,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     dataset_ids = local_dataset_ids + hub_dataset_ids
 
     # --- Default state ----------------------------------------------------
+    state.setdefault("dark_mode", False)
     # Datasets root panel. ``allow_root_change`` gates the UI on the
     # client: when False, the panel is hidden so a public deployment can
     # pin the root from the CLI (``--datasets-root /data
@@ -3086,6 +3099,11 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
             return
         _apply_user_filter()
 
+    @state.change("dark_mode")
+    def _on_theme(dark_mode: bool = False, **_: object) -> None:
+        pipeline.set_theme(bool(dark_mode))
+        _update_view(server, ctrl)
+
     @state.change("field", "cmap", "show_edges", "iso_contour")
     def _on_view_params(**_: object) -> None:
         _apply_pipeline()
@@ -3340,7 +3358,9 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
 
     # --- UI ---------------------------------------------------------------
 
-    with SinglePageWithDrawerLayout(server) as layout:
+    with SinglePageWithDrawerLayout(
+        server, theme=("dark_mode ? 'dark' : 'light'",)
+    ) as layout:
         layout.title.set_text("Dataset Viewer")
 
         with layout.drawer as drawer:
@@ -3901,6 +3921,17 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         # Indeterminate progress bar shown under the app bar while a sample
         # or time step is being loaded on the server.
         with layout.toolbar:
+            v3.VBtn(
+                icon=("dark_mode ? 'mdi-weather-sunny' : 'mdi-weather-night'",),
+                title=("dark_mode ? 'Switch to day mode' : 'Switch to night mode'",),
+                aria_label=(
+                    "dark_mode ? 'Switch to day mode' : 'Switch to night mode'",
+                ),
+                aria_pressed=("dark_mode",),
+                click="dark_mode = !dark_mode",
+                variant="text",
+                classes="mr-2",
+            )
             # Small chip in the toolbar that advertises whether the
             # current dataset is streamed from the Hugging Face Hub (the
             # sample slider is then forward-only) or browsed from a

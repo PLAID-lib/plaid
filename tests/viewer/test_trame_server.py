@@ -33,6 +33,10 @@ def headless_trame_view(monkeypatch: pytest.MonkeyPatch) -> None:
                 ScalarVisibilityOff=lambda: None,
             )
             self.scalar_bar = types.SimpleNamespace(SetVisibility=lambda _value: None)
+            self.dark_mode = False
+
+        def set_theme(self, dark: bool) -> None:
+            self.dark_mode = dark
 
     class HeadlessRemoteView(html.Div):
         """Keep the trame UI tree without registering a VTK render window."""
@@ -179,6 +183,9 @@ def test_sample_change_preserves_closest_time(
         def load(self, _path: Path) -> None:
             """Replace the reader but retain camera state."""
             self.reader = Reader()
+
+        def set_theme(self, dark: bool) -> None:
+            """Accept theme changes in state-only tests."""
 
         def update(self, **_kwargs: object) -> None:
             """Accept a pipeline update."""
@@ -665,6 +672,9 @@ def test_color_range_controls_follow_field_and_reject_invalid_limits(
             )
             self.scalar_bar = types.SimpleNamespace(SetVisibility=lambda _value: None)
 
+        def set_theme(self, dark: bool) -> None:
+            """Accept theme changes in state-only tests."""
+
         def update(self, **kwargs: object) -> None:
             """Record the scalar limits selected by the server."""
             applied.append(kwargs["color_range"])
@@ -751,6 +761,42 @@ def test_color_range_ui_has_independent_limits_and_modes(
 
 
 @pytest.mark.usefixtures("headless_trame_view")
+def test_day_night_toggle_updates_scene_and_ui(tmp_path, monkeypatch):
+    from trame import app  # noqa: PLC0415
+
+    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
+    from plaid.viewer.services import (  # noqa: PLC0415
+        ParaviewArtifactService,
+        PlaidDatasetService,
+    )
+    from plaid.viewer.trame_app import server as module  # noqa: PLC0415
+
+    get_server = app.get_server
+    monkeypatch.setattr(
+        app, "get_server", lambda **kwargs: get_server(name="theme-toggle", **kwargs)
+    )
+    pipeline = module._VtkPipeline()
+    monkeypatch.setattr(module, "_VtkPipeline", lambda: pipeline)
+    frames = []
+    monkeypatch.setattr(module, "_update_view", lambda *_: frames.append(True))
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    server = module.build_server(service, ParaviewArtifactService(service, tmp_path))
+    server.state.ready()
+    template = server.state["trame__template_main"]
+    assert ':theme="dark_mode ?' in template
+    assert "mdi-weather-sunny" in template
+    assert "mdi-weather-night" in template
+    assert "dark_mode = !dark_mode" in template
+    assert "aria-label" in template
+    assert server.state.dark_mode is False
+    for dark in (True, False):
+        server.state.dark_mode = dark
+        server.state.flush()
+        assert pipeline.dark_mode is dark
+    assert len(frames) >= 2
+
+
+@pytest.mark.usefixtures("headless_trame_view")
 def test_iso_contour_switch_reaches_the_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -787,6 +833,9 @@ def test_iso_contour_switch_reaches_the_pipeline(
                 ScalarVisibilityOff=lambda: None,
             )
             self.scalar_bar = types.SimpleNamespace(SetVisibility=lambda _value: None)
+
+        def set_theme(self, dark: bool) -> None:
+            """Accept theme changes in state-only tests."""
 
         def update(self, **kwargs: object) -> None:
             applied.append(kwargs["iso_contour"])

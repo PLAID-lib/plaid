@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (ParaView plugin) expose a second, time-synchronized Globals table output on the experimental VTK Sample reader, using `h5py` to read Sample global values.
 - (docs) document individual Sample export and loading in ParaView, reader dependencies, and the experimental VTK reader's hierarchy differences and CGNS compatibility limitations.
 - (dataset-viewer) add an **Iso contour** switch that limits the colormap to 9 color bands, to visualize the iso contours of the field.
+- (dataset-viewer) add a day/night mode toggle (sun/moon button in the toolbar) that switches the interface, 3D background, scalar legend text and orientation axis labels together; field colormaps and the camera are unchanged, and the selection is shared by the clients connected to the viewer session.
 - (dataset-viewer) add independent **Min** and **Max** color scale limits, each with a **Dynamic** (default), **Fix** or **Grow only** mode; invalid fixed limits keep the last valid scale and show an error.
 - (dataset-viewer) expose individual vector components (e.g. `U_x`, `U_y`) alongside vector magnitude in **Field to plot**, with signed component color ranges and VTK's artificial 2D padding component hidden.
 - (dataset-viewer) add a **Compare individual splits** switch to generate stacked skrub reports per split, with tabs synchronized across reports; turn it off to return to the global report.
