@@ -221,11 +221,6 @@ step, or the latest error.
 
 ### Configure 3D rendering
 
-Use the sun/moon button in the top toolbar to switch between day (default)
-and night mode. The interface, 3D background, scalar legend text, and orientation
-axis labels adapt together; field colormaps and the camera are unchanged. The
-selection lasts for the current viewer session and is shared by connected clients.
-
 The **3D Rendering options** card appears when a base is selected. Choose a
 **Field to plot** to color the 3D view.
 
@@ -250,6 +245,9 @@ minimum or highest maximum encountered while moving between samples and time
 steps. Changing the plotted field starts a new Grow-only range. A fixed limit
 must be finite and the minimum must stay below the maximum; an invalid entry
 leaves the last valid color scale in use and shows an error.
+
+Use the sun/moon button in the top toolbar to switch between day (default)
+and night mode. 
 
 ## Explore Globals across splits
 
