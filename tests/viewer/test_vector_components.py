@@ -113,3 +113,125 @@ def test_component_ranges_follow_new_timestep():
     array.SetComponent(0, 0, -8)
     array.Modified()
     assert srv._compute_field_range(grid, "U_x", "point") == (-8, 1)
+
+
+def _add_scalars(attributes, names, values=(3.0, 4.0, 12.0), count=3):
+    for name, value in zip(names, values, strict=True):
+        array = numpy_to_vtk(np.full(count, value), deep=True)
+        array.SetName(name)
+        attributes.AddArray(array)
+
+
+@pytest.mark.parametrize(
+    "names,label",
+    [
+        (
+            ("DisplacementX_error", "DisplacementY_error", "DisplacementZ_error"),
+            "Displacement_error (norm)",
+        ),
+        (("U_X_error", "U_Y_error", "U_Z_error"), "U_error (norm)"),
+        (("stress_x_mean", "stress_y_mean", "stress_z_mean"), "stress_mean (norm)"),
+        (("XVelocity", "YVelocity", "ZVelocity"), "Velocity (norm)"),
+        (("VelocityX", "VelocityY", "VelocityZ"), "Velocity (norm)"),
+        (("X", "Y", "Z"), "Vector (norm)"),
+    ],
+)
+def test_internal_axis_triplets(names, label):
+    grid = _dataset()
+    _add_scalars(grid.GetPointData(), names)
+    fields, _ = srv._list_point_and_cell_fields(grid)
+    assert set(names).issubset(fields)
+    assert label in fields
+    assert srv._compute_field_range(grid, label, "point") == (13, 13)
+    display = srv._with_named_vector(grid, label, "point")
+    assert display.GetPointData().GetArray(label).GetRange(-1) == (13, 13)
+    assert grid.GetPointData().GetArray(label) is None
+    grid.GetPointData().GetArray(names[0]).FillComponent(0, 0)
+    assert srv._compute_field_range(grid, label, "point") == pytest.approx(
+        (160**0.5, 160**0.5)
+    )
+
+
+def test_triplets_require_same_block_and_association():
+    blocks = vtk.vtkMultiBlockDataSet()
+    first, second = _dataset(), _dataset()
+    _add_scalars(first.GetPointData(), ("U_X_err",), (3.0,))
+    _add_scalars(second.GetPointData(), ("U_Y_err", "U_Z_err"), (4.0, 12.0))
+    _add_scalars(first.GetCellData(), ("U_Y_err", "U_Z_err"), (4.0, 12.0), count=1)
+    blocks.SetBlock(0, first)
+    blocks.SetBlock(1, second)
+    assert all(
+        "U_err (norm)" not in fields
+        for fields in srv._list_point_and_cell_fields(blocks)
+    )
+    _add_scalars(second.GetPointData(), ("U_X_err",), (3.0,))
+    assert srv._compute_field_range(blocks, "U_err (norm)", "point") == (13, 13)
+    display = srv._with_named_vector(blocks, "U_err (norm)", "point")
+    assert display.GetBlock(0).GetPointData().GetArray("U_err (norm)") is None
+    assert display.GetBlock(1).GetPointData().GetArray("U_err (norm)") is not None
+
+
+@pytest.mark.parametrize(
+    "names",
+    [
+        ("extra", "eytra", "eztra"),  # letters inside words are not axes
+        ("U_X", "U_Y", "U_z"),  # inconsistent case
+        ("U_X", "U_Y", "V_Z"),  # different stems
+    ],
+)
+def test_unrelated_names_are_not_grouped(names):
+    grid = _dataset()
+    _add_scalars(grid.GetPointData(), names)
+    assert srv._named_vector_groups(grid.GetPointData()) == {}
+
+
+def test_native_norm_name_and_ambiguous_groups_are_preserved():
+    grid = _dataset()
+    data = grid.GetPointData()
+    _add_scalars(data, ("U_X_error", "U_Y_error", "U_Z_error"))
+    _add_scalars(data, ("U_error (norm)",), (42.0,))
+    assert srv._compute_field_range(grid, "U_error (norm)", "point") == (42, 42)
+    assert srv._named_vector_groups(data) == {}
+    data.RemoveArray("U_error (norm)")
+    _add_scalars(data, ("U_x_error", "U_y_error", "U_z_error"))
+    assert srv._named_vector_groups(data) == {}
+
+
+def test_mismatched_triplet_sizes_are_not_grouped():
+    grid = _dataset()
+    _add_scalars(grid.GetPointData(), ("U_X", "U_Y", "U_Z"))
+    grid.GetPointData().GetArray("U_Z").SetNumberOfTuples(2)
+    assert srv._named_vector_groups(grid.GetPointData()) == {}
+
+
+@pytest.mark.parametrize("association", ["point", "cell"])
+def test_virtual_norm_reaches_geometry_mapper(association):
+    grid = _dataset()
+    data = grid.GetPointData() if association == "point" else grid.GetCellData()
+    _add_scalars(
+        data,
+        ("U_X_error", "U_Y_error", "U_Z_error"),
+        count=3 if association == "point" else 1,
+    )
+    blocks = vtk.vtkMultiBlockDataSet()
+    blocks.SetBlock(0, grid)
+    producer = vtk.vtkTrivialProducer()
+    producer.SetOutput(blocks)
+    pipeline = srv._VtkPipeline.__new__(srv._VtkPipeline)
+    pipeline.reader = producer
+    pipeline.mapper = vtk.vtkCompositePolyDataMapper()
+    pipeline.actor = vtk.vtkActor()
+    pipeline.scalar_bar = vtk.vtkScalarBarActor()
+    pipeline.update(
+        field="U_error (norm)",
+        association=association,
+        cmap="viridis",
+        show_edges=False,
+        color_range=(0, 13),
+    )
+    assert pipeline.mapper.GetArrayName() == "U_error (norm)"
+    assert pipeline.lut.GetVectorMode() == 0
+    output = pipeline.mapper.GetInput()
+    attrs = output.GetPointData() if association == "point" else output.GetCellData()
+    assert attrs.GetArray("U_error (norm)").GetRange(-1) == (13, 13)
+    assert data.GetArray("U_error (norm)") is None

@@ -745,6 +745,101 @@ def _apply_base_selection(reader, active_bases: list[str]) -> None:
         reader.Update()
 
 
+def _named_vector_groups(attributes) -> dict[str, tuple[str, str, str]]:
+    """Find scalar XYZ triplets differing only at an axis token.
+
+    Accept standalone axis tokens and CamelCase boundaries, including internal
+    tokens (``U_X_error``, ``DisplacementX_error``, ``XVelocity``). Require all
+    three axes, identical spelling elsewhere, and matching tuple counts. Never
+    replace native arrays or infer vectors from arbitrary letters within words.
+    """
+    names = {
+        attributes.GetArrayName(i)
+        for i in range(attributes.GetNumberOfArrays())
+        if attributes.GetArray(i) is not None
+        and attributes.GetArray(i).GetNumberOfComponents() == 1
+    }
+    candidates: dict[str, set[tuple[str, str, str]]] = {}
+    for name in sorted(names):
+        for index, char in enumerate(name):
+            if char not in "Xx":
+                continue
+            before, after = name[:index], name[index + 1 :]
+            left_boundary = not before or not before[-1].isalnum()
+            right_boundary = not after or not after[0].isalnum()
+            token = left_boundary and right_boundary
+            camel = char == "X" and (
+                (
+                    bool(before)
+                    and before[-1].islower()
+                    and (right_boundary or after[0].isupper())
+                )
+                or (left_boundary and bool(after) and after[0].isupper())
+            )
+            if not (token or camel):
+                continue
+            axes = "XYZ" if char == "X" else "xyz"
+            components = tuple(before + axis + after for axis in axes)
+            if not all(component in names for component in components):
+                continue
+            if (
+                len({attributes.GetArray(c).GetNumberOfTuples() for c in components})
+                != 1
+            ):
+                continue
+            stem = before + after
+            if before and after and before[-1] == after[0] and not before[-1].isalnum():
+                stem = before + after[1:]
+            stem = stem.strip("_-. ") or "Vector"
+            label = f"{stem} (norm)"
+            if attributes.GetAbstractArray(label) is None:
+                candidates.setdefault(label, set()).add(components)
+    return {
+        label: next(iter(groups))
+        for label, groups in candidates.items()
+        if len(groups) == 1
+    }
+
+
+def _named_vector_array(attributes, label):
+    """Build a float vector from scalar components for the current frame."""
+    import numpy as np  # noqa: PLC0415
+    from vtk.util.numpy_support import numpy_to_vtk, vtk_to_numpy  # noqa: PLC0415
+
+    components = _named_vector_groups(attributes).get(label)
+    if components is None:
+        return None
+    values = np.column_stack(
+        [
+            vtk_to_numpy(attributes.GetArray(name)).astype(float, copy=False)
+            for name in components
+        ]
+    )
+    array = numpy_to_vtk(values, deep=True)
+    array.SetName(label)
+    return array
+
+
+def _with_named_vector(dataset, field, association):
+    """Make a shallow display copy with one virtual vector; never edit input."""
+    if dataset is None:
+        return None
+    result = dataset.NewInstance()
+    result.ShallowCopy(dataset)
+    if hasattr(dataset, "GetNumberOfBlocks"):
+        for index in range(dataset.GetNumberOfBlocks()):
+            result.SetBlock(
+                index, _with_named_vector(dataset.GetBlock(index), field, association)
+            )
+        return result
+    getter = "GetPointData" if association == "point" else "GetCellData"
+    if hasattr(dataset, getter):
+        array = _named_vector_array(getattr(dataset, getter)(), field)
+        if array is not None:
+            getattr(result, getter)().AddArray(array)
+    return result
+
+
 def _field_array_options(attributes) -> dict[str, tuple[str, int]]:
     """Map selectable field names to source arrays and component indices.
 
@@ -770,6 +865,8 @@ def _field_array_options(attributes) -> dict[str, tuple[str, int]]:
                 continue
             label = label or str(component)
             options.setdefault(f"{name}_{label}", (name, component))
+    for label in _named_vector_groups(attributes):
+        options.setdefault(label, (label, -1))
     return options
 
 
@@ -848,6 +945,10 @@ def _compute_field_range(
             return
         array_name, component = selection
         arr = data.GetArray(array_name)
+        if arr is None:
+            arr = _named_vector_array(data, array_name)
+        if arr is None:
+            return
         r = arr.GetRange(component)
         lo = min(lo, r[0])
         hi = max(hi, r[1])
@@ -1010,6 +1111,15 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
         import vtk  # noqa: PLC0415
 
         pipeline_output = self.reader.GetOutputPort()
+        if field is not None:
+            # Add derived arrays before geometry extraction, preserving block
+            # boundaries and keeping the reader's data/files untouched.
+            display = _with_named_vector(
+                self.reader.GetOutputDataObject(0), field, association
+            )
+            producer = vtk.vtkTrivialProducer()
+            producer.SetOutput(display)
+            pipeline_output = producer.GetOutputPort()
 
         geom = vtk.vtkCompositeDataGeometryFilter()
         geom.SetInputConnection(pipeline_output)

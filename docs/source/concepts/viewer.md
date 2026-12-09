@@ -234,6 +234,18 @@ or `point:U_y` for the signed y component. The artificial zero component
 added by VTK for 2D vectors is hidden. Components without names use zero-based
 numeric suffixes. The source arrays and dataset files are unchanged.
 
+Separate scalar X/Y/Z fields also expose a virtual **`(norm)`** entry when
+only an axis token differs between their names. Tokens may appear at the
+beginning, middle, or end: `U_X_error` / `U_Y_error` / `U_Z_error` produce
+`U_error (norm)`, while `DisplacementX_error` / `DisplacementY_error` /
+`DisplacementZ_error` produce `Displacement_error (norm)`. Standalone `x/y/z`
+tokens and CamelCase axis boundaries are supported; arbitrary letters inside
+words are not interpreted as axes. All three components must exist in the same
+block and point/cell association with matching lengths and consistent case.
+Ambiguous groups are skipped and existing fields take precedence. The norm is
+`sqrt(X**2 + Y**2 + Z**2)` for the current frame; original components remain
+selectable, and no derived field is written to disk.
+
 The same card also contains the colormap, edge visibility, iso contour, and
 camera reset controls described in [Rendering options](#rendering-options).
 
