@@ -3358,9 +3358,8 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
 
     # --- UI ---------------------------------------------------------------
 
-    with SinglePageWithDrawerLayout(
-        server, theme=("dark_mode ? 'dark' : 'light'",)
-    ) as layout:
+    with SinglePageWithDrawerLayout(server) as layout:
+        layout.root.theme = ("dark_mode ? 'dark' : 'light'",)
         layout.title.set_text("Dataset Viewer")
 
         with layout.drawer as drawer:
