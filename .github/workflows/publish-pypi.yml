@@ -80,19 +80,17 @@ jobs:
         run: |
           uv build --wheel --sdist
 
-      # Transition period: the same package is also published under its
-      # legacy name "pyplaid". The project name is patched on the runner only;
-      # the version is forced because the patch makes the git tree dirty,
-      # which would otherwise produce a ".devN+g<hash>" version.
+      # Transition period: "pyplaid" is also published, as an empty alias that
+      # only depends on "plaid" at the same version. A single distribution owns
+      # the "plaid" module, so installing or uninstalling "pyplaid" next to
+      # "plaid" never breaks an environment.
       # TODO: remove this step and "Publish pyplaid to PyPI" once users have migrated.
-      - name: Build legacy pyplaid wheels (and sdist)
+      - name: Build pyplaid alias (wheel and sdist)
         env:
-          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.verify-version.outputs.package_ver }}
+          PACKAGE_VER: ${{ steps.verify-version.outputs.package_ver }}
         run: |
-          sed -i 's/^name = "plaid"$/name = "pyplaid"/' pyproject.toml
-          grep -q '^name = "pyplaid"$' pyproject.toml
-          uv build --wheel --sdist --out-dir dist-pyplaid
-          git checkout -- pyproject.toml
+          uv run python .github/scripts/make_pyplaid_alias.py "$PACKAGE_VER" "$RUNNER_TEMP/pyplaid-alias"
+          uv build "$RUNNER_TEMP/pyplaid-alias" --wheel --sdist --out-dir dist-pyplaid
 
       - name: Publish plaid to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1

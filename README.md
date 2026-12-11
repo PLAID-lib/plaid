@@ -13,10 +13,10 @@
   <a href="https://github.com/PLAID-lib/plaid/commits/main"><img alt="Last Commit" src="https://img.shields.io/github/last-commit/PLAID-lib/plaid/main"></a>
   <br>
   <a href="https://anaconda.org/conda-forge/plaid"><img alt="Conda Version" src="https://anaconda.org/conda-forge/plaid/badges/version.svg"></a>
-  <a href="https://pypi.org/project/pyplaid/"><img alt="PyPI Version" src="https://img.shields.io/pypi/v/pyplaid.svg"></a>
+  <a href="https://pypi.org/project/plaid/"><img alt="PyPI Version" src="https://img.shields.io/pypi/v/plaid.svg"></a>
   <a href="https://packages.spack.io/package.html?name=py-plaid"><img alt="Spack Version" src="https://img.shields.io/spack/v/py-plaid"></a>
   <a href="https://github.com/PLAID-lib/plaid"><img alt="Platform" src="https://img.shields.io/badge/platform-POSIX-blue"></a>
-  <a href="https://github.com/PLAID-lib/plaid"><img alt="Python Version" src="https://img.shields.io/pypi/pyversions/pyplaid"></a>
+  <a href="https://github.com/PLAID-lib/plaid"><img alt="Python Version" src="https://img.shields.io/pypi/pyversions/plaid"></a>
   <br>
   <a href="https://github.com/PLAID-lib/plaid/blob/main/LICENSE.txt"><img alt="License" src="https://anaconda.org/conda-forge/plaid/badges/license.svg"></a>
   <a href="https://github.com/PLAID-lib/plaid"><img alt="GitHub Stars" src="https://img.shields.io/github/stars/PLAID-lib/plaid?style=social"></a>
@@ -73,13 +73,21 @@ To use the library, the simplest way is to install it from the packages availabl
   pip install plaid
   ```
 
-  The package was previously published on PyPI as `pyplaid`. It is still
-  published under that name during a transition period, but `plaid` is the
-  name to use from now on. Both install the same `plaid` module, so do not
-  install them side by side; to migrate an existing environment:
+  The package was previously published on PyPI as `pyplaid`. During a
+  transition period, `pyplaid` is still published as an empty alias that
+  only installs `plaid` at the same version. Replace `pyplaid` with `plaid`
+  in your requirements.
+
+  If `pyplaid` < 1.1 is already installed, upgrading it with pip removes the
+  `plaid` module (`ModuleNotFoundError: No module named 'plaid'`). Uninstall
+  it first:
   ```bash
   pip uninstall pyplaid
   pip install plaid
+  ```
+  or repair an environment where this already happened with:
+  ```bash
+  pip install --force-reinstall --no-deps plaid
   ```
 
 - on Spack for Linux, macOS, and Windows:
