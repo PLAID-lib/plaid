@@ -5,10 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.1.0] - 2026-12-11
 
 ### Added
 
+- (plaid-tools) add `subset`, `merge`, and `partition` commands for local datasets. They write a new dataset without modifying sources and can convert the output to CGNS, Hugging Face Datasets, or Zarr. Problem definitions are not copied because split names and sample indices can change.
+- (dataset-viewer) explore Globals across local dataset splits at the first or last time step, with interactive plots, sample selection, CSV exports, and skrub reports. Selected sample IDs can be copied into a problem definition.
+- (public API) expose dataset initialization, Hub downloads, and dataset metadata and problem-definition helpers directly from `plaid`.
 - (dataset-viewer/docker) add a Docker image and Compose configuration for running `plaid-viewer` with headless CPU rendering, a non-root user, and read-only dataset mounts; include usage documentation and a GitHub Actions smoke test for HTTP startup and CGNS sample rendering.
 - (ParaView plugin) add a Sample JSON reader that works with the self-contained plugin without PLAID installed, and an optional Sample directory reader using `Sample.load_from_dir`. Both readers support timestamp navigation and structured, unstructured, or multiblock output.
 - (ParaView plugin) add an experimental `PlaidSampleVTKReader` that reads Sample directories or their `meshes` subdirectories through VTK's native CGNS reader without PLAID or pyCGNS. It uses physical timestamps for nearest-timestep navigation and returns native VTK multiblock output, leaving the existing PLAID directory reader unchanged.
@@ -20,13 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) add a **Compare individual splits** switch to generate stacked skrub reports per split, with tabs synchronized across reports; turn it off to return to the global report.
 - (ParaView plugin) support direct CGNS-tree/VTK conversion, including VTK-to-CGNS export, CGNS hierarchy and tag preservation, and bulk connectivity conversion for uniform fixed-size unstructured grids. The self-contained plugin bundle can be written to a caller-provided directory.
 - (storage/writer) add optional `sample_callback` to `save_to_disk`, invoked once per sample right after it is written to disk as `sample_callback(split_name, index, sample_path)`. This lets callers process samples one by one once written instead of waiting for the whole dataset. Currently supported for the `cgns` backend, including parallel writing (`num_proc > 1`), where the callback runs inside the worker processes and must be picklable and process-safe.
-- (python env) add python 3.14 support
+- (python env) add Python 3.14 support.
+- (examples) add a finite-element example with integration-point (Gauss point) field data.
 - (dataset-viewer) add an **Open in ParaView** button for local datasets: it serves the selected dataset through a loopback-only `plaid-serve` data API on the first available port in 8081–8090 and launches ParaView with the PLAID plugin, keeping the server alive until ParaView exits. The ParaView executable is read from `PARAVIEW_EXEC` (default `paraview`).
 - (docs) generate the viewer screenshots from a synthetic dataset (`docs/source/images/generate_viewer_images.py`) and embed an interactive skrub report, built with the documentation, in the viewer page.
 - (types) integrate beartype runtime type checking and improve type annotations across the package, including structural protocols for service dependencies and runtime-safe NumPy array aliases.
 
 ### Changed
 
+- (python env) raise the minimum supported Python version to 3.11.5; Python 3.11.0–3.11.4 are no longer supported.
+- (dataset-viewer) require Trame 4.
 - (types) public functions and methods now check their arguments and return values at runtime with beartype: a call with a wrong type (e.g. a `str` where a `Sample` is expected) raises `beartype.roar.BeartypeCallHintViolation` instead of failing later or silently. `int` stays accepted where `float` is expected.
 - (dataset-viewer) hide the **Open in ParaView** desktop launcher, its tooltip and status message when `--disable-root-change` is used for server deployments without a desktop.
 - (plaidcheck/problem_definition) support multiple subsplits per problem-definition split.
@@ -38,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- (dataset-viewer) allow the viewer to start when the datasets root contains no datasets.
+- (sample) let `Sample.get_physical_dim()` resolve the physical dimension across multiple bases when they agree.
+- (CGNS) resolve family names and tags within each zone when converting trees for CGNS compatibility.
 - (dataset-viewer) discard extracted Globals when the time step changes, so plots, CSV exports and skrub reports never mix time steps.
 - (dataset-viewer) discover bases and paths in CGNS-backed datasets.
 - (dataset-viewer) render the selected colormap (viridis, plasma, ...) instead of a rainbow hue ramp, and color the **Show edges** switch so its state is visible.
@@ -46,6 +55,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (tests/cli) make `test_run_server_until_process_exits_starts_and_stops_server` independent of thread scheduling: `serve_forever` runs in a background thread and may be recorded after `server_close`, which made the test fail on CI.
 - (sample) fix `Sample.add_tree` keeping the source `Time/TimeValues` when a tree is reused at another time step: every inserted base now gets the insertion time, so the second step no longer overwrites the first on save/load.
 - (sample) fix `Sample.summarize()` to show each global's value at its own time step instead of using the default time. Multi-step summaries label each Scalars entry with its timestamp.
+
+### Security
+
+- (development dependencies) lock Soup Sieve to 4.1.4 and remove the older 2.x resolution for Python versions below 3.11.5.
 
 ## [1.0.0] - 2026-07-07
 
@@ -344,6 +357,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Migration from [GitLab](https://gitlab.com/drti/plaid).
 
+[1.1.0]: https://github.com/PLAID-lib/plaid/compare/1.0.0...1.1.0
 [1.0.0]: https://github.com/PLAID-lib/plaid/compare/0.1.15...1.0.0
 [0.1.15]: https://github.com/PLAID-lib/plaid/compare/0.1.14...0.1.15
 [0.1.14]: https://github.com/PLAID-lib/plaid/compare/0.1.13...0.1.14
