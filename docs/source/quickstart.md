@@ -11,13 +11,23 @@ To use the library, the simplest way is to install it from the packages availabl
 
 - on PyPI for Linux:
   ```bash
-  pip install pyplaid
+  pip install plaid
   ```
 
   If you manage your project with uv, you can instead run:
   ```bash
-  uv add pyplaid
+  uv add plaid
   ```
+
+  !!! warning "Migrating from `pyplaid`"
+      The package was previously published on PyPI as `pyplaid`. It is still
+      published under that name during a transition period, but `plaid` is the
+      name to use from now on. Both install the same `plaid` module, so do not
+      install them side by side; to migrate an existing environment:
+      ```bash
+      pip uninstall pyplaid
+      pip install plaid
+      ```
 
 - on Spack for Linux, macOS, and Windows:
   ```bash

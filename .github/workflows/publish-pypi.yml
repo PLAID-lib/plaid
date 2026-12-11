@@ -60,18 +60,48 @@ jobs:
       - name: Check if version already on PyPI
         run: |
           PACKAGE_VER="${{ steps.verify-version.outputs.package_ver }}"
-          echo "🔍 Checking PyPI for pyplaid==$PACKAGE_VER"
-          if curl --silent --fail "https://pypi.org/pypi/pyplaid/$PACKAGE_VER/json" > /dev/null; then
-            echo "❌ Version $PACKAGE_VER already exists on PyPI"
+          MISSING_COUNT=0
+          # TODO: drop "pyplaid" once the transition to "plaid" is over.
+          for DIST_NAME in plaid pyplaid; do
+            echo "🔍 Checking PyPI for $DIST_NAME==$PACKAGE_VER"
+            if curl --silent --fail "https://pypi.org/pypi/$DIST_NAME/$PACKAGE_VER/json" > /dev/null; then
+              echo "⚠️ $DIST_NAME==$PACKAGE_VER already exists on PyPI"
+            else
+              MISSING_COUNT=$((MISSING_COUNT + 1))
+            fi
+          done
+          if [ "$MISSING_COUNT" -eq 0 ]; then
+            echo "❌ Version $PACKAGE_VER already exists on PyPI for all distributions"
             exit 1
           fi
-          echo "✅ Version $PACKAGE_VER not found on PyPI, safe to publish."
+          echo "✅ Version $PACKAGE_VER missing on PyPI for at least one distribution, safe to publish."
 
       - name: Build wheels (and sdist)
         run: |
           uv build --wheel --sdist
 
-      - name: Publish to PyPI
+      # Transition period: the same package is also published under its
+      # legacy name "pyplaid". The project name is patched on the runner only;
+      # the version is forced because the patch makes the git tree dirty,
+      # which would otherwise produce a ".devN+g<hash>" version.
+      # TODO: remove this step and "Publish pyplaid to PyPI" once users have migrated.
+      - name: Build legacy pyplaid wheels (and sdist)
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ steps.verify-version.outputs.package_ver }}
+        run: |
+          sed -i 's/^name = "plaid"$/name = "pyplaid"/' pyproject.toml
+          grep -q '^name = "pyplaid"$' pyproject.toml
+          uv build --wheel --sdist --out-dir dist-pyplaid
+          git checkout -- pyproject.toml
+
+      - name: Publish plaid to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+          skip-existing: true
+
+      - name: Publish pyplaid to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pyplaid
+          skip-existing: true

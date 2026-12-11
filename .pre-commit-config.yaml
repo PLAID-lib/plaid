@@ -27,3 +27,9 @@ repos:
         entry: python .pre_commit_hooks/check_patterns.py
         language: system
         types: [python]
+
+      - id: check-uv-lock
+        name: uv.lock public index check
+        entry: python .pre_commit_hooks/check_uv_lock.py
+        language: system
+        files: ^uv\.lock$

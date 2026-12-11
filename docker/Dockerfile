@@ -18,7 +18,7 @@ COPY src/plaid ./src/plaid
 # release version with --build-arg PLAID_VERSION=... when appropriate.
 ARG PLAID_VERSION=0.0.0+docker
 RUN --mount=type=cache,target=/root/.cache/uv \
-    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PYPLAID=${PLAID_VERSION} \
+    SETUPTOOLS_SCM_PRETEND_VERSION_FOR_PLAID=${PLAID_VERSION} \
     uv sync --locked --no-dev --extra viewer --no-editable
 
 FROM python:3.12-slim-bookworm AS runtime

@@ -43,4 +43,4 @@ dependencies:
   - trame-vuetify
   - pip
   - pip:
-    - pyplaid@git+https://github.com/PLAID-lib/plaid.git@BinderSupport
+    - plaid@git+https://github.com/PLAID-lib/plaid.git@BinderSupport
