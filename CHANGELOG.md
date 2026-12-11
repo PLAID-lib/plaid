@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- (packaging) the PyPI distribution is renamed from `pyplaid` to `plaid`. `pyplaid` is still published with identical content during a transition period; migrate with `pip uninstall pyplaid && pip install plaid`. Do not install both in the same environment.
+- (packaging) the PyPI distribution is renamed from `pyplaid` to `plaid`. During a transition period, `pyplaid` is still published as an empty alias that depends on `plaid` at the same version; replace `pyplaid` with `plaid` in your requirements.
 - (python env) raise the minimum supported Python version to 3.11.5; Python 3.11.0–3.11.4 are no longer supported.
 - (dataset-viewer) require Trame 4.
 - (types) public functions and methods now check their arguments and return values at runtime with beartype: a call with a wrong type (e.g. a `str` where a `Sample` is expected) raises `beartype.roar.BeartypeCallHintViolation` instead of failing later or silently. `int` stays accepted where `float` is expected.
