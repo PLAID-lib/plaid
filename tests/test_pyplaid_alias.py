@@ -35,6 +35,35 @@ def test_alias_pins_plaid_and_mirrors_root_metadata(tmp_path):
     assert (out_dir / "LICENSE.txt").is_file()
 
 
+def test_alias_mirrors_all_authors():
+    generator = _load_generator()
+    root = {
+        "project": {
+            "requires-python": ">=3.11",
+            "authors": [
+                {"name": "Safran", "email": "a@example.com"},
+                {"name": 'Jane "J" Doe'},
+            ],
+        }
+    }
+
+    alias = tomllib.loads(generator.render_pyproject("1.2.3", root))["project"]
+
+    assert alias["authors"] == root["project"]["authors"]
+    assert alias["license"] == "BSD-3-Clause"
+    assert alias["license-files"] == ["LICENSE.txt"]
+
+
+def test_alias_readme_documents_upgrade_from_full_copy(tmp_path):
+    generator = _load_generator()
+    out_dir = generator.write_alias("1.2.3", tmp_path / "alias")
+    readme = (out_dir / "README.md").read_text()
+
+    assert "plaid==1.2.3" in readme
+    assert "pip uninstall pyplaid" in readme
+    assert "pip install --force-reinstall --no-deps plaid" in readme
+
+
 def test_alias_ships_no_code(tmp_path):
     generator = _load_generator()
     out_dir = generator.write_alias("1.2.3", tmp_path / "alias")

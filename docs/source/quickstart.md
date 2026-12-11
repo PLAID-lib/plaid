@@ -22,8 +22,20 @@ To use the library, the simplest way is to install it from the packages availabl
   !!! warning "Migrating from `pyplaid`"
       The package was previously published on PyPI as `pyplaid`. During a
       transition period, `pyplaid` is still published as an empty alias that
-      only installs `plaid` at the same version, so existing installs keep
-      working. Replace `pyplaid` with `plaid` in your requirements.
+      only installs `plaid` at the same version. Replace `pyplaid` with `plaid`
+      in your requirements.
+
+      If `pyplaid` < 1.1 is already installed, upgrading it with pip removes
+      the `plaid` module (`ModuleNotFoundError: No module named 'plaid'`).
+      Uninstall it first:
+      ```bash
+      pip uninstall pyplaid
+      pip install plaid
+      ```
+      or repair an environment where this already happened with:
+      ```bash
+      pip install --force-reinstall --no-deps plaid
+      ```
 
 - on Spack for Linux, macOS, and Windows:
   ```bash
