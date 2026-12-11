@@ -60,18 +60,46 @@ jobs:
       - name: Check if version already on PyPI
         run: |
           PACKAGE_VER="${{ steps.verify-version.outputs.package_ver }}"
-          echo "🔍 Checking PyPI for pyplaid==$PACKAGE_VER"
-          if curl --silent --fail "https://pypi.org/pypi/pyplaid/$PACKAGE_VER/json" > /dev/null; then
-            echo "❌ Version $PACKAGE_VER already exists on PyPI"
+          MISSING_COUNT=0
+          # TODO: drop "pyplaid" once the transition to "plaid" is over.
+          for DIST_NAME in plaid pyplaid; do
+            echo "🔍 Checking PyPI for $DIST_NAME==$PACKAGE_VER"
+            if curl --silent --fail "https://pypi.org/pypi/$DIST_NAME/$PACKAGE_VER/json" > /dev/null; then
+              echo "⚠️ $DIST_NAME==$PACKAGE_VER already exists on PyPI"
+            else
+              MISSING_COUNT=$((MISSING_COUNT + 1))
+            fi
+          done
+          if [ "$MISSING_COUNT" -eq 0 ]; then
+            echo "❌ Version $PACKAGE_VER already exists on PyPI for all distributions"
             exit 1
           fi
-          echo "✅ Version $PACKAGE_VER not found on PyPI, safe to publish."
+          echo "✅ Version $PACKAGE_VER missing on PyPI for at least one distribution, safe to publish."
 
       - name: Build wheels (and sdist)
         run: |
           uv build --wheel --sdist
 
-      - name: Publish to PyPI
+      # Transition period: "pyplaid" is also published, as an empty alias that
+      # only depends on "plaid" at the same version. A single distribution owns
+      # the "plaid" module, so installing or uninstalling "pyplaid" next to
+      # "plaid" never breaks an environment.
+      # TODO: remove this step and "Publish pyplaid to PyPI" once users have migrated.
+      - name: Build pyplaid alias (wheel and sdist)
+        env:
+          PACKAGE_VER: ${{ steps.verify-version.outputs.package_ver }}
+        run: |
+          uv run python .github/scripts/make_pyplaid_alias.py "$PACKAGE_VER" "$RUNNER_TEMP/pyplaid-alias"
+          uv build "$RUNNER_TEMP/pyplaid-alias" --wheel --sdist --out-dir dist-pyplaid
+
+      - name: Publish plaid to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
         with:
           packages-dir: dist
+          skip-existing: true
+
+      - name: Publish pyplaid to PyPI
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist-pyplaid
+          skip-existing: true

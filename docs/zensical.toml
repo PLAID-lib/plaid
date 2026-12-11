@@ -217,8 +217,8 @@ name = "PLAID on GitHub"
 
 [[project.extra.social]]
 icon = "simple/pypi"
-link = "https://pypi.org/project/pyplaid/"
-name = "pyplaid on PyPI"
+link = "https://pypi.org/project/plaid/"
+name = "plaid on PyPI"
 
 [[project.extra.social]]
 icon = "simple/anaconda"

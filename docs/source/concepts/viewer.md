@@ -14,7 +14,7 @@ plaid-viewer
 ```
 
 The viewer needs the optional `viewer` dependencies (`pip install
-"pyplaid[viewer]"`). From a `uv`-managed development checkout, use
+"plaid[viewer]"`). From a `uv`-managed development checkout, use
 `uv run plaid-viewer` instead.
 
 You can also start directly from a local datasets folder:

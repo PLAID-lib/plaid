@@ -16,7 +16,7 @@ version you are upgrading *from*. For the exhaustive, change-by-change history,
 see the [`CHANGELOG.md`](https://github.com/PLAID-lib/plaid/blob/main/CHANGELOG.md).
 
 !!! tip "Upgrade incrementally"
-    If you are several versions behind, pin `pyplaid`, upgrade one step at a
+    If you are several versions behind, pin `plaid` (formerly `pyplaid`), upgrade one step at a
     time, and run your test suite between steps. The last release of the `0.x`
     series is **`0.1.15`**; the sections below describe the jump from `0.1.x` to
     `1.0.0`.

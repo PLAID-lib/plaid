@@ -51,12 +51,14 @@ class _ArtifactLayout:
 
 
 def _plaid_version() -> str:
-    try:
-        from importlib.metadata import PackageNotFoundError, version
+    # Read the version from the package itself rather than from the
+    # distribution metadata: PLAID is distributed under both "plaid" and the
+    # legacy "pyplaid" names.
+    from plaid import version
 
-        return version("pyplaid")
-    except PackageNotFoundError:
+    if not version.__version__ or version.__version__ == "None":
         return "unknown"
+    return version.__version__
 
 
 def _build_cache_key(

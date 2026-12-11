@@ -184,11 +184,16 @@ def test_functional_wrapper_creates_artifact(tmp_path: Path, ref: SampleRef) -> 
     assert artifact.cgns_path.exists()
 
 
+def test_plaid_version_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    import plaid.version
+
+    monkeypatch.setattr(plaid.version, "__version__", "1.2.3")
+    assert _plaid_version() == "1.2.3"
+
+
 def test_plaid_version_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
-    import importlib.metadata
+    import plaid.version
 
-    def raise_not_found(_name: str) -> str:
-        raise importlib.metadata.PackageNotFoundError
-
-    monkeypatch.setattr(importlib.metadata, "version", raise_not_found)
+    # ``plaid.version`` falls back to "None" when ``_version.py`` is missing.
+    monkeypatch.setattr(plaid.version, "__version__", "None")
     assert _plaid_version() == "unknown"
