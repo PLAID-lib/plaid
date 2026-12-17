@@ -90,11 +90,51 @@ def test_process_is_alive_uses_windows_probe(monkeypatch: pytest.MonkeyPatch) ->
 
 def test_sweep_orphans_ignores_non_dirs_and_non_matching_names(tmp_path: Path) -> None:
     (tmp_path / "plain-file").write_text("x")
+    (tmp_path / "plaid-viewer-999999-deadbeefcafe").write_text("x")
     keep = tmp_path / "not-plaid-viewer"
     keep.mkdir()
     assert sweep_orphans(tmp_path / "missing") == []
     assert sweep_orphans(tmp_path) == []
     assert keep.exists()
+
+
+def test_sweep_orphans_does_not_stat_unrelated_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Shared temp roots can hold entries the current user cannot stat
+    # (e.g. another user's ``/tmp/magick-*`` on a cluster login node).
+    (tmp_path / "magick-not-ours").mkdir()
+    original_is_dir = Path.is_dir
+
+    def is_dir(self: Path) -> bool:
+        if self.name.startswith("magick-"):
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    assert sweep_orphans(tmp_path) == []
+
+
+def test_sweep_orphans_skips_unreadable_matching_entries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(cache_mod, "_process_is_alive", lambda _pid: False)
+    unreadable = tmp_path / "plaid-viewer-999998-deadbeefcafe"
+    unreadable.mkdir()
+    victim = tmp_path / "plaid-viewer-999999-deadbeefcafe"
+    victim.mkdir()
+    original_is_dir = Path.is_dir
+
+    def is_dir(self: Path) -> bool:
+        if self == unreadable:
+            raise PermissionError(13, "Permission denied", str(self))
+        return original_is_dir(self)
+
+    monkeypatch.setattr(Path, "is_dir", is_dir)
+    removed = sweep_orphans(tmp_path)
+    assert removed == [victim]
+    assert unreadable.exists()
+    assert not victim.exists()
 
 
 def test_cache_runs_orphan_sweep_and_close_is_idempotent(
