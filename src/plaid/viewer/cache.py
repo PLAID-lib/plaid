@@ -87,10 +87,16 @@ def sweep_orphans(temp_root: Path | None = None) -> list[Path]:
     if not root.is_dir():
         return removed
     for entry in root.iterdir():
-        if not entry.is_dir():
-            continue
+        # Match the name first: the temp root is often shared with other users
+        # (e.g. ``/tmp`` on HPC login nodes), so never stat unrelated entries.
         match = _EPHEMERAL_PATTERN.match(entry.name)
         if match is None:
+            continue
+        try:
+            if not entry.is_dir():
+                continue
+        except OSError as exc:
+            logger.debug("Skipping unreadable temp entry %s: %s", entry, exc)
             continue
         pid = int(match.group("pid"))
         if _process_is_alive(pid):

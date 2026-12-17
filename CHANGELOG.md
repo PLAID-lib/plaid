@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
+
 ## [1.1.0] - 2026-12-11
 
 ### Added
