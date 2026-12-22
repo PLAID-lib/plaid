@@ -384,10 +384,10 @@ class Test_Storage:
         converter.plaid_to_dict(plaid_sample)
 
         # coverage of ZarrDataset classe
-        for sample in zarr_dataset:
-            sample
+        for _ in zarr_dataset:
+            pass
         len(zarr_dataset)
-        zarr_dataset.zarr_group
+        _ = zarr_dataset.zarr_group
         zarr_dataset.toto = 1.0
         print(zarr_dataset)
 
@@ -638,10 +638,10 @@ class Test_Storage:
         converter = converterdict["train"]
 
         # coverage of CGNSDataset classe
-        for sample in cgns_dataset:
-            sample
+        for _ in cgns_dataset:
+            pass
         len(cgns_dataset)
-        cgns_dataset.ids
+        _ = cgns_dataset.ids
         cgns_dataset.toto = 1.0
         print(cgns_dataset)
 
@@ -682,7 +682,7 @@ class Test_Storage:
         for split_name, expected_ids in split_ids.items():
             split_calls = [c for c in calls if c.split_name == split_name]
             assert [c.index for c in split_calls] == list(range(len(expected_ids)))
-            for context, expected_id in zip(split_calls, expected_ids):
+            for context, expected_id in zip(split_calls, expected_ids, strict=True):
                 assert context.sample is sample_constructor(expected_id)
                 assert context.path == test_dir / "data" / split_name / (
                     f"sample_{context.index:09d}"

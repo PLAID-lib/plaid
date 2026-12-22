@@ -46,6 +46,7 @@ nav = [
       { "Dataset" = "concepts/dataset.md" },
       { "Default values" = "concepts/defaults.md" },
       { "Disk format" = "concepts/disk_format.md" },
+      { "Datasets to regenerate" = "concepts/damaged_datasets.md" },
     ] },
     { "Examples and tutorials" = [
       { "Overview" = "examples_tutorials.md" },
@@ -69,6 +70,7 @@ nav = [
       { "cli" = [
         { "plaidcheck" = "api/cli/plaidcheck.md" },
         { "serve" = "api/cli/serve.md" },
+        { "tools" = "api/cli/tools.md" },
         { "paraview_plugin" = [
           { "__init__" = "api/cli/paraview_plugin/index.md" },
           { "PlaidParaViewPlugin" = "api/cli/paraview_plugin/PlaidParaViewPlugin.md" },
@@ -130,13 +132,18 @@ nav = [
         { "config" = "api/viewer/config.md" },
         { "global_plots" = "api/viewer/global_plots.md" },
         { "models" = "api/viewer/models.md" },
+        { "paraview_session" = "api/viewer/paraview_session.md" },
         { "preferences" = "api/viewer/preferences.md" },
         { "services" = [
           { "paraview_artifact_service" = "api/viewer/services/paraview_artifact_service.md" },
           { "plaid_dataset_service" = "api/viewer/services/plaid_dataset_service.md" },
         ] },
         { "trame_app" = [
+          { "globals_explorer" = "api/viewer/trame_app/globals_explorer.md" },
+          { "globals_helpers" = "api/viewer/trame_app/globals_helpers.md" },
+          { "layout" = "api/viewer/trame_app/layout.md" },
           { "server" = "api/viewer/trame_app/server.md" },
+          { "vtk_pipeline" = "api/viewer/trame_app/vtk_pipeline.md" },
         ] },
       ] },
     ] },

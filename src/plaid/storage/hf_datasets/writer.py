@@ -16,7 +16,7 @@ import logging
 import tempfile
 from collections.abc import Callable, Generator
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import yaml
 from huggingface_hub import DatasetCard, hf_hub_download
@@ -38,13 +38,17 @@ def _compute_num_shards(hf_dataset_dict: Any) -> dict[str, int]:
 
     Returns:
         dict[str, int]: Mapping of split names to number of shards.
+
+    Raises:
+        ValueError: If a split is empty.
     """
     target_shard_size_mb = 500
 
     num_shards = {}
     for split_name, ds in hf_dataset_dict.items():
         n_samples = len(ds)
-        assert n_samples > 0, f"split {split_name} has no sample"
+        if n_samples == 0:
+            raise ValueError(f"split '{split_name}' of hf_dataset_dict has no sample")
 
         dataset_size_bytes = ds.data.nbytes
         target_shard_size_bytes = target_shard_size_mb * 1024 * 1024
@@ -59,7 +63,7 @@ def _compute_num_shards(hf_dataset_dict: Any) -> dict[str, int]:
 
 
 def save_datasetdict_to_disk(
-    path: Union[str, Path], hf_datasetdict: Any, **kwargs: Any
+    path: str | Path, hf_datasetdict: Any, **kwargs: Any
 ) -> None:
     """Save a Hugging Face DatasetDict to disk.
 
@@ -77,7 +81,7 @@ def save_datasetdict_to_disk(
         None
     """
     num_shards = _compute_num_shards(hf_datasetdict)
-    num_proc = kwargs.get("num_proc", None)
+    num_proc = kwargs.get("num_proc")
     if num_proc is not None:  # pragma: no cover
         min_num_shards = min(num_shards.values())
         if min_num_shards < num_proc:
@@ -93,12 +97,13 @@ def save_datasetdict_to_disk(
 
 
 def generate_datasetdict_to_disk(
-    output_folder: Union[str, Path],
+    output_folder: str | Path,
     generators: dict[str, Callable[..., Generator[Sample, None, None]]],
     variable_schema: dict[str, dict],
-    gen_kwargs: Optional[dict[str, dict[str, Any]]] = None,
+    gen_kwargs: dict[str, dict[str, Any]] | None = None,
     num_proc: int = 1,
     verbose: bool = False,  # noqa: ARG001
+    worker_initializer: Callable[[], None] | None = None,
 ) -> None:
     """Generates and saves a DatasetDict to disk from sample generators.
 
@@ -111,6 +116,8 @@ def generate_datasetdict_to_disk(
             generator arguments for parallel processing.
         num_proc (int): Number of processes for generation.
         verbose (bool): Whether to enable verbose output.
+        worker_initializer (callable, optional): Callable executed once in each worker
+            process, before its first sample. It must be picklable.
     """
     with tempfile.TemporaryDirectory() as tmpdirname:
         hf_datasetdict = generator_to_datasetdict(
@@ -119,6 +126,7 @@ def generate_datasetdict_to_disk(
             cache_dir=tmpdirname,
             gen_kwargs=gen_kwargs,
             processes_number=num_proc,
+            worker_initializer=worker_initializer,
         )
         save_datasetdict_to_disk(output_folder, hf_datasetdict, num_proc=num_proc)
         del hf_datasetdict
@@ -139,7 +147,7 @@ def push_datasetdict_to_hub(
         for each split. For each split, the number of shards is set to the minimum between
         the number of samples in that split and such that shards are targetted to approx. 500 MB.
         This ensures efficient chunking while preventing excessive fragmentation. Empty splits
-        will raise an assertion error.
+        will raise a ``ValueError``.
 
     Args:
         repo_id (str):
@@ -155,7 +163,7 @@ def push_datasetdict_to_hub(
         None
     """
     num_shards = _compute_num_shards(hf_datasetdict)
-    num_proc = kwargs.get("num_proc", None)
+    num_proc = kwargs.get("num_proc")
     if num_proc is not None:  # pragma: no cover
         min_num_shards = min(num_shards.values())
         if min_num_shards < num_proc:
@@ -171,7 +179,7 @@ def push_datasetdict_to_hub(
 
 
 def push_local_datasetdict_to_hub(
-    repo_id: str, local_dir: Union[str, Path], num_workers: int = 1
+    repo_id: str, local_dir: str | Path, num_workers: int = 1
 ) -> None:  # pragma: no cover
     """Pushes a local DatasetDict to Hugging Face Hub.
 
@@ -187,12 +195,12 @@ def push_local_datasetdict_to_hub(
 def configure_dataset_card(
     repo_id: str,
     infos: Infos,
-    local_dir: Optional[Union[str, Path]] = None,  # noqa: ARG001
+    local_dir: str | Path | None = None,  # noqa: ARG001
     viewer: bool = False,
-    pretty_name: Optional[str] = None,
-    dataset_long_description: Optional[str] = None,
-    illustration_urls: Optional[list[str]] = None,
-    arxiv_paper_urls: Optional[list[str]] = None,
+    pretty_name: str | None = None,
+    dataset_long_description: str | None = None,
+    illustration_urls: list[str] | None = None,
+    arxiv_paper_urls: list[str] | None = None,
 ) -> None:  # pragma: no cover
     """Configures and updates a dataset card on Hugging Face Hub for HF datasets backend.
 
@@ -227,7 +235,7 @@ def configure_dataset_card(
         repo_id=repo_id, filename="README.md", repo_type="dataset"
     )
 
-    with open(readme_path, "r", encoding="utf-8") as f:
+    with open(readme_path, encoding="utf-8") as f:
         dataset_card_str = f.read()
 
     lines = dataset_card_str.splitlines()
@@ -235,9 +243,11 @@ def configure_dataset_card(
 
     indices = [i for i, line in enumerate(lines) if line.strip() == "---"]
 
-    assert len(indices) >= 2, (
-        "Cannot find two instances of '---', you should try to update a correct dataset_card."
-    )
+    if len(indices) < 2:
+        raise ValueError(
+            f"Cannot find two instances of '---' in the README.md of repo_id '{repo_id}', "
+            "you should try to update a correct dataset_card."
+        )
     lines = lines[: indices[1] + 1]
 
     count = 1

@@ -12,11 +12,12 @@ Key features:
 - ZarrDataset class for convenient data access
 """
 
+import glob
 import logging
 import os
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import fsspec
 import yaml
@@ -30,6 +31,7 @@ from plaid.storage.common.reader import (
     load_infos_from_hub,
     prepare_local_folder_for_download,
 )
+from plaid.utils.cgns_helper import update_features_for_CGNS_compatibility
 
 logger = logging.getLogger(__name__)
 
@@ -47,18 +49,47 @@ class ZarrDataset:
     additional metadata fields.
     """
 
-    def __init__(self, zarr_group: zarr.Group, path: Union[str, Path]) -> None:
+    def __init__(
+        self,
+        zarr_group: zarr.Group,
+        path: str | Path,
+        features: Iterable[str] = (),
+    ) -> None:
         """Initialize a :class:`ZarrDataset`.
 
         Args:
             zarr_group (zarr.Group): The underlying Zarr group containing the data.
             path (Union[str, Path]): Path to the dataset root (local directory or remote
                 identifier). Stored on the instance as ``self.path``.
+            features (Iterable[str]): Known feature paths, needed to recover names
+                that contain ``__`` from their Zarr key.
         """
         self.zarr_group = zarr_group
         self.path = path
+        self._features_by_key = {flatten_path(feat): feat for feat in features}
 
-        self.ids = sorted(int(name[7:]) for name, _ in zarr_group.groups())
+        if isinstance(zarr_group.store, zarr.storage.LocalStore):
+            # Much faster than opening every group.
+            with os.scandir(zarr_group.store.root / zarr_group.path) as entries:
+                names = [entry.name for entry in entries if entry.is_dir()]
+        else:
+            names = zarr_group.group_keys()
+        self.ids = sorted(
+            int(name.removeprefix("sample_"))
+            for name in names
+            if name.startswith("sample_")
+        )
+
+    def feature_path(self, key: str) -> str:
+        """Return the feature path stored under a Zarr key.
+
+        Args:
+            key (str): Name of a Zarr array.
+
+        Returns:
+            str: The feature path, guessed from the key if it is not a known feature.
+        """
+        return self._features_by_key.get(key, unflatten_path(key))
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         """Iterate over all samples in the dataset.
@@ -80,7 +111,7 @@ class ZarrDataset:
         """
         zarr_sample = self.zarr_group[f"sample_{idx:09d}"]
         return {
-            unflatten_path(path): zarr_sample[path] for path in zarr_sample.array_keys()
+            self.feature_path(key): zarr_sample[key] for key in zarr_sample.array_keys()
         }
 
     def __len__(self) -> int:
@@ -102,18 +133,22 @@ class ZarrDataset:
 
 def _zarr_patterns(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,
 ):  # pragma: no cover
     """Generates allow and ignore patterns for Zarr dataset downloading.
 
     Args:
         repo_id (str): The Hugging Face repository ID.
         split_ids (Optional[dict[str, Iterable[int]]]): Optional split IDs for selective loading.
-        features (Optional[list[str]]): Optional features for selective loading.
+        features (Optional[list[str]]): Optional features for selective loading. The
+            nodes and times needed to rebuild samples are kept with them.
 
     Returns:
         tuple: (allow_patterns, ignore_patterns) for snapshot_download.
+
+    Raises:
+        KeyError: If a feature is not in the dataset.
     """
     # include only selected sample ids
     if split_ids is not None:
@@ -132,22 +167,29 @@ def _zarr_patterns(
             filename="variable_schema.yaml",
             repo_type="dataset",
         )
-        with open(yaml_path, "r", encoding="utf-8") as f:
+        with open(yaml_path, encoding="utf-8") as f:
             variable_schema = yaml.safe_load(f)
 
-        yaml_path = hf_hub_download(
-            repo_id=repo_id,
-            filename="constant_schema.yaml",
-            repo_type="dataset",
+        constant_features = set()
+        for split in load_infos_from_hub(repo_id=repo_id).num_samples:
+            yaml_path = hf_hub_download(
+                repo_id=repo_id,
+                filename=f"constants/{split}/constant_schema.yaml",
+                repo_type="dataset",
+            )
+            with open(yaml_path, encoding="utf-8") as f:
+                constant_features.update(yaml.safe_load(f))
+
+        # Same selection as when reading. Constants are not stored under data/.
+        kept_features = set(
+            update_features_for_CGNS_compatibility(
+                features, constant_features, variable_schema
+            )
         )
-        with open(yaml_path, "r", encoding="utf-8") as f:
-            constant_schema = yaml.safe_load(f)
-
-        all_features = list(variable_schema.keys()) + list(constant_schema.keys())
-        ignored_features = [f for f in all_features if f not in features]
-
         ignore_patterns += [
-            f"data/*/{flatten_path(feat)}/*" for feat in ignored_features
+            f"data/*/{glob.escape(flatten_path(feat))}/*"
+            for feat in variable_schema
+            if feat not in kept_features
         ]
 
     return allow_patterns, ignore_patterns
@@ -175,7 +217,11 @@ def sample_generator(
         for feat in selected_features:
             flatten_feat = flatten_path(feat)
             mapper = fsspec.get_mapper(base_url + f"{idx:09d}/{flatten_feat}")
-            sample[feat] = zarr.open(mapper, mode="r")
+            try:
+                sample[feat] = zarr.open(mapper, mode="r")
+            except zarr.errors.NodeNotFoundError:
+                # The sample does not have this feature. Fail if it does not exist.
+                zarr.open_group(fsspec.get_mapper(base_url + f"{idx:09d}"), mode="r")
 
         yield sample
 
@@ -213,7 +259,7 @@ ZarrDatasetDict = dict[str, ZarrDataset]
 
 
 def init_datasetdict_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> ZarrDatasetDict:
     """Initializes dataset dictionaries from local Zarr files.
 
@@ -225,9 +271,17 @@ def init_datasetdict_from_disk(
     """
     local_path = Path(path) / "data"
     split_names = [p.name for p in local_path.iterdir() if p.is_dir()]
+    schema_path = Path(path) / "variable_schema.yaml"
+    features = (
+        yaml.safe_load(schema_path.read_text(encoding="utf-8"))
+        if schema_path.is_file()
+        else {}
+    )
     return {
         sn: ZarrDataset(
-            zarr.open(zarr.storage.LocalStore(local_path / sn), mode="r"), path
+            zarr.open(zarr.storage.LocalStore(local_path / sn), mode="r"),
+            path,
+            features,
         )
         for sn in split_names
     }
@@ -240,9 +294,9 @@ def init_datasetdict_from_disk(
 
 def download_datasetdict_from_hub(
     repo_id: str,
-    local_dir: Union[str, Path],
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,
+    local_dir: str | Path,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,
     overwrite: bool = False,
 ) -> Path:  # pragma: no cover
     """Downloads dataset from Hugging Face Hub to local directory.
@@ -277,8 +331,8 @@ def download_datasetdict_from_hub(
 
 def init_datasetdict_streaming_from_hub(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,
 ) -> dict[str, IterableDataset]:  # pragma: no cover
     """Initializes streaming dataset dictionaries from Hugging Face Hub.
 
@@ -311,7 +365,7 @@ def init_datasetdict_streaming_from_hub(
             filename="variable_schema.yaml",
             repo_type="dataset",
         )
-        with open(yaml_path, "r", encoding="utf-8") as f:
+        with open(yaml_path, encoding="utf-8") as f:
             variable_schema = yaml.safe_load(f)
         selected_features = list(variable_schema.keys())
 

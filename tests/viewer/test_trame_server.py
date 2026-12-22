@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 import types
@@ -94,6 +95,7 @@ def test_pipeline_load_keeps_camera_until_explicit_reset(
     import vtk  # noqa: PLC0415
 
     from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
+    from plaid.viewer.trame_app import vtk_pipeline  # noqa: PLC0415
 
     pipeline = server_module._VtkPipeline.__new__(server_module._VtkPipeline)
     pipeline.renderer = vtk.vtkRenderer()
@@ -103,7 +105,7 @@ def test_pipeline_load_keeps_camera_until_explicit_reset(
     camera.SetFocalPoint(1, 2, 3)
     camera.SetViewUp(0, 0, 1)
     camera.SetParallelScale(7)
-    monkeypatch.setattr(server_module, "_load_reader", lambda _path: object())
+    monkeypatch.setattr(vtk_pipeline, "_load_reader", lambda _path: object())
 
     pipeline.load(tmp_path / "first.cgns")
     pipeline.load(tmp_path / "second.cgns")
@@ -344,6 +346,7 @@ def test_open_in_paraview_uses_current_local_selection(
     )
     from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
 
+    monkeypatch.delenv("PARAVIEW_EXEC", raising=False)
     for name in ("first", "second"):
         (tmp_path / name / "data").mkdir(parents=True)
     get_server = app.get_server
@@ -982,3 +985,213 @@ def test_skrub_split_switch_clears_report_and_keeps_global_default(
         state.flush()
         assert state.explore_report_url == ""
         assert state.explore_compare_splits is enabled
+
+
+def _build_limited_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, **config: object
+) -> tuple[object, object]:
+    """Build a server over ``a/ds`` and ``a/other``, next to a root ``b/ds``.
+
+    ``ds`` has one sample in root ``a`` and three in root ``b``; every field
+    and Global is named after the root and dataset it belongs to.
+
+    Args:
+        tmp_path: Parent of both roots and of the artifact cache.
+        monkeypatch: Pytest fixture replacing the disk readers.
+        name: Isolated trame server name.
+        **config: Extra ``ViewerConfig`` fields.
+
+    Returns:
+        The trame server and its dataset service.
+    """
+    from trame import app  # noqa: PLC0415
+
+    import plaid.storage as storage  # noqa: PLC0415
+    from plaid.storage.common import reader  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
+    from plaid.viewer.services import (  # noqa: PLC0415
+        ParaviewArtifactService,
+        PlaidDatasetService,
+    )
+    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+
+    for dataset in ("a/ds", "a/other", "b/ds"):
+        (tmp_path / dataset / "data").mkdir(parents=True)
+
+    def tag(path: str) -> str:
+        return "_".join(Path(path).parts[-2:])
+
+    def open_dataset(path: str) -> tuple[dict, dict]:
+        count = 3 if tag(path) == "b_ds" else 1
+        return {"train": list(range(count))}, {"train": types.SimpleNamespace()}
+
+    def metadata(path: str) -> tuple[dict, dict, dict, dict]:
+        field = f"Base_2_2/Zone/VertexFields/{tag(path)}"
+        return {}, {field: None, f"Global/{tag(path)}": None}, {"train": {}}, {}
+
+    monkeypatch.setattr(storage, "init_from_disk", open_dataset)
+    monkeypatch.setattr(reader, "load_infos_from_disk", lambda _path: None)
+    monkeypatch.setattr(reader, "load_metadata_from_disk", metadata)
+    get_server = app.get_server
+    monkeypatch.setattr(
+        app, "get_server", lambda **kwargs: get_server(name=name, **kwargs)
+    )
+    service = PlaidDatasetService(
+        ViewerConfig(datasets_root=tmp_path / "a", browse_roots=(tmp_path,), **config)
+    )
+    server = build_server(service, ParaviewArtifactService(service, tmp_path / "cache"))
+    server.state.ready()
+    return server, service
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_root_lock_ignores_client_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every root-level handler follows the configuration, not the state."""
+    from plaid.viewer import paraview_session  # noqa: PLC0415
+
+    monkeypatch.setattr(
+        paraview_session,
+        "open_dataset_in_paraview",
+        lambda _path: pytest.fail("ParaView must not be launched"),
+    )
+    server, service = _build_limited_server(
+        tmp_path, monkeypatch, "root-lock", allow_root_change=False
+    )
+    service.add_hub_dataset("org/repo")
+    state, ctrl = server.state, server.controller
+    other_root = str(tmp_path / "b")
+
+    state.allow_root_change = True
+    state.datasets_root_text = state.browse_cwd = state.browse_parent = other_root
+    state.hub_repo_input = "org/added"
+    state.flush()
+
+    ctrl.apply_datasets_root()
+    ctrl.browse_select()
+    state.browse_cwd = ""
+    ctrl.open_browse_dialog()
+    ctrl.browse_cd(other_root)
+    ctrl.browse_up()
+    ctrl.add_hub_repo()
+    ctrl.remove_hub_repo("org/repo")
+    ctrl.open_in_paraview()
+
+    assert service.datasets_root == tmp_path / "a"
+    assert service.hub_repos == ("org/repo",)
+    assert state.browse_dialog is False
+    assert state.browse_cwd == ""
+    assert state.browse_entries == []
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_dataset_lock_ignores_client_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A pinned dataset is restored and no handler serves another one."""
+    from plaid.viewer import paraview_session  # noqa: PLC0415
+
+    launched: list[Path] = []
+    monkeypatch.setattr(
+        paraview_session,
+        "open_dataset_in_paraview",
+        lambda path: launched.append(path) or types.SimpleNamespace(port=8123),
+    )
+    server, service = _build_limited_server(
+        tmp_path,
+        monkeypatch,
+        "dataset-lock",
+        initial_dataset_id="ds",
+        allow_dataset_change=False,
+    )
+    state, ctrl = server.state, server.controller
+
+    # The other keys come first so their listeners run before ``dataset_id``.
+    state.update(
+        {
+            "allow_dataset_change": True,
+            "sample_id": "cursor",
+            "show_globals": True,
+            "local_dataset_ids": ["other"],
+            "source_tab": "hub",
+            "dataset_id": "other",
+        }
+    )
+    state.flush()
+    assert state.dataset_id == "ds"
+    assert state.has_features is True
+    assert "other" not in service._store_cache
+    assert "other" not in service._feature_metadata
+
+    # A handler called before the listener restored the selection.
+    state.local_dataset_ids = ["other"]
+    state.dataset_id = "other"
+    ctrl.open_in_paraview()
+    ctrl.apply_features()
+    assert launched == []
+    assert "other" not in service._feature_metadata
+
+    # A root change re-pins a dataset of the new root.
+    state.datasets_root_text = str(tmp_path / "b")
+    ctrl.apply_datasets_root()
+    state.flush()
+    assert state.dataset_id == service.pinned_dataset_id == "ds"
+    assert state.sample_count == 3
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_client_dataset_id_cannot_leave_the_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, service = _build_limited_server(tmp_path, monkeypatch, "dataset-path")
+    for dataset_id in (str(tmp_path / "b" / "ds"), "../b/ds"):
+        server.state.dataset_id = dataset_id
+        server.state.flush()
+        server.controller.apply_features()
+        assert server.state.splits == []
+        assert server.state.has_features is False
+        assert dataset_id not in service._store_cache
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_root_change_refreshes_dataset_of_the_same_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The view follows the new root even when the dataset name is unchanged."""
+    server, service = _build_limited_server(tmp_path, monkeypatch, "same-name")
+    state = server.state
+    assert (state.dataset_id, state.sample_count) == ("ds", 1)
+    state.explore_names = ["Global/a_ds"]
+    state.datasets_root_text = str(tmp_path / "b")
+    server.controller.apply_datasets_root()
+    state.flush()
+
+    assert (state.dataset_id, state.sample_count) == ("ds", 3)
+    assert state.explore_names == []
+    assert service.list_available_features("ds") == ["Base_2_2/Zone/VertexFields/b_ds"]
+    assert service.get_features("ds") == []
+    assert state.status == f"Datasets root set to {tmp_path / 'b'}"
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_root_change_discards_running_globals_extraction(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Globals read from the previous root are not shown for the new one."""
+    from trame.app import asynchronous  # noqa: PLC0415
+
+    server, service = _build_limited_server(tmp_path, monkeypatch, "globals-root")
+    tasks: list[object] = []
+    monkeypatch.setattr(asynchronous, "create_task", tasks.append)
+    server.controller.extract_globals()
+
+    def extract(*_args: object, **_kwargs: object) -> dict:
+        """Change the root while the extraction is running."""
+        service.set_datasets_root(tmp_path / "b")
+        return {"train": [{"sample_id": "0", "values": {"Global/a_ds": 1.0}}]}
+
+    monkeypatch.setattr(service, "extract_globals", extract)
+    asyncio.run(tasks[0])
+    assert server.state.explore_names == []
+    assert server.state.explore_extracting is False

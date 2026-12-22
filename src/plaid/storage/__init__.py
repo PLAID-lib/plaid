@@ -1,5 +1,8 @@
 """Public API for plaid.storage."""
 
+from importlib import import_module
+from types import ModuleType
+
 from .callbacks import SampleCallback, SampleCallbackContext
 from .common.reader import (
     load_infos_from_disk,
@@ -38,3 +41,10 @@ __all__ = [
     "SampleCallback",
     "SampleCallbackContext",
 ]
+
+
+def __getattr__(name: str) -> ModuleType:
+    """Load a backend package on first access, as ``plaid.storage.zarr``."""
+    if name in ("cgns", "hf_datasets", "zarr"):
+        return import_module(f".{name}", __name__)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

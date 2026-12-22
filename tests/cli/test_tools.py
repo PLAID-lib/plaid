@@ -246,7 +246,7 @@ def test_output_protection(source, tmp_path):
 def test_failed_write_cleanup(source, tmp_path):
     datasets, converters, info = tools._load([source])[0]
     # A real invalid source index fails during sample conversion, not a mock.
-    with pytest.raises(AssertionError):
+    with pytest.raises(ValueError, match="idx 999"):
         tools._write(
             [(datasets, converters, info)],
             {"train": [(0, "train", 999)]},

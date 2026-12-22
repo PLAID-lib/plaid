@@ -29,6 +29,10 @@ on:
   schedule:
     - cron: '0 0 * * *'  # Every day at 00:00 UTC
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     name: Run Tests and Examples (${{ matrix.os }} / py${{ matrix.python-version }})
@@ -55,17 +59,17 @@ jobs:
 
       - name: Install uv (Linux)
         if: runner.os == 'Linux'
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v6
 
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
-          uv sync --dev --extra viewer
+          uv sync --locked --dev --extra viewer
 
       - name: Run tests (Linux)
         if: runner.os == 'Linux'
         run: |
-          uv run pytest tests --cov=src --cov-report=xml --cov-report=term
+          uv run pytest tests -n logical --cov=src --cov-report=xml --cov-report=term
 
       - name: Run examples (Linux)
         if: runner.os == 'Linux'
@@ -103,7 +107,7 @@ jobs:
       - name: Run tests (macOS/Windows)
         if: runner.os != 'Linux'
         run: |
-          conda run -n plaid-dev pytest tests
+          conda run -n plaid-dev pytest tests -n logical
 
       - name: Run examples (macOS)
         if: runner.os == 'macOS'

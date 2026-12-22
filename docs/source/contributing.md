@@ -57,7 +57,8 @@ For feature requests:
     - Using conda (Windows, macOS and Linux):
 
       ```bash
-      conda env create -n plaid-dev python=3.12 -f environment.yml
+      conda env create -n plaid-dev -f environment.yml
+      conda activate plaid-dev
       pip install -e . --no-deps
       ```
 
@@ -111,7 +112,7 @@ re-runs the script and fails if the working tree is not clean, so both the
 stubs and the navigation stay in sync with the source layout. The script is
 also invoked automatically at the start of ``uv run bash docs/generate_doc.sh``.
 
-## 6. Formatting and linting with Ruff
+## 6. Formatting, linting and type checking
 
 We use [**Ruff**](https://docs.astral.sh/ruff/) for linting and formatting.
 
@@ -124,13 +125,24 @@ uv run ruff --config ruff.toml check . --fix      # auto-fix linting issues
 uv run ruff --config ruff.toml format .           # auto-format code
 ```
 
+The same workflow runs [**Pyright**](https://microsoft.github.io/pyright/) at a
+pinned version. Known errors are counted per file and rule in
+`.github/scripts/pyright_baseline.json`, and a pull request must not add any. Use
+Python 3.12, as the CI does:
+
+```bash
+uv sync --extra viewer
+uv run python .github/scripts/check_types.py            # list the new errors
+uv run python .github/scripts/check_types.py --update   # after fixing known errors
+```
+
 ## 7. Setting up pre-commit
 
 Pre-commit is configured to run the following hooks:
 
 - Ruff check
 - Ruff format
-- Pytest
+- Pytest, when you push only
 
 The selected hooks are defined in the `.pre-commit-config.yaml` file.
 
@@ -138,6 +150,7 @@ To run all hooks manually on the full codebase:
 
 ```bash
 uv run pre-commit run --all-files
+uv run pre-commit run --all-files --hook-stage pre-push
 ```
 
 You can also run (once):

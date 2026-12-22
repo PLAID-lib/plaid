@@ -22,22 +22,22 @@ def get_ParaView_plugin_path_one_file(path: Path | str | None = None) -> str:
     avoid the need of copying multiple file in the temporary directory.
     """
     plugin_path = Path(__file__).parent / "PlaidParaViewPlugin.py"
-    with open(plugin_path, "r") as f:
+    with open(plugin_path) as f:
         plugin_content = f.read()
 
     import plaid.utils.cgns_json as cgns_json
 
-    with open(Path(cgns_json.__file__), "r") as f:
+    with open(Path(cgns_json.__file__)) as f:
         sample_json_content = f.read()
 
     import plaid.utils.json_codec as json_codec
 
-    with open(Path(json_codec.__file__), "r") as f:
+    with open(Path(json_codec.__file__)) as f:
         json_codec_content = f.read()
 
     import plaid.utils.cgns_vtk as cgns_vtk
 
-    with open(Path(cgns_vtk.__file__), "r") as f:
+    with open(Path(cgns_vtk.__file__)) as f:
         cgns_vtk_content = f.read()
 
     plugin_content = plugin_content.replace(
@@ -73,7 +73,7 @@ def convert_wsl_to_win(wsl_path: str) -> str:
 
 
 def run_paraview_with_plugin_client_server(
-    port: int = 8000, options: Optional[dict[str, str]] = None
+    port: int = 8000, options: dict[str, str] | None = None
 ) -> subprocess.Popen:
     """Launch ParaView with the plugin and a generated explorer script.
 
@@ -86,7 +86,11 @@ def run_paraview_with_plugin_client_server(
     """
     my_env = os.environ.copy()
 
-    my_env["PV_PLUGIN_PATH"] = str(get_ParaView_plugin_path_one_file())
+    script_dir = tempfile.TemporaryDirectory()
+    # Separate from the script, because ParaView may load every file in this path.
+    plugin_dir = Path(script_dir.name) / "plugin"
+    plugin_dir.mkdir()
+    my_env["PV_PLUGIN_PATH"] = str(get_ParaView_plugin_path_one_file(plugin_dir))
     # my_env["PARAVIEW_LOG_PLUGIN_VERBOSITY"] = "ON" # uncomment this for debug
     my_env["PLAID_PORT"] = str(port)
 
@@ -134,7 +138,6 @@ Render()
 Show(plaidExplorer1)
 Render()
 """
-    script_dir = tempfile.TemporaryDirectory()
     file_path = os.path.join(script_dir.name, "script.py")
     try:
         with open(file_path, "w", encoding="utf-8") as f:
@@ -148,6 +151,6 @@ Render()
     except BaseException:
         script_dir.cleanup()
         raise
-    # ParaView may not read the script immediately after Popen returns.
+    # ParaView may not read the files immediately after Popen returns.
     atexit.register(script_dir.cleanup)
     return process

@@ -4,10 +4,10 @@
 import logging
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Literal, Self, Union
+from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, field_validator, model_validator
+from pydantic import BaseModel, ValidationError, field_validator, model_validator
 
 # %% Globals
 
@@ -21,8 +21,16 @@ _KEY_ORDER = [
 ]
 
 
-def _normalize_list(v):
-    return sorted(map(str, v))
+def _normalize_features(v, field: str) -> list[str]:
+    if isinstance(v, str):
+        raise ValueError(f"{field} must be a list of strings, not a single string")
+    if not v:
+        raise ValueError(f"{field} must not be empty")
+    # Strip here as pydantic does later, so that " a" and "a" count as duplicates.
+    features = sorted({str(feature).strip() for feature in set(v)})
+    if len(features) != len(v):
+        raise ValueError(f"duplicated values in {field}")
+    return features
 
 
 class ProblemDefinition(
@@ -44,8 +52,9 @@ class ProblemDefinition(
         """Load and validate one problem definition from a YAML file.
 
         Args:
-            path: Path to the problem-definition YAML file. If no suffix is
-                provided, ``.yaml`` is appended.
+            path: Path to the problem-definition YAML file. ``.yaml`` is appended
+                if the name does not end with it, unless only the path as given
+                exists.
 
         Returns:
             Validated problem definition instance.
@@ -60,7 +69,10 @@ class ProblemDefinition(
                 f'Expected a YAML file path, got directory "{path}"'
             )
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            yaml_path = path.with_name(f"{path.name}.yaml")
+            # An existing file with another suffix, such as ``.yml``, is read as is.
+            if yaml_path.exists() or not path.exists():
+                path = yaml_path
         if not path.exists():
             raise FileNotFoundError(f'File "{path}" does not exist. Abort')
 
@@ -73,21 +85,13 @@ class ProblemDefinition(
     @classmethod
     def normalize_input_features(cls, v):
         """Normalize input features identifiers by ensuring they are unique and sorted."""
-        if not v:
-            raise ValueError("input_features must not be empty")
-        if len(set(v)) != len(v):
-            raise ValueError("duplicated values in input_features")
-        return _normalize_list(v)
+        return _normalize_features(v, "input_features")
 
     @field_validator("output_features", mode="before")
     @classmethod
     def normalize_output_features(cls, v):
         """Normalize output features identifiers by ensuring they are unique and sorted."""
-        if not v:
-            raise ValueError("output_features must not be empty")
-        if len(set(v)) != len(v):
-            raise ValueError("duplicated values in output_features")
-        return _normalize_list(v)
+        return _normalize_features(v, "output_features")
 
     @model_validator(mode="after")
     def validate_no_input_output_overlap(self) -> Self:
@@ -110,16 +114,48 @@ class ProblemDefinition(
             ):
                 logger.warning("'%s' already exists -> data will be replaced", name)
 
-        super().__setattr__(name, value)
+        before = self.__dict__.copy()
+        try:
+            super().__setattr__(name, value)
+        except ValidationError:
+            # pydantic runs the model validators after it changed the fields.
+            object.__setattr__(self, "__dict__", before)
+            raise
 
-    def add_input_features(self, inputs: Union[str, Sequence[str]]) -> None:
+    def _add_features(
+        self, kind: Literal["input", "output"], features: str | Sequence[str]
+    ) -> None:
+        """Check all ``features``, then add them to the ``kind`` features."""
+        current, other = self.input_features, self.output_features
+        if kind == "output":
+            current, other = other, current
+
+        if isinstance(features, str):
+            features = [features]
+        features = [str(feature).strip() for feature in features]
+
+        if len(set(features)) != len(features):
+            raise ValueError(f"Some {kind} features share the same identifier")
+        for feature in features:
+            if feature in current:
+                raise ValueError(f"{feature} is already in self.{kind}_features")
+        overlap = set(features) & set(other)
+        if overlap:
+            raise ValueError(
+                f"features cannot be both input and output: {sorted(overlap)}"
+            )
+
+        current[:] = sorted([*current, *features])
+
+    def add_input_features(self, inputs: str | Sequence[str]) -> None:
         """Add input features identifiers to the problem.
 
         Args:
             inputs (Sequence[str] or str ): A list of or a single input feature identifier to add.
 
         Raises:
-            ValueError: If some :code:`inputs` are duplicated.
+            ValueError: If some :code:`inputs` are duplicated, already present, or
+                also output features. The problem is then left unchanged.
 
         Example:
             .. code-block:: python
@@ -131,36 +167,24 @@ class ProblemDefinition(
                     train_split={"train": "all"},
                     test_split={"test": "all"},
                 )
-                input_features = ['omega', 'pressure']
+                input_features = ['omega', 'mach']
                 problem.add_input_features(input_features)
 
                 # or for a single feature
 
-                problem.add_input_features("angle")
+                problem.add_input_features("altitude")
         """
-        if isinstance(inputs, str):
-            input_feature = inputs
-            if input_feature in self.input_features:
-                raise ValueError(f"{input_feature} is already in self.input_features")
+        self._add_features("input", inputs)
 
-            self.input_features.append(input_feature)
-            self.input_features.sort()
-            return
-
-        if not (len(set(inputs)) == len(inputs)):
-            raise ValueError("Some input features share the same identifier")
-
-        for input_feature in inputs:
-            self.add_input_features(input_feature)
-
-    def add_output_features(self, outputs: Union[str, Sequence[str]]) -> None:
+    def add_output_features(self, outputs: str | Sequence[str]) -> None:
         """Add output features identifiers to the problem.
 
         Args:
             outputs (Sequence[str] or str ): A list of or a single input feature identifier to add.
 
         Raises:
-            ValueError: If some :code:`outputs` are duplicated.
+            ValueError: If some :code:`outputs` are duplicated, already present, or
+                also input features. The problem is then left unchanged.
 
         Example:
             .. code-block:: python
@@ -172,33 +196,21 @@ class ProblemDefinition(
                     train_split={"train": "all"},
                     test_split={"test": "all"},
                 )
-                output_features = ['omega', 'pressure']
+                output_features = ['temperature', 'velocity']
                 problem.add_output_features(output_features)
 
                 # or for a single feature
 
-                problem.add_output_features("angle")
+                problem.add_output_features("density")
         """
-        if isinstance(outputs, str):
-            output_feature = outputs
-            if output_feature in self.output_features:
-                raise ValueError(f"{output_feature} is already in self.output_features")
+        self._add_features("output", outputs)
 
-            self.output_features.append(output_feature)
-            self.output_features.sort()
-            return
-
-        if not (len(set(outputs)) == len(outputs)):
-            raise ValueError("Some output features share the same identifier")
-
-        for output_feature in outputs:
-            self.add_output_features(output_feature)
-
-    def save_to_file(self, path: Union[str, Path]) -> None:
+    def save_to_file(self, path: str | Path) -> None:
         """Save problem information, inputs, outputs, and split to the specified file in YAML format.
 
         Args:
             path (Union[str,Path]): The filepath where the problem information will be saved.
+                ``.yaml`` is appended if the name does not end with it.
 
         Example:
             .. code-block:: python
@@ -219,7 +231,7 @@ class ProblemDefinition(
             )
 
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            path = path.with_name(f"{path.name}.yaml")
 
         path.parent.mkdir(parents=True, exist_ok=True)
 

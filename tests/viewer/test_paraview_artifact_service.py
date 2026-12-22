@@ -197,3 +197,32 @@ def test_plaid_version_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     # ``plaid.version`` falls back to "None" when ``_version.py`` is missing.
     monkeypatch.setattr(plaid.version, "__version__", "None")
     assert _plaid_version() == "unknown"
+
+
+@pytest.mark.parametrize("part", ["dataset_id", "split", "sample_id"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_artifacts_never_leave_the_cache(
+    tmp_path: Path, part: str, absolute: bool
+) -> None:
+    """Reference parts are identifiers, never filesystem locations."""
+    cache = tmp_path / "cache"
+    outside = tmp_path / "outside"
+    value = str(outside) if absolute else "../../../../outside"
+    ref = SampleRef(**{"dataset_id": "ds", "split": "s", "sample_id": "0", part: value})
+    artifact = ParaviewArtifactService(_FakeDatasetService(), cache).ensure_artifact(
+        ref
+    )
+    assert artifact.cgns_path.resolve().is_relative_to(cache.resolve())
+    assert [path.name for path in tmp_path.iterdir()] == ["cache"]
+
+
+def test_artifact_depends_on_datasets_root(tmp_path: Path, ref: SampleRef) -> None:
+    """Datasets with the same name under two roots get distinct artifacts."""
+    dataset_service = _FakeDatasetService()
+    dataset_service.datasets_root = tmp_path / "a"
+    service = ParaviewArtifactService(dataset_service, tmp_path / "cache")
+    first = service.ensure_artifact(ref)
+    dataset_service.datasets_root = tmp_path / "b"
+    second = service.ensure_artifact(ref)
+    assert second.created is True
+    assert second.artifact_id != first.artifact_id

@@ -14,7 +14,10 @@ import vtk
 from vtk.util.vtkAlgorithm import VTKPythonAlgorithmBase
 
 from plaid import Sample
-from plaid.cli.paraview_plugin import get_ParaView_plugin_path_one_file
+from plaid.cli.paraview_plugin import (
+    get_ParaView_plugin_path,
+    get_ParaView_plugin_path_one_file,
+)
 from plaid.utils.cgns_helper import compare_cgns_trees
 from plaid.utils.cgns_vtk import VtkToCGNSTree
 from plaid.utils.sample_json import (
@@ -30,7 +33,7 @@ def load_plugin(tmp_path):
     directory = get_ParaView_plugin_path_one_file(tmp_path)
     path = Path(directory) / "PlaidParaViewPlugin.py"
 
-    def load(with_plaid=True):
+    def load(with_plaid=True, path=path):
         def decorator(*_args, **_kwargs):
             return lambda obj: obj
 
@@ -99,6 +102,14 @@ def timed_sample():
     sample.add_tree(tree, time=2.0, in_place=False)
     sample.add_tree(tree, time=0.5, in_place=False)
     return sample_from_json(sample_to_json(sample))
+
+
+def test_unbundled_plugin_without_plaid_says_what_to_do(load_plugin):
+    """A plugin file loaded without plaid points to the bundled one."""
+    path = get_ParaView_plugin_path() / "PlaidParaViewPlugin.py"
+    namespace = load_plugin(with_plaid=False, path=path)
+    with pytest.raises(ImportError, match="get_ParaView_plugin_path_one_file"):
+        namespace["vtk_to_json_payload"](vtk.vtkUnstructuredGrid())
 
 
 @pytest.mark.parametrize("with_plaid", [True, False])
@@ -537,3 +548,30 @@ def test_experimental_globals_output_port_name():
         == '<OutputPort index="1" name="Globals" />'
         for decorator in reader.decorator_list
     )
+
+
+@pytest.mark.parametrize("class_name", ["PlaidExplorer", "PlaidDataSetReader"])
+def test_dataset_timesteps_follow_sample_and_split(load_plugin, class_name):
+    """Changing the sample or split refreshes the advertised timesteps."""
+    times = {("train", 0): [0.0], ("train", 1): [1.0, 2.0], ("test", 1): [3.0, 4.0]}
+
+    class Source(load_plugin()[class_name]):
+        """Serve in-memory samples while keeping the plugin caching logic."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": {"train": 2, "test": 2}}
+
+        def GetSampleData(self):
+            """Return empty trees at the times of the selected sample."""
+            return dict.fromkeys(times[self._selected_split, self.sample_id])
+
+    source = Source()
+    source.SetSelectedSplit("train")
+    assert source.GetTimestepValues() == [0.0]
+    source.SetSampleId(1)
+    assert source.GetTimestepValues() == [1.0, 2.0]
+    source.SetSelectedSplit("test")
+    assert source.GetTimestepValues() == [3.0, 4.0]
+    source.SetSelectedSplit(None)
+    assert source.GetTimestepValues() == [0]

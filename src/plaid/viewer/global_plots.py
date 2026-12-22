@@ -261,7 +261,9 @@ def prepare_globals(records: RawGlobals) -> PreparedGlobals:
             labels.update(expanded)
             present = ~np.isnan(matrix).all(axis=0)
             names.update(
-                component for component, keep in zip(expanded, present) if keep
+                component
+                for component, keep in zip(expanded, present, strict=True)
+                if keep
             )
         labels.update(columns.objects)
         texts.update(columns.objects)
@@ -478,7 +480,7 @@ def _parallel_values(
         Values normalized to 0–1, with ``None`` for unavailable axes.
     """
     scaled = []
-    for number, bounds in zip(numbers, ranges):
+    for number, bounds in zip(numbers, ranges, strict=True):
         if number is None or bounds is None:
             scaled.append(None)
         elif bounds[1] > bounds[0]:
@@ -589,7 +591,7 @@ def build_globals_figure(
                 "values": values[:, axis].tolist(),
                 "range": list(axis_range) if axis_range is not None else None,
             }
-            for axis, (field, axis_range) in enumerate(zip(fields, ranges))
+            for axis, (field, axis_range) in enumerate(zip(fields, ranges, strict=True))
         ]
         colors = [
             qualitative.Plotly[i % len(qualitative.Plotly)]

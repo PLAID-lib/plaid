@@ -16,7 +16,7 @@ import os
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import datasets
 from datasets import load_dataset, load_from_disk
@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 HFDatasetDict = Any
 
 
-def init_datasetdict_from_disk(path: Union[str, Path]) -> HFDatasetDict:
+def init_datasetdict_from_disk(path: str | Path) -> HFDatasetDict:
     """Initializes a DatasetDict from local disk files.
 
     Args:
@@ -79,9 +79,9 @@ def _split_download(
 
 def download_datasetdict_from_hub(
     repo_id: str,
-    local_dir: Union[str, Path],
-    split_ids: Optional[dict[str, Iterable[int]]] = None,  # noqa: ARG001
-    features: Optional[list[str]] = None,  # noqa: ARG001
+    local_dir: str | Path,
+    split_ids: dict[str, Iterable[int]] | None = None,  # noqa: ARG001
+    features: list[str] | None = None,  # noqa: ARG001
     overwrite: bool = False,
 ) -> Path:
     """Downloads a dataset from Hugging Face Hub to local directory.
@@ -119,8 +119,8 @@ def download_datasetdict_from_hub(
 
 def init_datasetdict_streaming_from_hub(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,  # noqa: ARG001
-    features: Optional[list[str]] = None,
+    split_ids: dict[str, Iterable[int]] | None = None,  # noqa: ARG001
+    features: list[str] | None = None,
 ) -> Any:  # pragma: no cover
     """Initializes a streaming DatasetDict from Hugging Face Hub.
 

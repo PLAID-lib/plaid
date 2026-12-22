@@ -8,9 +8,9 @@ parallel processing of sample shards.
 import hashlib
 import logging
 import multiprocessing as mp
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterable, Sequence
 from queue import Empty
-from typing import Any, Optional, Union
+from typing import Any
 
 import numpy as np
 from tqdm import tqdm
@@ -20,6 +20,9 @@ from plaid.utils.cgns_helper import flatten_cgns_tree
 from ...containers.sample import Sample
 
 logger = logging.getLogger(__name__)
+
+# Nodes of these types are dropped when read without a value nor times.
+DATA_ARRAY_TYPES = ("DataArray_t", "IndexArray_t")
 
 
 def infer_dtype(value: Any) -> dict[str, int | str]:
@@ -76,18 +79,26 @@ def build_sample_dict(
               numpy array (concatenation of per-time blocks) or None. For each path
               there is also an entry "<path>_times" containing a flattened numpy array
               of triplets [time, start, end] (end == -1 indicates the block extends to
-              the end of the array).
+              the end of the array, start == -1 that the node exists at this time but has
+              no value). Both entries are None for a node without value at any time, such
+              as a FlowSolution_t, that exists at every time of the sample.
             - all_paths (list[str]): Sorted list of all considered variable feature paths
-              (excluding Time-related nodes and CGNSLibraryVersion).
+              (excluding ``<Base>/Time`` nodes and CGNSLibraryVersion).
             - sample_cgns_types (dict[str, str]): Mapping from path to CGNS node type
               (metadata produced by flatten_cgns_tree).
 
     Note:
         - Byte-array encoded strings (dtype ``"|S1"``) are handled by reassembling and
-          storing the string as a single-element numpy array; a sha256 hash is used
-          for deduplication.
+          storing the string as a single-element numpy array.
         - Deduplication reduces storage when identical blocks recur across times.
-        - Paths containing "/Time" or "CGNSLibraryVersion" are ignored for variable features.
+        - Blocks are concatenated along their last axis, which is the only one whose
+          size may change with time.
+        - ``<Base>/Time``, its children and ``CGNSLibraryVersion`` are ignored: they are
+          rebuilt when reading.
+
+    Raises:
+        ValueError: If a path ends with the reserved suffix "_times", or if a feature
+            changes dtype or leading dimensions between times.
     """
     sample_flat_trees = {}
     sample_cgns_types = {}
@@ -99,10 +110,19 @@ def build_sample_dict(
         sample_flat_trees[time] = flat
 
         all_paths.update(
-            k for k in flat.keys() if "/Time" not in k and "CGNSLibraryVersion" not in k
+            k
+            for k in flat
+            if k.split("/")[1:2] != ["Time"] and k != "CGNSLibraryVersion"
         )
 
         sample_cgns_types.update(cgns_types)
+
+    reserved = sorted(path for path in all_paths if path.endswith("_times"))
+    if reserved:
+        raise ValueError(
+            f"Names ending with '_times' are reserved by the storage format, "
+            f"please rename: {reserved}"
+        )
 
     sample_dict = {}
 
@@ -116,7 +136,7 @@ def build_sample_dict(
 
         for time, flat in sample_flat_trees.items():
             if path not in flat:
-                continue  # pragma: no cover
+                continue
             value = flat[path]
 
             # Handle byte-array encoded strings
@@ -127,20 +147,20 @@ def build_sample_dict(
             ):
                 value_str = b"".join(value).decode("ascii")
                 value_np = np.array([value_str])
-                key = hashlib.sha256(value_str.encode("ascii")).hexdigest()
                 size = 1
             elif value is not None:
                 value_np = value
-                key = hashlib.sha256(value.tobytes()).hexdigest()
                 size = (
                     value.shape[-1]
                     if isinstance(value, np.ndarray) and value.ndim >= 1
                     else 1
                 )
             else:
+                times_acc.append([time, -1, -1])
                 continue
 
             # Deduplicate identical arrays
+            key = _hash_value(value_np)
             if key in known_values:
                 start, end = known_values[key]  # pragma: no cover
             else:
@@ -153,20 +173,28 @@ def build_sample_dict(
 
         # Build arrays
         if values_acc:
-            try:
-                sample_dict[path] = np.hstack(values_acc)
-            except Exception:  # pragma: no cover
-                sample_dict[path] = np.concatenate(
-                    [np.atleast_1d(x) for x in values_acc]
+            layouts = {
+                ("string" if x.dtype.kind == "U" else str(x.dtype), x.shape[:-1])
+                for x in values_acc
+            }
+            if len(layouts) > 1:
+                raise ValueError(
+                    f"Feature '{path}' changes dtype or leading dimensions between "
+                    f"times, only its last dimension may vary: {sorted(layouts)}"
                 )
+            sample_dict[path] = np.concatenate(
+                [np.atleast_1d(x) for x in values_acc], axis=-1
+            )
 
             if len(known_values) == 1:
                 for t in times_acc:
                     t[-1] = -1
             sample_dict[path + "_times"] = np.array(times_acc).flatten()
-        else:
-            sample_dict[path] = None
-            sample_dict[path + "_times"] = None
+        elif (
+            len(times_acc) < len(sample_flat_trees)
+            or sample_cgns_types[path] in DATA_ARRAY_TYPES
+        ):
+            sample_dict[path + "_times"] = np.array(times_acc, dtype=float).flatten()
 
     # Convert lists to numpy arrays
     for k, v in sample_dict.items():
@@ -176,6 +204,30 @@ def build_sample_dict(
     return sample_dict, all_paths, sample_cgns_types
 
 
+def select_stored_features(
+    sample: Sample, sample_dict: dict[str, Any], features: Iterable[str]
+) -> dict[str, Any]:
+    """Select the variable features to store for one sample.
+
+    Args:
+        sample: The sample ``sample_dict`` was built from.
+        sample_dict: Flattened sample returned by :func:`build_sample_dict`.
+        features: Variable feature paths, including their "_times" companions.
+
+    Returns:
+        dict[str, Any]: Value of each feature, None if the sample does not have it.
+            Times are always explicit, and empty for a node missing from the sample.
+    """
+    selected = {}
+    for path in features:
+        value = sample_dict.get(path)
+        if value is None and path.endswith("_times"):
+            times = sample.data if path in sample_dict else []
+            value = np.array([[t, -1, -1] for t in times], dtype=float).flatten()
+        selected[path] = value
+    return selected
+
+
 def _hash_value(value: Any) -> str:
     """Compute a hash for a value for deduplication.
 
@@ -183,11 +235,12 @@ def _hash_value(value: Any) -> str:
         value: The value to hash (np.ndarray or basic types).
 
     Returns:
-        str: The MD5 hash of the value.
+        str: The MD5 hash of the value, including the dtype and shape of arrays.
     """
     if isinstance(value, np.ndarray):
         contiguous_value = np.ascontiguousarray(value)
-        return hashlib.md5(contiguous_value.tobytes(order="C")).hexdigest()
+        header = f"{value.dtype.str}{value.shape}".encode("ascii")
+        return hashlib.md5(header + contiguous_value.tobytes(order="C")).hexdigest()
     return hashlib.md5(str(value).encode("utf-8")).hexdigest()
 
 
@@ -195,12 +248,13 @@ def process_shard(
     generator_fn: Callable[..., Any],
     progress: Any,
     n_proc: int,
-    shard_ids: Optional[Sequence[Any]] = None,
+    shard_ids: Sequence[Any] | None = None,
+    keep_values: bool = False,
 ) -> tuple[
     set[str],
     dict[str, str],
     dict[str, Any],
-    dict[str, dict[str, Union[str, bool, int, set]]],
+    dict[str, dict[str, str | bool | int | set]],
     int,
 ]:
     """Process a single shard of sample ids and collect per-shard metadata.
@@ -222,6 +276,7 @@ def process_shard(
             execution) or a tqdm progress bar object (for sequential execution).
         n_proc (int): Number of worker processes used by the caller (used to decide
             how to report progress).
+        keep_values (bool): Whether to return the values that are constant in the shard.
 
     Returns:
         tuple:
@@ -229,7 +284,8 @@ def process_shard(
             - shard_global_cgns_types (dict[str, str]): Mapping path -> CGNS node type observed in the shard.
             - shard_global_feature_types (dict[str, Union[Value, Sequence]]): Inferred feature types per path.
             - split_constant_leaves (dict[str, dict]): Per-path metadata for constant detection. Each entry
-              is a dict with keys "hash" (str), "constant" (bool) and "count" (int).
+              is a dict with keys "hashes" (set[str]), "count" (int) and "value", which is
+              None for a path that varies in the shard or if ``keep_values`` is False.
             - n_samples_processed (int): Number of samples processed in this shard.
 
     Raises:
@@ -269,11 +325,17 @@ def process_shard(
         for path, value in sample_dict.items():
             h = _hash_value(value)
             if path not in split_constant_leaves:
-                split_constant_leaves[path] = {"hashes": {h}, "count": 1}
+                split_constant_leaves[path] = {
+                    "hashes": {h},
+                    "count": 1,
+                    "value": value if keep_values else None,
+                }
             else:
                 entry = split_constant_leaves[path]
                 entry["hashes"].add(h)
                 entry["count"] += 1
+                if len(entry["hashes"]) > 1:
+                    entry["value"] = None  # free the memory
 
         # Progress
         if n_proc > 1:
@@ -296,7 +358,8 @@ def _process_shard_debug(
     generator_fn: Callable[..., Any],
     progress_queue: Any,
     n_proc: int,
-    shard_ids: Optional[Sequence[Any]],
+    shard_ids: Sequence[Any] | None,
+    keep_values: bool,
 ) -> Any:  # pragma: no cover
     """Debug wrapper for process_shard that prints exceptions.
 
@@ -305,12 +368,15 @@ def _process_shard_debug(
         progress_queue: Queue for progress tracking.
         n_proc: Number of processes.
         shard_ids: List of shard IDs.
+        keep_values: Whether to return the values that are constant in the shard.
 
     Returns:
         The result of process_shard.
     """
     try:
-        return process_shard(generator_fn, progress_queue, n_proc, shard_ids)
+        return process_shard(
+            generator_fn, progress_queue, n_proc, shard_ids, keep_values
+        )
     except Exception as e:
         logger.exception("Exception in worker for shards %s: %s", shard_ids, e)
         raise  # re-raise to propagate to main process
@@ -318,10 +384,10 @@ def _process_shard_debug(
 
 def preprocess_splits(
     generators: dict[str, Callable[..., Generator[Sample, None, None]]],
-    gen_kwargs: Optional[dict[str, dict[str, Any]]] = None,
+    gen_kwargs: dict[str, dict[str, Any]] | None = None,
     num_proc: int = 1,
     verbose: bool = True,
-    worker_initializer: Optional[Callable[[], None]] = None,
+    worker_initializer: Callable[[], None] | None = None,
 ) -> tuple[
     dict[str, set[str]],
     dict[str, dict[str, Any]],
@@ -379,11 +445,15 @@ def preprocess_splits(
     split_all_paths = {}
     split_n_samples = {}
 
-    gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators.keys()}
+    gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators}
 
     for split_name, generator_fn in generators.items():
         shards_ids_list = gen_kwargs_[split_name].get("shards_ids", [None])
         n_proc = max(1, num_proc or len(shards_ids_list))
+        # Constants are in every sample: keep their values from one shard only
+        first = next(
+            (i for i, ids in enumerate(shards_ids_list) if ids is None or len(ids)), 0
+        )
 
         shards_data = []
 
@@ -392,9 +462,15 @@ def preprocess_splits(
                 disable=not verbose,
                 desc=f"Pre-process split {split_name}",
             ) as pbar:
-                for shard_ids in shards_ids_list:
+                for i, shard_ids in enumerate(shards_ids_list):
                     shards_data.append(
-                        process_shard(generator_fn, pbar, n_proc=1, shard_ids=shard_ids)
+                        process_shard(
+                            generator_fn,
+                            pbar,
+                            n_proc=1,
+                            shard_ids=shard_ids,
+                            keep_values=i == first,
+                        )
                     )
 
         else:  # pragma: no cover
@@ -408,9 +484,15 @@ def preprocess_splits(
                     results = [
                         pool.apply_async(
                             _process_shard_debug,
-                            args=(generator_fn, progress_queue, n_proc, shard_ids),
+                            args=(
+                                generator_fn,
+                                progress_queue,
+                                n_proc,
+                                shard_ids,
+                                i == first,
+                            ),
                         )
-                        for shard_ids in shards_ids_list
+                        for i, shard_ids in enumerate(shards_ids_list)
                     ]
 
                     total_samples = sum(len(shard) for shard in shards_ids_list)
@@ -435,7 +517,9 @@ def preprocess_splits(
                                                 timeout=0.1
                                             )  # will raise worker exception if any
                                         except Exception as e:
-                                            raise RuntimeError(f"Worker crashed: {e}")
+                                            raise RuntimeError(
+                                                f"Worker crashed: {e}"
+                                            ) from e
 
                     # Collect all results
                     for r in results:
@@ -479,20 +563,17 @@ def preprocess_splits(
 
         split_n_samples[split_name] = n_samples_total
 
-        # Retrieve **values** only for constant paths from first sample
-        if gen_kwargs:
-            first_sample = next(generator_fn([shards_ids_list[0]]))  # pragma: no cover
-        else:
-            first_sample = next(generator_fn())  # pragma: no cover
-        sample_dict, _, _ = build_sample_dict(first_sample)
-
         # Determine truly constant paths (same hash across all samples). A split
         # with a single sample has no cross-sample repetition to prove that a
         # value is constant. Keep only None-valued structural paths as constants
         # so sample-based backends still have typed per-sample data columns.
         # this make possible to work with dataset with only one sample
         if n_samples_total <= 1:
-            constant_paths = [p for p, value in sample_dict.items() if value is None]
+            constant_paths = [
+                p
+                for p, entry in split_constant_hashes.items()
+                if entry["value"] is None
+            ]
         else:
             constant_paths = [
                 p
@@ -500,7 +581,9 @@ def preprocess_splits(
                 if len(entry["hashes"]) == 1 and entry["count"] == n_samples_total
             ]
 
-        split_flat_cst[split_name] = {p: sample_dict[p] for p in sorted(constant_paths)}
+        split_flat_cst[split_name] = {
+            p: split_constant_hashes[p]["value"] for p in sorted(constant_paths)
+        }
         split_var_path[split_name] = {
             p
             for p in split_all_paths[split_name]
@@ -523,10 +606,10 @@ def preprocess_splits(
 
 def preprocess(
     generators: dict[str, Callable[..., Generator[Sample, None, None]]],
-    gen_kwargs: Optional[dict[str, dict[str, Any]]] = None,
+    gen_kwargs: dict[str, dict[str, Any]] | None = None,
     num_proc: int = 1,
     verbose: bool = True,
-    worker_initializer: Optional[Callable[[], None]] = None,
+    worker_initializer: Callable[[], None] | None = None,
 ) -> tuple[
     dict[str, dict[str, Any]],
     dict[str, Any],
@@ -565,16 +648,36 @@ def preprocess(
     )
 
     # --- build features ---
-    var_features = sorted(list(set().union(*split_var_path.values())))
-    # if len(var_features) == 0:  # pragma: no cover
-    #    raise ValueError(
-    #        "no variable feature found, is your dataset variable through samples?"
-    #    )
+    var_features = set().union(*split_var_path.values())
+    for path in [p for p in var_features if not p.endswith("_times")]:
+        # A missing value does not tell whether the node exists: store its times.
+        if any(cst.get(path, 0) is None for cst in split_flat_cst.values()):
+            var_features.add(path + "_times")
+        # Only the times of a node that never has a value can vary.
+        if path not in global_feature_types:
+            var_features.remove(path)
+            for cst in split_flat_cst.values():
+                cst[path] = None
 
-    for split_name in split_flat_cst.keys():
+    if not var_features:
+        # Backends need one variable feature to store the samples.
+        var_features.update(
+            sorted(
+                path
+                for paths in split_all_paths.values()
+                for path in paths
+                if path.endswith("_times")
+            )[:1]
+        )
+    var_features = sorted(var_features)
+
+    for split_name in split_flat_cst:
         for path in var_features:
             if not path.endswith("_times") and path not in split_all_paths[split_name]:
-                split_flat_cst[split_name][path + "_times"] = None  # pragma: no cover
+                # Empty times mark a node missing from the whole split.
+                split_flat_cst[split_name][path + "_times"] = (
+                    None if global_cgns_types[path] in DATA_ARRAY_TYPES else np.empty(0)
+                )
             if path in split_flat_cst[split_name]:
                 split_flat_cst[split_name].pop(path)  # pragma: no cover
 
@@ -591,15 +694,12 @@ def preprocess(
     def _build_schema(feature_list: list[str], split_flat_cst=None) -> dict:
         schema = {}
         for path in feature_list:
-            if path.endswith("_times"):
-                if split_flat_cst and split_flat_cst[path] is None:
-                    schema[path] = {"dtype": None}
-                else:
-                    schema[path] = {"dtype": "float64", "ndim": 1}
-            elif path in global_feature_types:
-                schema[path] = global_feature_types[path]
-            else:
+            if split_flat_cst and split_flat_cst[path] is None:
                 schema[path] = {"dtype": None}
+            elif path.endswith("_times"):
+                schema[path] = {"dtype": "float64", "ndim": 1}
+            else:
+                schema[path] = global_feature_types[path]
         return schema
 
     variable_schema = _build_schema(var_features)

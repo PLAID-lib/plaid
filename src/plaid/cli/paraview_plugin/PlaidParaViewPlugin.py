@@ -14,17 +14,13 @@ from urllib import error, request
 
 import numpy as np
 import vtk
-
-try:
-    from paraview.util.vtkAlgorithm import (
-        VTKPythonAlgorithmBase,
-        smdomain,
-        smhint,
-        smproperty,
-        smproxy,
-    )
-except ImportError:
-    from vtk.util.vtkAlgorithm import VTKPythonAlgorithmBase
+from paraview.util.vtkAlgorithm import (
+    VTKPythonAlgorithmBase,
+    smdomain,
+    smhint,
+    smproperty,
+    smproxy,
+)
 
 try:
     from plaid.utils.cgns_json import (
@@ -36,7 +32,14 @@ except ImportError:
     # this import are in a try because for some cases the plaid library is not available (client server)
     # inthat case the body of the 2 include are injected into the plugin at run time using the function
     # get_ParaView_plugin_path_one_file
-    pass
+    def _missing_plaid(*_args, **_kwargs):
+        raise ImportError(
+            "plaid is not installed in ParaView: load the file written by "
+            "get_ParaView_plugin_path_one_file instead"
+        )
+
+    cgns_tree_from_json_payload = cgns_tree_to_json_payload = _missing_plaid
+    CGNSTreeToVtk = VtkToCGNSTree = _missing_plaid
 
 # this line is to include the import to make the plugin self-contain
 # do not modify the next line (see file function get_ParaView_plugin_path_one_file for the use case)
@@ -153,11 +156,12 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         """Set the currently selected data split (e.g., 'training', 'validation', 'test')."""
         if self._selected_split != value:
             self._selected_split = value
+            self._timestep_values_cache = None
+            self._sample_cache = None
             self.Modified()
             if isinstance(self._selected_split, str):
                 max_sample_id = self.GetSampleIdRange()[1]
                 self.sample_id = max(0, min(self.sample_id, max_sample_id))
-                self._sample_cache = None
                 self.Modified()
 
     @smproperty.intvector(
@@ -222,7 +226,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         value = max(0, min(value, max_value))
         if self.sample_id != value:
             self.sample_id = value
-            self.timestep_values_cache = None
+            self._timestep_values_cache = None
             self._sample_cache = None
             self.Modified()
 
@@ -290,7 +294,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
             print_debug(f"{self._selected_split=}{type(self._selected_split)}")
             print_debug(f"{self.sample_id=}{type(self.sample_id)}")
             sample_data = self.GetSampleData()
-            self._timestep_values_cache = [float(t) for t in sample_data.keys()]
+            self._timestep_values_cache = [float(t) for t in sample_data]
 
         if self._timestep_values_cache is None:
             print_debug(f"GetTimestepValues {[0]}")
@@ -417,7 +421,6 @@ class PlaidExplorer(PlaidClientBase):
     def __init__(self):
         super().__init__(nInputPorts=0, nOutputPorts=1)
 
-        self.timestep_values_cache: list[float] | None = None
         self.useProcess: bool = False
         self.input_features = ""
 
@@ -765,7 +768,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 time_value = float(entry["time"])
                 sample_data[time_value] = cgns_tree_from_json_payload(entry["tree"])
             self._sample_cache = sample_data
-            self._timestep_values_cache = [float(t) for t in sample_data.keys()]
+            self._timestep_values_cache = [float(t) for t in sample_data]
 
             if self._timestep_values_cache is None:
                 print_debug(f"GetTimestepValues {[0]}")
@@ -1027,6 +1030,8 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
                     )
                     rows = [("", text)]
                 else:
+                    # CGNS files store dimensions in reverse (Fortran) order.
+                    values = values.T
                     rows = [
                         (str(index), str(values[index]))
                         for index in np.ndindex(values.shape)

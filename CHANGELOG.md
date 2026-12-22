@@ -7,9 +7,70 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- (plaid-serve) **behaviour change:** the server listens on `127.0.0.1` by default; pass `--host 0.0.0.0` to accept remote clients. Exactly one of `--dataset` (the only dataset served) and the new `--root` (directory in which requests can select a dataset) is now required.
+- (plaid-serve) request bodies are limited to 1 MiB, and invalid requests, such as unknown sample IDs or a missing problem definition, return HTTP 400.
+- (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
+- (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
+- (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
+- (sample) `Sample.save_to_dir` raises `TypeError` for dtypes that pyCGNS cannot store (e.g. bool, int16, uint8, float16) instead of dropping or corrupting them.
+- (sample) `Sample.add_field` raises `ValueError` when the name is already held by several solution nodes, or by one that covers only a part of the zone; delete it first with `Sample.del_field`. `Sample.update_feature_by_path` rejects multi-dimensional values of another shape.
+- (sample) the default zone no longer applies to other bases, and is cleared when the default base changes.
+- (sample) `Sample.save_to_dir` warns about zero-length arrays, which CGNS files cannot store: they are loaded as `None`.
+- (infos/problem_definition) `save_to_file` appends `.yaml` to any name that does not end with it, instead of replacing another suffix (`x.txt` gives `x.txt.yaml`); `from_path` can read an existing file with another suffix, such as `x.yml`.
+- (storage) `zarr` and `hf_datasets` refuse at write time names ending with `_times`, and features whose dtype or leading dimensions change between times; `zarr` also refuses two names that map to the same key (`a__b` and `a/b`). Time-varying strings and arrays with 3 or more dimensions use a new layout that older versions of plaid cannot read correctly.
+- (storage) `save_to_disk` accepts empty splits with the `cgns` backend for any `num_proc`, and raises a clear `ValueError` with the others. With `overwrite=True`, the path received by `sample_callback` is temporary.
+- (storage) `zarr` and `hf_datasets` mark nodes that are missing or have no value in some samples or times; older versions of plaid cannot read datasets that need these marks.
+- (storage) invalid arguments raise `ValueError` or `TypeError` instead of `AssertionError`, also with `python -O`.
+- (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing many small samples with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
+- (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
+- (docs) add the "Datasets to regenerate" page, which lists the data that older versions may have written wrongly.
+- (dataset-viewer) split `viewer/trame_app/server.py` into `layout`, `vtk_pipeline`, `globals_explorer` and `globals_helpers`, without behaviour change.
+- (cgns_vtk) globals of trees with several bases are stored on the root multiblock instead of its first block.
+- (packaging) declare the license as the SPDX expression `BSD-3-Clause` (PEP 639); building from source requires `setuptools>=77`.
+- (CI) pass PR titles and release tags through environment variables, pin the publishing actions to commit SHAs, use the locked dependencies, and cancel superseded runs.
+- (tests) run the test suite in parallel with `pytest-xdist` in CI and in the pytest hook, which runs at pre-push instead of pre-commit. Existing clones must sync the development environment and run `pre-commit install` again.
+- (typing) ship `py.typed`, so that type checkers use the annotations of plaid.
+- (CI) the lint workflow runs pyright and blocks new errors, and ruff also checks the `B`, `UP` and `SIM` rules.
+
 ### Fixed
 
 - (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
+- (sample) fix `Sample.save_to_dir` transposing C-ordered multi-dimensional arrays (including `Zone_t` of samples read from zarr) when saving to CGNS. Files already written from such arrays stay transposed and must be regenerated.
+- (sample) `Sample.save_to_dir(memory_safe=True)` raises `subprocess.CalledProcessError` when the writing subprocess fails, instead of silently producing no file.
+- (sample) fix interpreter crashes when CGNS samples are loaded or saved from several threads.
+- (storage) `zarr` and `hf_datasets` no longer return wrong data for: features with the same bytes but different shapes or dtypes, names starting with `Time` (e.g. `TimeStep`), arrays with 3 or more dimensions, and strings that vary with time. Datasets already written with such features must be regenerated; reading raises an error only for the last two cases.
+- (storage) `indexers` are applied to each time instead of the concatenated times; negative indices work with `hf_datasets`.
+- (storage) samples with different features, bases or times are read back identically with `zarr` and `hf_datasets`, which also support zero-length arrays and datasets whose features are all constant.
+- (storage) `save_to_disk(..., overwrite=True)` replaces the existing dataset only once the new one is complete; both need disk space during the write.
+- (storage) `Converter.sample_to_plaid` keeps the stored dtypes with `hf_datasets`.
+- (storage) `save_constants_to_disk` accepts a `str` path, as documented.
+- (storage/hf_datasets) `worker_initializer` is also called in the workers that generate the dataset; it must be picklable.
+- (storage/zarr) `download_from_hub(..., features=...)` works, also downloads the nodes and times needed to rebuild samples, and rejects unknown features. Streaming supports samples with missing features.
+- (storage/zarr) strings are read back as strings, and names containing `__` can be read back, including in existing datasets.
+- (sample) `get_elements` concatenates sections of the same type, in `ElementRange` order, instead of keeping only the last one.
+- (sample) `get_element_tags` includes the last element of family tags, supports freely named sections, uses the requested base and time, and no longer prints.
+- (sample) `get_nodal_tags` names `ZoneSubRegion_t` tags after their own node and supports zones without BC or `GridLocation`. `PointRange` is read in its `(1, 2)` form and includes both ends in 2D; tags of structured zones follow the node order of `get_nodes`.
+- (sample) `get_global_names` returns unique names and no longer hides names containing `Time`; `get_tree(only_mesh=True)` and `get_feature_paths_by_type` accept any base name; `get_nodes` supports grids without `CoordinateY`; loading ignores files other than `mesh_*.cgns` in `meshes/`.
+- (sample) `Sample.add_field` writes to a single solution node instead of every node at the same location, and uses the full node and cell counts of structured zones, as `summarize_cgns_tree` does. Solutions without `GridLocation` are handled as `Vertex`.
+- (sample) `Sample.update_feature_by_path` no longer changes the caller's array or creates an empty tree.
+- (sample) `Sample.set_trees` sets the time metadata of each tree, so no time step is lost after save and load; `Sample.del_tree` unsets the default time when that time step is deleted.
+- (sample) `Sample.init_base` returns the existing base instead of crashing; `Sample.init_zone` without a name creates a uniquely named zone instead of a duplicate.
+- (sample) `Sample.save_to_dir(overwrite=True)` keeps the previous sample if saving fails.
+- (infos/problem_definition) keep dots in file names: `pb_0.5` and `pb_0.7` are saved to and loaded from two distinct `.yaml` files.
+- (problem_definition) `add_input_features` and `add_output_features` refuse features that are already on the other side, and a refused call leaves the problem definition unchanged. A single string is refused for `input_features` and `output_features` instead of being split into letters.
+- (problem_definition) a refused assignment, such as an input feature that is already an output, leaves the object unchanged.
+- (cgns_vtk) CGNS/VTK round trips keep all cells of structured zones, globals of trees with several bases or zones, and string globals.
+- (cgns_vtk) structured zones with coordinates of shape `(ni, nj[, nk])` are exported to VTK with the right cells, and their fields and tags stay aligned. `PointRange` and multi-index `PointList` tags are exported on the right points and cells; `FaceCenter` and `EdgeCenter` tags of 2D and 3D structured zones are no longer exported as cell tags.
+- (cgns_helper) `compare_cgns_trees` and `compare_leaves` detect differences between scalar values and between arrays of different shapes.
+- (plaid-check) report an error (`MISSING_SPLIT`) when a non-empty split declared in `infos.yaml` is absent from disk, and name all the identical samples in duplicate warnings.
+- (plaid-check) no longer crashes on fields held by several solution nodes.
+- (plaid-serve) stopping the server, with Ctrl-C or SIGTERM, always stops the ParaView it launched and removes temporary files.
+- (ParaView plugin) refresh the timesteps when the selected sample or split changes, and show matrix globals of the experimental VTK Sample reader in the right orientation.
+- (ParaView plugin) report a missing `paraview` or `plaid` with a clear `ImportError` instead of a `NameError`.
+- (dataset-viewer) changing the datasets root refreshes features, samples, Globals and the 3D view when both roots contain a dataset with the same name; removing a Hub dataset clears all its cached metadata; invalid preferences files no longer prevent startup.
+- (docs) fix the conda development setup commands and add `plaid.cli.tools` and `plaid.viewer.paraview_session` to the API reference navigation.
 
 ## [1.1.0] - 2026-12-11
 

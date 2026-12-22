@@ -428,7 +428,7 @@ def test_globals_dataframe_exports_splits_and_expanded_columns(records):
         "Global/vector_1",
         "Global/vector_2",
     ]
-    assert list(zip(frame["split"], frame["sample_id"])) == [
+    assert list(zip(frame["split"], frame["sample_id"], strict=True)) == [
         ("train", "0"),
         ("train", "1"),
         ("test", "0"),

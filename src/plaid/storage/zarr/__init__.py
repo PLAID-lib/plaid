@@ -29,15 +29,15 @@ class ZarrBackend:
     name = "zarr"
 
     @staticmethod
-    def init_from_disk(path: Union[str, Path]) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> Mapping[str, Any]:
         return init_datasetdict_from_disk(path=path)
 
     @staticmethod
     def download_from_hub(
         repo_id: str,
-        local_dir: Union[str, Path],
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,
+        local_dir: str | Path,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
         overwrite: bool = False,
     ) -> Path:
         return download_datasetdict_from_hub(
@@ -51,8 +51,8 @@ class ZarrBackend:
     @staticmethod
     def init_datasetdict_streaming_from_hub(
         repo_id: str,
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
     ) -> dict[str, Any]:
         return init_datasetdict_streaming_from_hub(
             repo_id=repo_id, split_ids=split_ids, features=features
@@ -60,15 +60,15 @@ class ZarrBackend:
 
     @staticmethod
     def generate_to_disk(
-        output_folder: Union[str, Path],
+        output_folder: str | Path,
         generators: dict,
         variable_schema: dict[str, dict],
-        gen_kwargs: Optional[dict[str, dict[str, list]]] = None,
+        gen_kwargs: dict[str, dict[str, list]] | None = None,
         num_proc: int = 1,
         verbose: bool = False,
-        worker_initializer: Optional[Callable[[], None]] = None,
+        worker_initializer: Callable[[], None] | None = None,
     ) -> Any:
-        kwargs = dict(
+        kwargs: dict[str, Any] = dict(
             output_folder=output_folder,
             generators=generators,
             variable_schema=variable_schema,
@@ -82,7 +82,7 @@ class ZarrBackend:
 
     @staticmethod
     def push_local_to_hub(
-        repo_id: str, local_dir: Union[str, Path], num_workers: int = 1
+        repo_id: str, local_dir: str | Path, num_workers: int = 1
     ) -> Any:
         return push_local_datasetdict_to_hub(
             repo_id=repo_id, local_dir=local_dir, num_workers=num_workers
@@ -92,12 +92,12 @@ class ZarrBackend:
     def configure_dataset_card(
         repo_id: str,
         infos: Infos,
-        local_dir: Optional[Union[str, Path]] = None,
+        local_dir: str | Path | None = None,
         viewer: bool = False,
-        pretty_name: Optional[str] = None,
-        dataset_long_description: Optional[str] = None,
-        illustration_urls: Optional[list[str]] = None,
-        arxiv_paper_urls: Optional[list[str]] = None,
+        pretty_name: str | None = None,
+        dataset_long_description: str | None = None,
+        illustration_urls: list[str] | None = None,
+        arxiv_paper_urls: list[str] | None = None,
     ) -> Any:
         if local_dir is None:  # pragma: no cover
             raise ValueError("local_dir must be provided for zarr backend")
@@ -116,8 +116,8 @@ class ZarrBackend:
     def to_var_sample_dict(
         dataset: Any,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         return to_var_sample_dict(
             zarr_dataset=dataset,

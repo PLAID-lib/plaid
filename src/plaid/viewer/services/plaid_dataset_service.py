@@ -148,7 +148,8 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
 
     Args:
         value: Concatenated values of all time steps of one Global.
-        spec: ``(n, 3)`` triplets of time, start and end (``-1`` for the end).
+        spec: ``(n, 3)`` triplets of time, start and end (``-1`` for the end, and
+            for both if the Global has no value at that time).
         time: Selected sample time.
 
     Returns:
@@ -170,13 +171,12 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
         # The last block wins, as when the flat dict is rebuilt into a Sample.
         row = spec[rows[-1]]
     start, end = int(row[1]), int(row[2])
+    if start == -1:  # The node exists at this time, but without value.
+        return None
     stop = None if end == -1 else end
-    if value.ndim > 1:
-        selected = value[:, start:stop]
-    else:
-        selected = value[start:stop]
-        if selected.size and isinstance(selected[0], str):
-            selected = np.frombuffer(selected[0].encode("ascii", "strict"), "|S1")
+    selected = value[..., start:stop]
+    if selected.ndim == 1 and selected.size and isinstance(selected[0], str):
+        selected = np.frombuffer(selected[0].encode("ascii", "strict"), "|S1")
     return selected[0] if getattr(selected, "size", None) == 1 else selected
 
 
@@ -273,6 +273,8 @@ class PlaidDatasetService:
             tuple[str, str, str, tuple[str, ...] | None], Any
         ] = OrderedDict()
         self._sample_cache_capacity: int = 2
+        # Only dataset served once ``pin_dataset`` has been called.
+        self._pinned_dataset_id: str | None = None
 
     # ----------------------------------------------------------- Discovery
 
@@ -285,6 +287,45 @@ class PlaidDatasetService:
     def browse_roots(self) -> tuple[Path, ...]:
         """Return the sandbox directories for interactive path selection."""
         return self._browse_roots
+
+    @property
+    def pinned_dataset_id(self) -> str | None:
+        """Return the only dataset that may be read, or ``None`` if not pinned."""
+        return self._pinned_dataset_id
+
+    def pin_dataset(self, dataset_id: str) -> None:
+        """Refuse to read any dataset other than ``dataset_id``.
+
+        Args:
+            dataset_id: The dataset to keep available. An empty string refuses
+                every dataset.
+        """
+        self._pinned_dataset_id = dataset_id
+
+    def check_dataset_access(self, dataset_id: str) -> None:
+        """Raise if another dataset is pinned.
+
+        Args:
+            dataset_id: Identifier of the requested dataset.
+
+        Raises:
+            PermissionError: If ``dataset_id`` is not the pinned dataset.
+        """
+        if self._pinned_dataset_id not in (None, dataset_id):
+            raise PermissionError("The dataset selection is locked.")
+
+    def _clear_dataset_caches(self) -> None:
+        """Forget everything read from the previous datasets root.
+
+        The store cache is replaced, not emptied: a background extraction that
+        is still opening a dataset then writes to the discarded one.
+        """
+        self._store_cache = {}
+        self._cursors.clear()
+        self._features.clear()
+        self._feature_metadata.clear()
+        self._split_feature_metadata.clear()
+        self._sample_cache.clear()
 
     def set_datasets_root(self, path: Path | str | None) -> Path | None:
         """Change the active datasets root at runtime.
@@ -312,8 +353,7 @@ class PlaidDatasetService:
 
         if path is None:
             self._datasets_root = None
-            self._store_cache.clear()
-            self._sample_cache.clear()
+            self._clear_dataset_caches()
             set_last_datasets_root(None)
             return None
         resolved = Path(path).expanduser().resolve()
@@ -321,8 +361,7 @@ class PlaidDatasetService:
             raise ValueError(f"Not a directory: {resolved}")
         self._ensure_within_browse_roots(resolved)
         self._datasets_root = resolved
-        self._store_cache.clear()
-        self._sample_cache.clear()
+        self._clear_dataset_caches()
         # Persist the new root so the next launch of the viewer picks it
         # up automatically when ``--datasets-root`` is not provided.
         set_last_datasets_root(resolved)
@@ -374,9 +413,7 @@ class PlaidDatasetService:
         parent: str | None = None
         if any(
             target != root and root in target.parents for root in self._browse_roots
-        ):
-            parent = str(target.parent)
-        elif (
+        ) or (
             target.parent != target
             and any(  # pragma: no cover - alternate browse-root ancestry guard
                 target.parent == root or root in target.parent.parents
@@ -459,9 +496,11 @@ class PlaidDatasetService:
             The normalised ``repo_id``.
 
         Raises:
-            ValueError: If ``repo_id`` is empty or does not look like a
+            ValueError: If ``repo_id`` is empty or is not a valid
                 ``namespace/name`` pair.
         """
+        from huggingface_hub.utils import validate_repo_id  # noqa: PLC0415
+
         normalised = (repo_id or "").strip()
         if not normalised:
             raise ValueError("repo_id must be a non-empty string.")
@@ -469,6 +508,7 @@ class PlaidDatasetService:
             raise ValueError(
                 f"repo_id {normalised!r} must be of the form 'namespace/name'."
             )
+        validate_repo_id(normalised)
         if normalised in self._hub_repos:
             return normalised
         self._hub_repos.append(normalised)
@@ -481,6 +521,7 @@ class PlaidDatasetService:
             self._store_cache.pop(repo_id, None)
             self._features.pop(repo_id, None)
             self._feature_metadata.pop(repo_id, None)
+            self._split_feature_metadata.pop(repo_id, None)
             # Drop any streaming cursors owned by the removed dataset.
             self._cursors = {
                 key: cur for key, cur in self._cursors.items() if key[0] != repo_id
@@ -500,6 +541,7 @@ class PlaidDatasetService:
         Constant features are aggregated across splits (constant schemas
         in PLAID are split-specific), variable features are global.
         """
+        self.check_dataset_access(dataset_id)
         if dataset_id in self._feature_metadata:
             return self._feature_metadata[dataset_id]
         # Deferred imports so the module stays importable without PLAID.
@@ -1524,6 +1566,10 @@ class PlaidDatasetService:
             raise FileNotFoundError(
                 "No datasets root selected; call set_datasets_root first."
             )
+        # Ids may come from the browser: only direct children of the root are
+        # datasets. Links are followed, since only the root owner can add them.
+        if dataset_id in ("", "..") or Path(dataset_id).name != dataset_id:
+            raise ValueError(f"Invalid dataset id: {dataset_id!r}")
         base = self._datasets_root / dataset_id
         if not base.is_dir():
             raise FileNotFoundError(f"Dataset not found: {dataset_id}")
@@ -1540,8 +1586,10 @@ class PlaidDatasetService:
         datasets and :func:`plaid.storage.init_streaming_from_hub` for
         registered Hugging Face Hub repositories.
         """
-        if dataset_id in self._store_cache:
-            return self._store_cache[dataset_id]
+        self.check_dataset_access(dataset_id)
+        store_cache = self._store_cache
+        if dataset_id in store_cache:
+            return store_cache[dataset_id]
         if self._is_hub_dataset(dataset_id):
             # Deferred import so the module can be loaded without PLAID present.
             from plaid.storage import init_streaming_from_hub  # noqa: PLC0415
@@ -1618,7 +1666,7 @@ class PlaidDatasetService:
         # Normalise split-less case to a stable "__default__" key.
         if not datasetdict:
             raise RuntimeError(f"Dataset {dataset_id!r} is empty.")
-        self._store_cache[dataset_id] = (datasetdict, converterdict)
+        store_cache[dataset_id] = (datasetdict, converterdict)
         return datasetdict, converterdict
 
     def _splits_with_counts(self, dataset_id: str) -> dict[str, int | None]:
@@ -1661,7 +1709,7 @@ class PlaidDatasetService:
         data = getattr(sample, "data", None)
         if not data:
             return []
-        return sorted(float(t) for t in data.keys())
+        return sorted(float(t) for t in data)
 
     @staticmethod
     def _describe_tree(sample, times: list[float]):

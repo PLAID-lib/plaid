@@ -38,7 +38,7 @@ class Samples_example:
         self.cache: dict[str, Sample] = {}
 
     def __getattr__(self, key):
-        if key in _HF_REPOS.keys():
+        if key in _HF_REPOS:
             if key not in self.cache:
                 self.cache[key] = _download_sample(_HF_REPOS[key])
             return self.cache[key]

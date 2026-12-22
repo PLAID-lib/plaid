@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Union
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field, ValidationError
@@ -86,7 +86,7 @@ class Infos(
                 for subfield_name in DataProduction.model_fields:
                     print(f"      - {subfield_name}")
 
-    def require_persisted(self) -> "Infos":
+    def require_persisted(self) -> Infos:
         """Validate fields that must exist in persisted dataset infos.
 
         ``num_samples`` and ``storage_backend`` are derived by storage writers
@@ -103,7 +103,7 @@ class Infos(
         return self
 
     @classmethod
-    def validate_authorized_only(cls, infos: dict[str, Any]) -> "Infos":
+    def validate_authorized_only(cls, infos: dict[str, Any]) -> Infos:
         """Validate schema/authorized keys without enforcing required sections."""
         normalized = dict(infos)
         had_owner = "owner" in normalized
@@ -146,7 +146,7 @@ class Infos(
         cls.model_validate(infos).require_persisted()
 
     @classmethod
-    def validate_persisted(cls, infos: dict[str, Any]) -> "Infos":
+    def validate_persisted(cls, infos: dict[str, Any]) -> Infos:
         """Validate and return complete infos loaded from persisted storage."""
         return cls.model_validate(infos).require_persisted()
 
@@ -161,14 +161,13 @@ class Infos(
     # ------------------------------------------------------------------
 
     @classmethod
-    def from_path(
-        cls, path: Union[str, Path], require_persisted: bool = True
-    ) -> "Infos":
+    def from_path(cls, path: str | Path, require_persisted: bool = True) -> Infos:
         """Load and validate an :class:`Infos` from a YAML file.
 
         Args:
-            path: Path to the YAML file (typically ``infos.yaml``). If no
-                suffix is provided, ``.yaml`` is appended.
+            path: Path to the YAML file (typically ``infos.yaml``). ``.yaml``
+                is appended if the name does not end with it, unless only the
+                path as given exists.
             require_persisted: When True, require storage-derived metadata
                 fields expected in a complete on-disk dataset.
 
@@ -185,7 +184,10 @@ class Infos(
                 f'Expected a YAML file path, got directory "{path}"'
             )
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            yaml_path = path.with_name(f"{path.name}.yaml")
+            # An existing file with another suffix, such as ``.yml``, is read as is.
+            if yaml_path.exists() or not path.exists():
+                path = yaml_path
         if not path.exists():
             raise FileNotFoundError(f'File "{path}" does not exist. Abort')
 
@@ -197,12 +199,12 @@ class Infos(
             infos.require_persisted()
         return infos
 
-    def save_to_file(self, path: Union[str, Path]) -> None:
+    def save_to_file(self, path: str | Path) -> None:
         """Save infos to ``path`` as a YAML file.
 
         Args:
-            path: File path where the YAML will be written. If no suffix is
-                provided, ``.yaml`` is appended.
+            path: File path where the YAML will be written. ``.yaml`` is
+                appended if the name does not end with it.
 
         Raises:
             IsADirectoryError: If ``path`` points to a directory.
@@ -216,7 +218,7 @@ class Infos(
             )
 
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            path = path.with_name(f"{path.name}.yaml")
 
         path.parent.mkdir(parents=True, exist_ok=True)
 

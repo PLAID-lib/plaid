@@ -2,9 +2,11 @@
 
 import copy
 
+import CGNS.PAT.cgnsutils as CGU
 import numpy as np
 import pytest
 
+from plaid.containers.sample import Sample
 from plaid.utils import cgns_helper
 
 
@@ -48,6 +50,14 @@ class Test_cgns_helper:
         empty_tree = []
         with pytest.raises(IndexError):
             cgns_helper.get_time_values(empty_tree)
+
+    def test_get_time_values_inconsistent(self):
+        sample = Sample()
+        sample.init_base(2, 2, "A", time=0.0)
+        base = sample.init_base(2, 2, "B", time=0.0)
+        CGU.getNodeByPath(base, "Time/TimeValues")[1] = np.array([1.0])
+        with pytest.raises(ValueError, match="not consistent"):
+            cgns_helper.get_time_values(sample.get_tree(time=0.0))
 
     def test_show_cgns_tree(self, tree):
         cgns_helper.show_cgns_tree(tree)
@@ -93,6 +103,45 @@ class Test_cgns_helper:
         tree[3] = tree2[3]
         tree[2][0][3] = "A_t"
         assert not cgns_helper.compare_cgns_trees(tree, tree2)
+
+    @pytest.mark.parametrize(
+        ("value1", "value2"),
+        [
+            (1.0, 2.0),
+            (1, 1.0),
+            ("a", "b"),
+            (None, 1.0),
+            (np.array(1.0), np.array(2.0)),
+            (np.zeros(1), np.zeros(3)),
+            (np.zeros((0, 2)), np.zeros((0, 3))),
+        ],
+    )
+    def test_compare_cgns_trees_detects_value_and_shape_differences(
+        self, value1, value2
+    ):
+        node1 = ["Data", value1, [], "DataArray_t"]
+        node2 = ["Data", value2, [], "DataArray_t"]
+        assert cgns_helper.compare_cgns_trees(node1, copy.deepcopy(node1))
+        assert not cgns_helper.compare_cgns_trees(node1, node2)
+        assert not cgns_helper.compare_cgns_trees(node2, node1)
+
+    @pytest.mark.parametrize(
+        ("value1", "value2"),
+        [
+            (1.0, 2.0),
+            (None, 1.0),
+            (None, np.zeros(2)),
+            (0.0, np.zeros(1)),
+            (0.0, np.zeros(2)),
+            (np.zeros(1), np.zeros(3)),
+            (np.zeros((1, 3)), np.zeros((2, 3))),
+            (np.zeros(2), np.zeros(3)),
+        ],
+    )
+    def test_compare_leaves_detects_value_and_shape_differences(self, value1, value2):
+        assert cgns_helper.compare_leaves(value1, copy.deepcopy(value1))
+        assert not cgns_helper.compare_leaves(value1, value2)
+        assert not cgns_helper.compare_leaves(value2, value1)
 
     def test_compare_cgns_trees_no_types(self, tree, samples):
         assert cgns_helper.compare_cgns_trees_no_types(tree, tree)

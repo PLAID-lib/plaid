@@ -20,15 +20,17 @@ jobs:
       id-token: write
 
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           fetch-depth: 0
 
       - name: Checkout tag (for manual run)
         if: github.event_name == 'workflow_dispatch'
+        env:
+          TAG: ${{ github.event.inputs.tag }}
         run: |
           git fetch --tags
-          git checkout ${{ github.event.inputs.tag }}
+          git checkout "refs/tags/$TAG"
 
       - name: Install HDF5 dev libraries
         run: |
@@ -36,18 +38,20 @@ jobs:
           sudo apt-get install -y libhdf5-dev
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v6
+        uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6.8.0
 
       - name: Install build dependencies
         run: uv sync --locked
 
       - name: Verify version matches tag
         id: verify-version
+        env:
+          TAG: ${{ github.event.inputs.tag }}
         run: |
           if [ "${{ github.event_name }}" = "release" ]; then
             RELEASE_VER=${GITHUB_REF#refs/*/}
           else
-            RELEASE_VER=${{ github.event.inputs.tag }}
+            RELEASE_VER="$TAG"
           fi
           PACKAGE_VER="$(uv run python -c 'import plaid; print(plaid.__version__)')"
           if [ "$RELEASE_VER" != "$PACKAGE_VER" ]; then
@@ -58,8 +62,9 @@ jobs:
           echo "package_ver=$PACKAGE_VER" >> $GITHUB_OUTPUT
 
       - name: Check if version already on PyPI
+        env:
+          PACKAGE_VER: ${{ steps.verify-version.outputs.package_ver }}
         run: |
-          PACKAGE_VER="${{ steps.verify-version.outputs.package_ver }}"
           MISSING_COUNT=0
           # TODO: drop "pyplaid" once the transition to "plaid" is over.
           for DIST_NAME in plaid pyplaid; do
@@ -93,13 +98,13 @@ jobs:
           uv build "$RUNNER_TEMP/pyplaid-alias" --wheel --sdist --out-dir dist-pyplaid
 
       - name: Publish plaid to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist
           skip-existing: true
 
       - name: Publish pyplaid to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
         with:
           packages-dir: dist-pyplaid
           skip-existing: true

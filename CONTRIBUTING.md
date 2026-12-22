@@ -32,7 +32,7 @@ The only deviations from PEP 8 are the following :
     Line limit length of 80 characters
 
 **TIP:**
-The 'format.sh' script at the root of the project allows you to format all the python files in the project under the PEP8 convention.
+Run `uv run ruff check . --fix` and `uv run ruff format .` at the root of the project to lint and format the Python files.
 
 3). Please read the contributing rules :
 

@@ -5,14 +5,18 @@ storage formats, including flattening/unflattening and sample reconstruction.
 """
 
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 
 from plaid.containers.sample import Sample
 from plaid.utils.cgns_helper import unflatten_cgns_tree
 
-from .preprocessor import build_sample_dict
+from .preprocessor import (
+    DATA_ARRAY_TYPES,
+    build_sample_dict,
+    select_stored_features,
+)
 
 
 def unflatten_path(key: str) -> str:
@@ -37,6 +41,44 @@ def flatten_path(key: str) -> str:
         str: The flattened key with slashes replaced by underscores.
     """
     return key.replace("/", "__")
+
+
+def encode_strings(values: np.ndarray) -> bytes:
+    """Encode an array of ASCII strings as NUL-separated bytes.
+
+    Args:
+        values (np.ndarray): 1D array of Python strings, one per distinct time block.
+
+    Returns:
+        bytes: The encoded strings; a single string has no separator.
+    """
+    return "\0".join(values.tolist()).encode("ascii", "strict")
+
+
+def decode_strings(raw: bytes) -> np.ndarray:
+    """Decode bytes written by :func:`encode_strings`.
+
+    Args:
+        raw (bytes): NUL-separated ASCII strings.
+
+    Returns:
+        np.ndarray: 1D array of Python strings.
+    """
+    return np.array(raw.decode("ascii", "strict").split("\0"))
+
+
+def _apply_indexer(arr: np.ndarray, indexer: Any, feat_name: str) -> np.ndarray:
+    """Apply a last-axis indexer to a numpy array."""
+    if arr.ndim == 0:
+        raise ValueError(f"Cannot apply indexer to scalar feature '{feat_name}'")
+
+    if not isinstance(indexer, slice):
+        indexer = np.asarray(indexer, dtype=np.int64)
+        if indexer.ndim != 1:
+            raise ValueError(
+                f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
+            )
+    return np.asarray(arr[..., indexer])
 
 
 def _split_dict(d: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -84,7 +126,8 @@ def to_sample_dict(
     var_sample_dict: dict[str, Any],
     flat_cst: dict[str, Any],
     cgns_types: dict[str, str],
-    features: Optional[list[str]] = None,
+    features: list[str] | None = None,
+    indexers: dict[str, Any] | None = None,
 ) -> dict[float, dict[str, Any]]:
     """Convert variable sample dict to time-based sample dict.
 
@@ -93,23 +136,27 @@ def to_sample_dict(
         flat_cst: Constant features dictionary.
         cgns_types: CGNS types dictionary.
         features: Optional list of features to include.
+        indexers: Optional mapping ``feature_path -> indexer`` applied along the
+            last axis of the feature at each time.
 
     Returns:
         dict: Time-based sample dictionary.
     """
-    assert not flat_cst or not isinstance(flat_cst[next(iter(flat_cst))], dict), (
-        "did you provide the complete `flat_cst` instead of the one for the considered split?"
-    )
+    if flat_cst and isinstance(flat_cst[next(iter(flat_cst))], dict):
+        raise ValueError(
+            "did you provide the complete `flat_cst` instead of the one for the considered split?"
+        )
 
     flat_dict = var_sample_dict | flat_cst
 
-    return flat_dict_to_sample_dict(flat_dict, cgns_types, features)
+    return flat_dict_to_sample_dict(flat_dict, cgns_types, features, indexers)
 
 
 def flat_dict_to_sample_dict(
     flat_dict: dict[str, Any],
     cgns_types: dict[str, str],
-    features: Optional[list[str]] = None,
+    features: list[str] | None = None,
+    indexers: dict[str, Any] | None = None,
 ) -> dict[float, dict[str, Any]]:
     """Convert a flattened sample dict into a time-indexed flat-tree mapping.
 
@@ -123,15 +170,23 @@ def flat_dict_to_sample_dict(
         flat_dict: Mapping of flattened feature paths to values or to time
             specifications (keys ending with '_times'). Time specifications
             must be sequences or arrays reshapeable to (-1, 3) rows of
-            (time, start, end).
+            (time, start, end), see ``build_sample_dict``.
         cgns_types: Mapping from feature path to CGNS node type; used to
             determine which None-valued features should be preserved.
         features: Optional list of feature paths to include; if None all
             features are included.
+        indexers: Optional mapping ``feature_path -> indexer`` applied along the
+            last axis of the feature at each time.
 
     Returns:
         A dict mapping time (float) to a flattened tree dict (path -> array or None).
+
+    Raises:
+        ValueError: If a value or its times are missing, or if time intervals do not match the
+            stored values, as in time-varying strings and 3D+ arrays written by
+            older versions.
     """
+    indexers = indexers or {}
     if features is None:
         row_val, row_tim = _split_dict(flat_dict)
     else:  # pragma: no cover
@@ -140,38 +195,54 @@ def flat_dict_to_sample_dict(
 
     keys = sorted(row_tim)
 
-    missing = set(row_val) - set(keys)
-    assert not missing, f"Unexpected keys in row_val: {missing}"
+    # A node without value nor times is constant, but missing from this sample.
+    missing = {k for k, v in row_val.items() if v is not None} - set(keys)
+    if missing:
+        raise ValueError(
+            f"`flat_dict` has no '_times' entry for these features: {sorted(missing)}"
+        )
 
     row_val = {k: row_val.get(k, None) for k in keys}
     row_tim = {k: row_tim[k] for k in keys}
 
     sample_flat_trees = {}
     paths_none = {}
-    for (path_t, times_struc), (path_v, val) in zip(row_tim.items(), row_val.items()):
-        # assert path_t == path_v, "did you forget to specify the features arg?"
-        if val is None:
-            assert times_struc is None
-            if path_v not in paths_none and cgns_types[path_v] not in [
-                "DataArray_t",
-                "IndexArray_t",
-            ]:
+    for (_path_t, times_struc), (path_v, val) in zip(
+        row_tim.items(), row_val.items(), strict=True
+    ):
+        # assert _path_t == path_v, "did you forget to specify the features arg?"
+        if times_struc is None:
+            assert val is None
+            if cgns_types[path_v] not in DATA_ARRAY_TYPES:
                 paths_none[path_v] = None
         else:
             times_struc = np.array(times_struc, dtype=np.float64).reshape((-1, 3))
+            if val is None and np.any(times_struc[:, 1] >= 0):
+                raise ValueError(
+                    f"The values of '{path_v}' are missing. If only some features "
+                    "were downloaded, select them with the `features` argument."
+                )
+            last_end = int(times_struc[:, 2].max(initial=-1))
+            if last_end != -1 and last_end != val.shape[-1]:
+                raise ValueError(
+                    f"Time intervals of '{path_v}' do not match its stored values. "
+                    "Time-varying strings (zarr or constant) and arrays with 3 or "
+                    "more dimensions written by an older version of plaid are "
+                    "corrupted: please regenerate the dataset."
+                )
             for i, time in enumerate(times_struc[:, 0]):
                 start = int(times_struc[i, 1])
                 end = int(times_struc[i, 2])
                 if end == -1:
                     end = None
-                if val.ndim > 1:
-                    values = val[:, start:end]
-                else:
-                    values = val[start:end]
-                    if isinstance(values[0], str):
+                values = None if start == -1 else val[..., start:end]
+                if values is not None:
+                    if values.ndim == 1 and values.size and isinstance(values[0], str):
                         values = np.frombuffer(
                             values[0].encode("ascii", "strict"), dtype="|S1"
                         )
+                    if indexers.get(path_v) is not None:
+                        values = _apply_indexer(values, indexers[path_v], path_v)
                 if time in sample_flat_trees:
                     sample_flat_trees[time][path_v] = values
                 else:
@@ -229,7 +300,7 @@ def plaid_to_sample_dict(
     """
     sample_dict, _, _ = build_sample_dict(sample)
 
-    var_sample_dict = {path: sample_dict.get(path, None) for path in variable_features}
+    var_sample_dict = select_stored_features(sample, sample_dict, variable_features)
     cst_sample_dict = {path: sample_dict.get(path, None) for path in constant_features}
 
     return cst_sample_dict | var_sample_dict

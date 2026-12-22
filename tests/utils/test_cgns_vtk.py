@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from plaid.utils import cgns_vtk
+from plaid.utils.cgns_helper import compare_cgns_trees
 from plaid.utils.cgns_json import cgns_tree_from_json_payload, cgns_tree_to_json_payload
 
 
@@ -109,6 +110,10 @@ class _FakeMultiBlock:
     def __init__(self):
         self.blocks = []
         self.metadata = []
+        self.field_data = _FakeFieldData()
+
+    def GetFieldData(self):  # noqa: N802
+        return self.field_data
 
     def SetNumberOfBlocks(self, number_of_blocks):  # noqa: N802
         self.blocks = [None] * number_of_blocks
@@ -1535,7 +1540,7 @@ def test_vtk_to_cgns_tree_preserves_structured_dimensions_and_field_data():
 
     assert tree[2][0][0] == "Global"
     assert tree[2][0][2][0][0] == "CaseId"
-    assert tree[2][1][2][0][1].tolist() == [[2, 2, 1]]
+    assert tree[2][1][2][0][1].tolist() == [[2, 1, 0], [2, 1, 0]]
 
 
 def test_vtk_to_cgns_tree_converts_vertex_cells():
@@ -2058,3 +2063,284 @@ def test_cgns_vtk_round_trip_groups_zones_by_stored_base_metadata():
     np.testing.assert_array_equal(restored[2][1][1], np.array([2, 2]))
     assert [zone[0] for zone in restored[2][0][2]] == ["SurfaceA", "SurfaceB"]
     assert [zone[0] for zone in restored[2][1][2]] == ["PlanarZone"]
+
+
+def _structured_test_zone(name, shape):
+    """Return a structured zone with X varying fastest and one field per location."""
+    axes = [np.arange(size, dtype=np.float64) for size in reversed(shape)]
+    coordinates = [axis.ravel() for axis in np.meshgrid(*axes, indexing="ij")][::-1]
+    return _node(
+        name,
+        np.array([[size, size - 1, 0] for size in shape], dtype=np.int32),
+        [
+            _node(
+                "GridCoordinates",
+                None,
+                [
+                    _node(f"Coordinate{axis}", values)
+                    for axis, values in zip("XYZ", coordinates, strict=False)
+                ],
+                label="GridCoordinates_t",
+            ),
+            _node("ZoneType", "Structured", label="ZoneType_t"),
+            *[
+                _node(
+                    f"{location}Fields",
+                    None,
+                    [
+                        _node("GridLocation", location, label="GridLocation_t"),
+                        _node("field", np.arange(size, dtype=np.float64)),
+                    ],
+                    label="FlowSolution_t",
+                )
+                for location, size in (
+                    ("Vertex", np.prod(shape)),
+                    ("CellCenter", np.prod(np.array(shape) - 1)),
+                )
+            ],
+        ],
+        label="Zone_t",
+    )
+
+
+@pytest.mark.parametrize("shape", [(3, 4), (3, 4, 5)])
+def test_cgns_vtk_round_trip_preserves_structured_cells(shape):
+    """Structured zones keep their dimensions, coordinates, and fields."""
+    pytest.importorskip("vtk")
+    dimension = np.array([len(shape)] * 2, dtype=np.int32)
+    base = _node(
+        "Base", dimension, [_structured_test_zone("Zone", shape)], label="CGNSBase_t"
+    )
+    tree = _node("CGNSTree", None, [base], label="CGNSTree_t")
+
+    grid = cgns_vtk.CGNSTreeToVtk(tree)
+    restored = cgns_vtk.VtkToCGNSTree(grid)
+
+    assert compare_cgns_trees(tree, restored)
+    exported = cgns_vtk.CGNSTreeToVtk(restored)
+    assert grid.GetNumberOfCells() == np.prod(np.array(shape) - 1)
+    assert exported.GetNumberOfCells() == grid.GetNumberOfCells()
+
+
+def _tagged_structured_tree(shape, flat):
+    """Return a structured tree whose fields encode the position of their support.
+
+    Args:
+        shape: Number of vertices along each index.
+        flat: Whether coordinates are 1D (first index fastest) or have shape ``shape``.
+    """
+    order = "F" if flat else "C"
+    weights = np.array([1.0, 10.0, 100.0])[: len(shape)]
+    dimension = len(shape)
+    flows, conditions = [], []
+    for location, sizes, shift in (
+        ("Vertex", np.array(shape), 0.0),
+        ("CellCenter", np.array(shape) - 1, 0.5),
+    ):
+        indices = np.indices(sizes)
+        code = np.tensordot(weights, indices + shift, axes=1)
+        flows.append(
+            _node(
+                f"{location}Flow",
+                None,
+                [
+                    _node("GridLocation", location, label="GridLocation_t"),
+                    _node("flat", code.ravel(order=order)),
+                    _node("grid", code),
+                ],
+                label="FlowSolution_t",
+            )
+        )
+        # Second layer along the first index, and two single supports.
+        layer = np.array([[2, 2], *([1, size] for size in sizes[1:])])
+        pair = np.array([[1, 2], *([size, 1] for size in sizes[1:])])
+        linear = np.ravel_multi_index(tuple(pair - 1), sizes, order=order) + 1
+        for name, value, label in (
+            ("range", layer, "IndexRange_t"),
+            ("list", pair, "IndexArray_t"),
+            ("linear", linear.reshape((1, -1)), "IndexArray_t"),
+        ):
+            conditions.append(
+                _node(
+                    f"{location}_{name}",
+                    "Null",
+                    [
+                        _node("Indices", value, label=label),
+                        _node("GridLocation", location, label="GridLocation_t"),
+                    ],
+                    label="BC_t",
+                )
+            )
+    coordinates = [
+        _node(f"Coordinate{axis}", values.ravel(order="F") if flat else values)
+        for axis, values in zip("XYZ", np.indices(shape).astype(float), strict=False)
+    ]
+    zone = _node(
+        "Zone",
+        np.array([[size, size - 1, 0] for size in shape], dtype=np.int32),
+        [
+            _node("GridCoordinates", None, coordinates, label="GridCoordinates_t"),
+            _node("ZoneType", "Structured", label="ZoneType_t"),
+            *flows,
+            _node("ZoneBC", None, conditions, label="ZoneBC_t"),
+        ],
+        label="Zone_t",
+    )
+    base = _node("Base", np.array([dimension] * 2), [zone], label="CGNSBase_t")
+    return _node("CGNSTree", None, [base], label="CGNSTree_t")
+
+
+def _check_tagged_structured_grid(grid, shape):
+    """Check the geometry of all points and cells, then fields and tags against it."""
+    from vtkmodules.util.numpy_support import vtk_to_numpy
+
+    dimension = len(shape)
+    weights = np.array([1.0, 10.0, 100.0])[:dimension]
+    points = vtk_to_numpy(grid.GetPoints().GetData())[:, :dimension]
+    corners = [
+        points[[ids.GetId(i) for i in range(ids.GetNumberOfIds())]]
+        for ids in (
+            grid.GetCell(cell).GetPointIds() for cell in range(grid.GetNumberOfCells())
+        )
+    ]
+    # Each cell is a unit square or cube, and the cells tile the grid.
+    for cell in corners:
+        assert len(np.unique(cell, axis=0)) == len(cell) == 2**dimension
+        np.testing.assert_array_equal(np.ptp(cell, axis=0), np.ones(dimension))
+    centers = np.array([cell.mean(axis=0) for cell in corners])
+    assert len(np.unique(centers, axis=0)) == np.prod(np.array(shape) - 1)
+
+    for location, data, positions, shift in (
+        ("Vertex", grid.GetPointData(), points, 0.0),
+        ("CellCenter", grid.GetCellData(), centers, 0.5),
+    ):
+        for name in ("flat", "grid"):
+            values = vtk_to_numpy(data.GetArray(name))
+            np.testing.assert_array_equal(values, positions @ weights)
+        last = np.array(shape[1:]) - 1 - shift
+        first = np.full(dimension - 1, shift)
+        pair = {(shift, *last), (1 + shift, *first)}
+        layer = {tuple(p) for p in positions if p[0] == 1 + shift}
+        for name, expected in (("range", layer), ("list", pair), ("linear", pair)):
+            mask = vtk_to_numpy(data.GetArray(f"{location}_{name}")) != 0
+            assert {tuple(p) for p in positions[mask]} == expected
+
+
+@pytest.mark.parametrize("flat", [True, False], ids=["flat", "grid"])
+@pytest.mark.parametrize("shape", [(3, 4), (4, 3), (3, 4, 5)])
+def test_structured_zone_keeps_geometry_fields_and_tags(shape, flat):
+    """Both coordinate layouts give the same VTK grid, also after a round trip."""
+    pytest.importorskip("vtk")
+    grid = cgns_vtk.CGNSTreeToVtk(_tagged_structured_tree(shape, flat))
+    _check_tagged_structured_grid(grid, shape)
+
+    restored = cgns_vtk.VtkToCGNSTree(grid, ensure_3D_points=len(shape) == 3)
+    coordinates = restored[2][0][2][0][2][0][2]
+    expected = np.indices(shape).astype(float)
+    for node, values in zip(coordinates, expected, strict=True):
+        np.testing.assert_array_equal(node[1], values.ravel(order="F"))
+    _check_tagged_structured_grid(cgns_vtk.CGNSTreeToVtk(restored), shape)
+
+
+def test_structured_zone_ignores_face_tags():
+    """Face indices of a structured zone do not number its cells."""
+    pytest.importorskip("vtk")
+    tree = _tagged_structured_tree((3, 4), flat=True)
+    condition = tree[2][0][2][0][2][-1][2][-1]
+    condition[2][-1][1] = "FaceCenter"
+    grid = cgns_vtk.CGNSTreeToVtk(tree)
+    assert grid.GetCellData().HasArray("CellCenter_list")
+    assert not grid.GetCellData().HasArray(condition[0])
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "expected"),
+    [((3, 1, 4), [[3, 2, 0], [4, 3, 0]]), ((1, 1, 1), [[1, 0, 0]])],
+)
+def test_vtk_to_cgns_tree_keeps_only_active_structured_axes(dimensions, expected):
+    """Flat axes are dropped, but a single-point grid keeps one row."""
+    vtk = pytest.importorskip("vtk")
+    grid = vtk.vtkStructuredGrid()
+    grid.SetDimensions(dimensions)
+    points = vtk.vtkPoints()
+    points.SetNumberOfPoints(int(np.prod(dimensions)))
+    grid.SetPoints(points)
+
+    assert cgns_vtk.VtkToCGNSTree(grid)[2][0][2][0][1].tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "zones_per_base", [(1,), (2,), (1, 1), (2, 1)], ids=lambda zones: f"zones{zones}"
+)
+def test_cgns_vtk_round_trip_preserves_globals(zones_per_base):
+    """Numeric and string globals survive for any number of bases and zones."""
+    pytest.importorskip("vtk")
+    global_base = _node(
+        "Global",
+        None,
+        [
+            _node("pressure", np.array([1.5])),
+            _node("matrix", np.asfortranarray(np.arange(6).reshape(2, 3))),
+            _node("label", np.array(list("two words"), dtype="|S1")),
+        ],
+        label="CGNSBase_t",
+    )
+    bases = [
+        _node(
+            f"Base{index}",
+            np.array([2, 2], dtype=np.int32),
+            [_structured_test_zone(f"Zone{zone}", (3, 4)) for zone in range(count)],
+            label="CGNSBase_t",
+        )
+        for index, count in enumerate(zones_per_base)
+    ]
+    tree = _node("CGNSTree", None, [global_base, *bases], label="CGNSTree_t")
+
+    restored = cgns_vtk.VtkToCGNSTree(cgns_vtk.CGNSTreeToVtk(tree))
+
+    assert compare_cgns_trees(tree, restored)
+
+
+def test_vtk_to_cgns_tree_skips_strings_without_cgns_equivalent():
+    """Field-data strings that are not single ASCII characters stay ignored."""
+    vtk = pytest.importorskip("vtk")
+    grid = vtk.vtkUnstructuredGrid()
+    grid.SetPoints(vtk.vtkPoints())
+    for name, value in (("word", "left"), ("accent", "\u00e9")):
+        array = vtk.vtkStringArray()
+        array.SetName(name)
+        array.InsertNextValue(value)
+        grid.GetFieldData().AddArray(array)
+
+    assert [base[0] for base in cgns_vtk.VtkToCGNSTree(grid)[2]] == ["Base_2_2"]
+
+
+@pytest.mark.parametrize("grid_coordinates", [False, True])
+def test_structured_tags_read_by_sample_after_vtk_round_trip(grid_coordinates):
+    """Sample reads the linear point lists written by VtkToCGNSTree."""
+    import CGNS.PAT.cgnslib as CGL
+
+    from plaid import Sample
+
+    x, y = np.meshgrid(np.arange(3.0), np.arange(4.0), indexing="ij")
+    tree = CGL.newCGNSTree()
+    base = CGL.newCGNSBase(tree, "Base_2_2", 2, 2)
+    zone = CGL.newZone(
+        base, "Zone", np.array([[3, 2, 0], [4, 3, 0]], order="F"), "Structured"
+    )
+    grid = CGL.newGridCoordinates(zone, "GridCoordinates")
+    for name, values in (("CoordinateX", x), ("CoordinateY", y)):
+        values = np.asfortranarray(values)
+        CGL.newDataArray(
+            grid, name, values if grid_coordinates else values.ravel(order="F")
+        )
+    points = ["PointRange", np.array([[3, 3], [1, 4]], order="F"), [], "IndexRange_t"]
+    boundary = ["imax", None, [points], "BC_t"]
+    zone[2].append(["ZoneBC", None, [boundary], "ZoneBC_t"])
+
+    for current in (tree, cgns_vtk.VtkToCGNSTree(cgns_vtk.CGNSTreeToVtk(tree))):
+        sample = Sample()
+        sample.add_tree(current, time=0.0)
+        tags = sample.get_nodal_tags(base="Base_2_2", time=0.0)["imax"]
+        nodes = sample.get_nodes(base="Base_2_2", time=0.0)[tags]
+        assert sorted(map(tuple, nodes[:, :2])) == [(2.0, j) for j in range(4)]

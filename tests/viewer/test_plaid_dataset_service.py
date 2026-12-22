@@ -508,6 +508,15 @@ def test_extract_globals_reports_progress_for_each_split(
     ]
 
 
+def test_global_at_time_without_value() -> None:
+    """A Global that exists without value at one time does not borrow another one."""
+    import numpy as np
+
+    spec = np.array([[0.0, 0, -1], [1.0, -1, -1]])
+    assert _global_at_time([4.0], spec, 0.0) == 4.0
+    assert _global_at_time([4.0], spec, 1.0) is None
+
+
 def test_global_at_time_handles_missing_steps_and_matrix_values() -> None:
     """Flat Globals select matching time blocks and keep matrix row layout."""
     import numpy as np
@@ -624,7 +633,7 @@ def test_set_datasets_root_rejects_outside_sandbox(tmp_path: Path) -> None:
     service = PlaidDatasetService(
         ViewerConfig(datasets_root=sandbox, browse_roots=(sandbox,))
     )
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="outside the allowed browse roots"):
         service.set_datasets_root(outside)
 
 
@@ -649,6 +658,30 @@ def test_set_datasets_root_clear_and_rejects_non_directory(tmp_path: Path) -> No
     assert service.datasets_root is None
     with pytest.raises(ValueError):
         service.set_datasets_root(tmp_path / "missing")
+
+
+def test_set_datasets_root_forgets_datasets_of_the_same_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plaid.storage.common import reader as reader_mod  # noqa: PLC0415
+
+    for name in ("a", "b"):
+        _make_dataset_dir(tmp_path / name, "ds")
+    monkeypatch.setattr(reader_mod, "load_infos_from_disk", lambda _path: None)
+    monkeypatch.setattr(
+        reader_mod,
+        "load_metadata_from_disk",
+        lambda path: ({}, {f"Global/{Path(path).parent.name}": None}, {"s": {}}, {}),
+    )
+    service = PlaidDatasetService(
+        ViewerConfig(datasets_root=tmp_path / "a", browse_roots=(tmp_path,))
+    )
+    assert service.list_globals_paths("ds") == ["Global/a"]
+    service.set_features("ds", ["Global/a"])
+    service.set_datasets_root(tmp_path / "b")
+    assert service.list_globals_paths("ds") == ["Global/b"]
+    assert service._split_feature_keys("ds", "s") == {"Global/b"}  # noqa: SLF001
+    assert service.get_features("ds") is None
 
 
 def test_list_subdirs_returns_entries(tmp_path: Path) -> None:
@@ -705,7 +738,7 @@ def test_list_subdirs_rejects_outside_sandbox(tmp_path: Path) -> None:
     service = PlaidDatasetService(
         ViewerConfig(datasets_root=sandbox, browse_roots=(sandbox,))
     )
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="outside the allowed browse roots"):
         service.list_subdirs(outside)
 
 
@@ -734,6 +767,10 @@ def test_add_hub_dataset_rejects_invalid_repo_id(tmp_path: Path) -> None:
         service.add_hub_dataset("")
     with pytest.raises(ValueError):
         service.add_hub_dataset("missing-slash")
+    for repo_id in ("/abs/path", "../up", "org/..", "./here", "a/b/c"):
+        with pytest.raises(ValueError):
+            service.add_hub_dataset(repo_id)
+    assert service.hub_repos == ()
 
 
 def test_add_hub_dataset_is_listed_alongside_local(tmp_path: Path) -> None:
@@ -787,8 +824,10 @@ def test_remove_hub_dataset_clears_cache(
     service.add_hub_dataset(repo_id)
     service.list_samples(repo_id)  # populates cache
     assert repo_id in service._store_cache  # noqa: SLF001
+    service._split_feature_metadata[repo_id] = {"train": {"old"}}  # noqa: SLF001
     service.remove_hub_dataset(repo_id)
     assert repo_id not in service._store_cache  # noqa: SLF001
+    assert repo_id not in service._split_feature_metadata  # noqa: SLF001
     assert repo_id not in [d.dataset_id for d in service.list_datasets()]
 
 
@@ -1883,6 +1922,62 @@ def test_dataset_dir_and_infos_helpers(tmp_path: Path) -> None:
     assert PlaidDatasetService._load_infos(base) == {"a": 2}  # noqa: SLF001
     (base / "infos.yaml").write_text("a: [")
     assert PlaidDatasetService._load_infos(base) is None  # noqa: SLF001
+
+
+@pytest.mark.parametrize("dataset_id", ["", ".", "..", "../out", "root/../../out"])
+def test_dataset_ids_cannot_leave_the_root(tmp_path: Path, dataset_id: str) -> None:
+    root = tmp_path / "root"
+    _make_dataset_dir(root, "root")
+    _make_dataset_dir(tmp_path, "out")
+    service = PlaidDatasetService(ViewerConfig(datasets_root=root))
+    for bad_id in (dataset_id, str(tmp_path / "out")):
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.get_dataset(bad_id)
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.list_samples(bad_id)
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.list_available_features(bad_id)
+
+
+def test_linked_datasets_remain_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link placed in the root by its owner is a regular dataset."""
+    root = tmp_path / "root"
+    root.mkdir()
+    target = _make_dataset_dir(tmp_path, "elsewhere")
+    try:
+        (root / "linked").symlink_to(target, target_is_directory=True)
+    except OSError:  # pragma: no cover - Windows without link privilege
+        pytest.skip("symbolic links are not available")
+    split = {"train": _FakeDataset(range(2))}
+    _install_fake_init_from_disk(
+        monkeypatch, {"linked": (split, {"train": _FakeConverter({})})}
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=root))
+    assert [d.dataset_id for d in service.list_datasets()] == ["linked"]
+    assert service.get_dataset("linked").splits == {"train": 2}
+
+
+def test_pinned_dataset_is_the_only_one_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {}
+    for name in ("first", "second"):
+        _make_dataset_dir(tmp_path, name)
+        payload[name] = (
+            {"train": _FakeDataset(range(1))},
+            {"train": _FakeConverter({0: name})},
+        )
+    _install_fake_init_from_disk(monkeypatch, payload)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    service.list_samples("second")  # Already cached when the pin is set.
+    service.pin_dataset("first")
+    assert service.load_sample(SampleRef("first", "train", "0")) == "first"
+    with pytest.raises(PermissionError):
+        service.load_sample(SampleRef("second", "train", "0"))
+    with pytest.raises(PermissionError):
+        service.list_available_features("second")
 
 
 def test_load_infos_handles_read_errors(

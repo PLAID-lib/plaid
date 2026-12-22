@@ -1,6 +1,6 @@
 [build-system]
 requires = [
-    "setuptools>=60",
+    "setuptools>=77",
     "setuptools-scm>=8.0"]
 build-backend = "setuptools.build_meta"
 
@@ -8,6 +8,8 @@ build-backend = "setuptools.build_meta"
 name = "plaid"
 authors = [{name = "Safran", email = "fabien.casenave@safrangroup.com"}]
 description = "A package that implements a data model tailored for AI and ML in the context of physics problems"
+license = "BSD-3-Clause"
+license-files = ["LICENSE.txt"]
 requires-python = ">=3.11.5, <3.15"
 dynamic = ["version"]
 keywords=[
@@ -18,7 +20,7 @@ keywords=[
 ]
 classifiers = [
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: BSD License",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -56,10 +58,6 @@ homepage = "https://plaid-lib.github.io"
 documentation = "https://plaid-lib.readthedocs.io"
 repository = "https://github.com/PLAID-lib/plaid"
 
-[project.license]
-text="BSD 3-Clause License"
-files=["LICENSE.txt"]
-
 [project.readme]
 file="README.md"
 content-type = "text/markdown"
@@ -81,6 +79,9 @@ platforms = [
 where = ["src"]
 include = ["plaid*"]
 
+[tool.setuptools.package-data]
+plaid = ["py.typed"]
+
 [dependency-groups]
 dev = [
     "ipykernel>=6.29.0",
@@ -92,6 +93,7 @@ dev = [
     "pre-commit>=4.5.1",
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist>=3.8.0",
     "rich>=14.3.3",
     "ruff>=0.15.4",
     "vtk>=9.6.1",
@@ -103,7 +105,3 @@ omit = [
   "src/plaid/downloadable_examples/*",
   "src/plaid/cli/paraview_plugin/PlaidParaViewPlugin.py",
 ]
-
-[tool.pytest.ini_options]
-filterwarnings = "ignore::DeprecationWarning"
-

@@ -39,12 +39,6 @@ while IFS= read -r -d '' notebook; do
     --output "${notebook_base}" \
     --output-dir "${notebook_dir}" \
     "${notebook}"
-
-  # Remove noisy HTTP client logs from notebook outputs. They render poorly as
-  # Markdown reference-style links while adding no useful information to the
-  # published examples.
-  sed -i '/:INFO:_client\.py:_send_single_request(1025)\]:HTTP Request:/d' \
-    "${notebook_dir}/${notebook_base}.md"
 done < <(find source/notebooks -name "*_example.ipynb" -print0)
 
 echo "#---# Remove notebook source files that should not be published as static assets"

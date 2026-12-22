@@ -38,8 +38,9 @@ def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
     process_query_limited_information = 0x1000
     still_active = 259
 
-    windll = getattr(ctypes, "WinDLL")
-    get_last_error = getattr(ctypes, "get_last_error")
+    # Both only exist on Windows: ``getattr`` hides them from type checkers.
+    windll = getattr(ctypes, "WinDLL")  # noqa: B009
+    get_last_error = getattr(ctypes, "get_last_error")  # noqa: B009
     kernel32 = windll("kernel32", use_last_error=True)
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
@@ -149,7 +150,7 @@ class CacheRoot:
         self._closed = True
         self._safe_cleanup()
 
-    def __enter__(self) -> "CacheRoot":  # noqa: D105
+    def __enter__(self) -> CacheRoot:  # noqa: D105
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:  # noqa: D105

@@ -9,7 +9,7 @@ import logging
 import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import numpy as np
 import yaml
@@ -17,6 +17,7 @@ from huggingface_hub import hf_hub_download, snapshot_download
 
 from ...infos import Infos
 from ...problem_definition import ProblemDefinition
+from .bridge import decode_strings
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +42,7 @@ def _materialize_memmaps(
 # ------------------------------------------------------
 
 
-def load_infos_from_disk(path: Union[str, Path]) -> Infos:
+def load_infos_from_disk(path: str | Path) -> Infos:
     """Load dataset information from a YAML file stored on disk.
 
     Args:
@@ -54,7 +55,7 @@ def load_infos_from_disk(path: Union[str, Path]) -> Infos:
 
 
 def load_problem_definitions_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> dict[str, ProblemDefinition] | None:
     """Load ProblemDefinitions from a local dataset directory.
 
@@ -102,7 +103,7 @@ def load_problem_definitions_from_disk(
 
 
 def load_constants_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Load constant features stored under a dataset's "constants" directory.
 
@@ -119,8 +120,8 @@ def load_constants_from_disk(
         tuple: A 2-tuple ``(flat_cst, constant_schema)`` where ``flat_cst`` and
             ``constant_schema`` are both ``dict[str, dict[str, Any]]``. Numeric
             constants are returned as ``np.memmap`` arrays backed by ``data.mmap``.
-            String constants are returned as one-element numpy arrays of Python
-            strings decoded using ASCII. If a layout entry is ``None``, the
+            String constants are returned as numpy arrays of Python strings
+            decoded using ASCII, one per distinct time block. If a layout entry is ``None``, the
             returned value is ``None``.
 
     Raises:
@@ -134,11 +135,11 @@ def load_constants_from_disk(
     flat_cst = {}
     constant_schema = {}
 
-    for folder, split in zip(folders, splits):
-        with open(folder / "layout.json", "r", encoding="utf-8") as f:
+    for folder, split in zip(folders, splits, strict=True):
+        with open(folder / "layout.json", encoding="utf-8") as f:
             layout = json.load(f)
 
-        with open(folder / "constant_schema.yaml", "r", encoding="utf-8") as f:
+        with open(folder / "constant_schema.yaml", encoding="utf-8") as f:
             constant_schema[split] = yaml.safe_load(f)
 
         flat_cst[split] = {}
@@ -163,11 +164,14 @@ def load_constants_from_disk(
                     f.seek(offset)
                     raw = f.read(nbytes)
 
-                flat_cst[split][key] = np.array([raw.decode("ascii", "strict")])
+                flat_cst[split][key] = decode_strings(raw)
 
             # -----------------
             # NUMERIC CASE
             # -----------------
+            elif 0 in shape:
+                # An empty array cannot be memory-mapped.
+                flat_cst[split][key] = np.empty(shape, dtype=dtype)
             else:
                 flat_cst[split][key] = np.memmap(
                     folder / "data.mmap",
@@ -182,7 +186,7 @@ def load_constants_from_disk(
 
 
 def load_metadata_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Load dataset metadata from disk.
 
@@ -201,10 +205,10 @@ def load_metadata_from_disk(
 
     flat_cst, constant_schema = load_constants_from_disk(path)
 
-    with open(path / "variable_schema.yaml", "r", encoding="utf-8") as f:
+    with open(path / "variable_schema.yaml", encoding="utf-8") as f:
         variable_schema = yaml.safe_load(f)
 
-    with open(path / "cgns_types.yaml", "r", encoding="utf-8") as f:
+    with open(path / "cgns_types.yaml", encoding="utf-8") as f:
         cgns_types = yaml.safe_load(f)
 
     return flat_cst, variable_schema, constant_schema, cgns_types
@@ -237,7 +241,7 @@ def load_infos_from_hub(
 
 def load_problem_definitions_from_hub(
     repo_id: str,
-) -> Optional[dict[str, ProblemDefinition]]:  # pragma: no cover
+) -> dict[str, ProblemDefinition] | None:  # pragma: no cover
     """Load ProblemDefinitions from Hugging Face Hub.
 
     Args:
@@ -294,7 +298,7 @@ def load_metadata_from_hub(
         filename="variable_schema.yaml",
         repo_type="dataset",
     )
-    with open(yaml_path, "r", encoding="utf-8") as f:
+    with open(yaml_path, encoding="utf-8") as f:
         variable_schema = yaml.safe_load(f)
 
     # cgns_types
@@ -303,7 +307,7 @@ def load_metadata_from_hub(
         filename="cgns_types.yaml",
         repo_type="dataset",
     )
-    with open(yaml_path, "r", encoding="utf-8") as f:
+    with open(yaml_path, encoding="utf-8") as f:
         cgns_types = yaml.safe_load(f)
 
     return flat_cst, variable_schema, constant_schema, cgns_types

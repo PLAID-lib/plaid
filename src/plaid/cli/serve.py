@@ -11,7 +11,11 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import signal
+import subprocess
 import threading
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -40,6 +44,9 @@ POST_DATASET_ROUTES = {"/samples", "/problem_definition", "/infos"}
 PROCESS_UNSUPPORTED_PAYLOAD: dict[str, object] = {
     "error": "Endpoint /process is not supported by PLAID serve"
 }
+MAX_REQUEST_BYTES = 1024 * 1024
+# Same message for every cause, so that clients cannot probe the file system.
+DATASET_UNAVAILABLE = "Dataset is not available"
 
 
 @runtime_checkable
@@ -84,14 +91,19 @@ def _parse_optional_request_payload(
         Parsed JSON object, or an empty dictionary when no body is provided.
 
     Raises:
-        ValueError: If a provided body is invalid or not a JSON object.
+        ValueError: If a provided body is invalid, too large or not a JSON object.
     """
     content_length = int(handler.headers.get("Content-Length", "0"))
     if content_length <= 0:  # pragma: no cover
         return {}
+    if content_length > MAX_REQUEST_BYTES:
+        raise ValueError(f"Request body must not exceed {MAX_REQUEST_BYTES} bytes")
 
     raw = handler.rfile.read(content_length)
-    payload = json.loads(raw.decode("utf-8"))
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except RecursionError as exc:
+        raise ValueError("Request body is nested too deeply") from exc
     if not isinstance(payload, dict):  # pragma: no cover
         raise ValueError("Request body must be a JSON object")
     return cast(dict[str, object], payload)
@@ -121,25 +133,65 @@ def _parse_dataset_uri(request: dict[str, object]) -> str:
 def _resolve_dataset_uri(
     request: dict[str, object],
     default_dataset_uri: str | None,
+    dataset_root: str | None = None,
 ) -> str:
-    """Resolve dataset URI from request payload or server default.
+    """Resolve an authorized dataset path from request payload or server default.
 
     Args:
         request: Parsed JSON payload.
-        default_dataset_uri: Optional dataset configured at server start.
+        default_dataset_uri: Optional dataset configured at server start. When
+            set, it is the only dataset that can be requested.
+        dataset_root: Optional directory containing the datasets that can be
+            requested. Relative requests are resolved against it.
 
     Returns:
-        Dataset path/URI string.
+        Resolved dataset path.
 
     Raises:
-        ValueError: If no dataset can be resolved.
+        ValueError: If no dataset can be resolved or the dataset is not authorized.
+    """
+    default = (default_dataset_uri or "").strip()
+    try:
+        requested = _parse_dataset_uri(request)
+    except ValueError:
+        if default:
+            return str(Path(default).resolve())
+        raise
+
+    try:
+        path = Path(dataset_root or "", requested).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(DATASET_UNAVAILABLE) from exc
+
+    if default:
+        authorized = path == Path(default).resolve()
+    else:
+        authorized = bool(dataset_root) and path.is_relative_to(
+            Path(dataset_root).resolve()
+        )
+    if not authorized:
+        raise ValueError(DATASET_UNAVAILABLE)
+    return str(path)
+
+
+@contextmanager
+def _hide_load_errors(dataset_uri: str) -> Iterator[None]:
+    """Log dataset loading errors and report a neutral one to the client.
+
+    Args:
+        dataset_uri: Dataset path being loaded.
+
+    Yields:
+        Nothing.
+
+    Raises:
+        ValueError: If the dataset cannot be loaded.
     """
     try:
-        return _parse_dataset_uri(request)
-    except ValueError:
-        if default_dataset_uri is not None and default_dataset_uri.strip():
-            return default_dataset_uri.strip()
-        raise
+        yield
+    except Exception as exc:
+        log.warning("Failed to load dataset from %s", dataset_uri, exc_info=True)
+        raise ValueError(DATASET_UNAVAILABLE) from exc
 
 
 def _parse_split(request: dict[str, object]) -> str | None:
@@ -204,6 +256,7 @@ class ServeContext:
 
     default_dataset_uri: str | None = None
     stores: dict[str, _DatasetStore] = field(default_factory=dict)
+    dataset_root: str | None = None
 
     def resolve_dataset_uri(self, request: dict[str, object]) -> str:
         """Resolve dataset URI from a request or the server default.
@@ -212,15 +265,17 @@ class ServeContext:
             request: Parsed JSON payload.
 
         Returns:
-            Dataset path/URI string.
+            Resolved path of an authorized dataset.
         """
-        return _resolve_dataset_uri(request, self.default_dataset_uri)
+        return _resolve_dataset_uri(
+            request, self.default_dataset_uri, self.dataset_root
+        )
 
     def _get_store(self, dataset_uri: str) -> _DatasetStore:
         """Load and cache a PLAID dataset from disk.
 
         Args:
-            dataset_uri: Dataset path/URI provided by the client.
+            dataset_uri: Path returned by ``resolve_dataset_uri``.
 
         Returns:
             Loaded/cached dataset store.
@@ -228,26 +283,17 @@ class ServeContext:
         Raises:
             ValueError: If dataset cannot be loaded.
         """
-        key = dataset_uri.strip()
-        if key in self.stores:
-            return self.stores[key]
+        if dataset_uri in self.stores:
+            return self.stores[dataset_uri]
 
-        local_path = Path(key)
-        if not local_path.exists() or not local_path.is_dir():
-            raise ValueError(
-                f"Dataset path does not exist or is not a directory: {key}"
-            )
-
-        try:
-            datasetdict, converterdict = init_from_disk(str(local_path))
-        except Exception as exc:  # pragma: no cover - defensive path
-            raise ValueError(f"Failed to load dataset from {key}: {exc}") from exc
+        with _hide_load_errors(dataset_uri):
+            datasetdict, converterdict = init_from_disk(dataset_uri)
 
         if len(datasetdict) == 0:
-            raise ValueError(f"Dataset has no splits: {key}")
+            raise ValueError("Dataset has no splits")
 
         store = _DatasetStore(datasetdict=datasetdict, converterdict=converterdict)
-        self.stores[key] = store
+        self.stores[dataset_uri] = store
         return store
 
     @staticmethod
@@ -295,11 +341,22 @@ class ServeContext:
 
         Returns:
             PLAID sample objects.
+
+        Raises:
+            ValueError: If the split or a sample ID is unknown.
         """
         store = self._get_store(dataset_uri)
         split_key = self._resolve_split(store, split)
         dataset = store.datasetdict[split_key]
         converter = store.converterdict[split_key]
+
+        # zarr and CGNS datasets are keyed by ID, Hugging Face ones by position.
+        available_ids = getattr(dataset, "ids", range(len(dataset)))
+        unknown_ids = [i for i in sample_ids if i not in available_ids]
+        if unknown_ids:
+            raise ValueError(
+                f"Unknown sample_ids for split {split_key!r}: {unknown_ids}"
+            )
 
         return [converter.to_plaid(dataset, sample_id) for sample_id in sample_ids]
 
@@ -313,7 +370,9 @@ class ServeContext:
         Returns:
             Serialized dataset infos.
         """
-        return cast(dict[str, object], load_infos_from_disk(dataset_uri).model_dump())
+        with _hide_load_errors(dataset_uri):
+            infos = load_infos_from_disk(dataset_uri)
+        return cast(dict[str, object], infos.model_dump())
 
     @staticmethod
     def get_problem_definition(
@@ -332,7 +391,10 @@ class ServeContext:
         Raises:
             ValueError: If the requested definition is unavailable.
         """
-        problem_definitions = load_problem_definitions_from_disk(dataset_uri)
+        with _hide_load_errors(dataset_uri):
+            problem_definitions = load_problem_definitions_from_disk(dataset_uri)
+        if not problem_definitions:
+            raise ValueError("Dataset has no problem definition")
         if name is not None:
             if name not in problem_definitions:
                 raise ValueError(
@@ -386,6 +448,11 @@ class _Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:  # noqa: N802
         """Handle POST serve API requests."""
         parsed = urlparse(self.path)
+
+        if parsed.path not in POST_DATASET_ROUTES:
+            # An unread body can reset the connection before the client reads the reply.
+            with suppress(ValueError):
+                _parse_optional_request_payload(self)
 
         if parsed.path == "/health":
             self._send_json(HEALTH_PAYLOAD)
@@ -442,10 +509,10 @@ class _Handler(BaseHTTPRequestHandler):
 
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
-        except Exception as exc:  # pragma: no cover - defensive path
+        except Exception:
             log.exception("Serve API request failed")
             self._send_json(
-                {"error": f"Internal server error: {exc}"},
+                {"error": "Internal server error"},
                 status=HTTPStatus.INTERNAL_SERVER_ERROR,
             )
 
@@ -472,12 +539,18 @@ def _build_parser() -> argparse.ArgumentParser:
         prog="plaid-serve",
         description="Run PLAID dataset server for client/ParaView integrations.",
     )
-    parser.add_argument("--host", default="0.0.0.0", help="Bind address.")
+    parser.add_argument("--host", default="127.0.0.1", help="Bind address.")
     parser.add_argument("--port", type=int, default=8000, help="Bind port.")
-    parser.add_argument(
+    datasets = parser.add_mutually_exclusive_group(required=True)
+    datasets.add_argument(
         "--dataset",
         default=None,
-        help="Default dataset path used by endpoints.",
+        help="Path of the only dataset served.",
+    )
+    datasets.add_argument(
+        "--root",
+        default=None,
+        help="Directory containing the datasets that requests can select.",
     )
     parser.add_argument(
         "--ParaViewRun",
@@ -485,6 +558,20 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Run ParaView before the server (path from the PARAVIEW_EXEC env variable).",
     )
     return parser
+
+
+def _stop_process(process: Any) -> None:
+    """Terminate an external process, and kill it if it does not exit in time.
+
+    Args:
+        process: Process to stop.
+    """
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        process.kill()
+        process.wait()
 
 
 def _run_server_until_process_exits(
@@ -505,8 +592,7 @@ def _run_server_until_process_exits(
         process.wait()
     except KeyboardInterrupt:
         log.info("Stopping ParaView after keyboard interrupt")
-        process.terminate()
-        process.wait(timeout=5)
+        _stop_process(process)
     except Exception:
         log.exception("Stopping ParaView after unexpected server lifecycle error")
         process.kill()
@@ -532,13 +618,20 @@ def main(argv: list[str] | None = None) -> int:
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
-    context = ServeContext(default_dataset_uri=args.dataset)
+    # Clean up on SIGTERM as on Ctrl-C.
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    context = ServeContext(default_dataset_uri=args.dataset, dataset_root=args.root)
     server = _ServeHTTPServer((str(args.host), int(args.port)), context)
     log.info("PLAID data API listening on http://%s:%s", args.host, args.port)
 
     if not args.ParaViewRun:
         log.info("Running PLAID data API until interrupted")
-        server.serve_forever()
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            log.info("Shutting down PLAID data API")
+        finally:
+            server.server_close()
     else:
         from .paraview_plugin import run_paraview_with_plugin_client_server
 

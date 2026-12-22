@@ -82,18 +82,10 @@ def _build_cache_key(
     return digest
 
 
-def _artifact_layout(
-    cache_root: Path, ref: SampleRef, cache_key: str
-) -> _ArtifactLayout:
-    split = ref.split if ref.split is not None else "_default"
-    root = (
-        cache_root
-        / "datasets"
-        / ref.dataset_id
-        / split
-        / ref.sample_id
-        / cache_key[:16]
-    )
+def _artifact_layout(cache_root: Path, cache_key: str) -> _ArtifactLayout:
+    # The key already identifies the sample. The parts of a ``SampleRef`` may come
+    # from the browser, so they are never used as path components.
+    root = cache_root / "datasets" / cache_key[:16]
     return _ArtifactLayout(
         root=root,
         meshes_dir=root / "meshes",
@@ -128,7 +120,7 @@ def _collect_time_values(sample) -> list[float]:
     data = getattr(sample, "data", None)
     if not data:
         return []
-    return sorted(float(t) for t in data.keys())
+    return sorted(float(t) for t in data)
 
 
 class ParaviewArtifactService:
@@ -175,10 +167,14 @@ class ParaviewArtifactService:
         The cache holds at most one artifact: any previously-ensured artifact
         whose layout root differs from ``ref``'s is removed from disk.
         """
+        # Two datasets roots may contain datasets with the same name.
+        root = getattr(self._dataset_service, "datasets_root", None)
         cache_key = _build_cache_key(
-            ref, export_version=self._export_version, extra=self._extra
+            ref,
+            export_version=self._export_version,
+            extra={**self._extra, "datasets_root": str(root)},
         )
-        layout = _artifact_layout(self._cache_root, ref, cache_key)
+        layout = _artifact_layout(self._cache_root, cache_key)
 
         # Evict the previous artifact (if any) as soon as the user requests
         # a different one. ``force`` always rebuilds the current one.

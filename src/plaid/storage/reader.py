@@ -13,7 +13,9 @@ Key features:
 
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
+
+import numpy as np
 
 from plaid.storage.common.bridge import (
     plaid_to_sample_dict,
@@ -54,6 +56,7 @@ class Converter:
         variable_features: Any,
         constant_features: Any,
         num_samples: Any,
+        variable_schema: dict[str, Any] | None = None,
     ) -> None:
         """Initialize a :class:`Converter`.
 
@@ -64,6 +67,8 @@ class Converter:
             variable_features: Set of variable feature names.
             constant_features: Set of constant feature names.
             num_samples: Mapping providing the number of samples for each split.
+            variable_schema: Types of the variable features, used to restore the dtype
+                of samples given as Python lists.
         """
         self.backend = backend
         self.backend_spec = get_backend(backend)
@@ -72,13 +77,14 @@ class Converter:
         self.variable_features = set(variable_features)
         self.constant_features = set(constant_features)
         self.num_samples = num_samples
+        self.variable_schema = variable_schema or {}
 
     def to_dict(
         self,
         dataset: Any,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
     ) -> dict[float, dict[str, Any]]:
         """Convert a dataset sample to dictionary format.
 
@@ -88,8 +94,8 @@ class Converter:
             features: Optional list of feature names to include from the variable fields.
                 If None, all variable features available for the backend are included.
             indexers: Optional mapping ``feature_path -> indexer`` used to extract only
-                selected indices inside variable features. Indexing semantics are
-                backend-dependent and ignored for non-requested features.
+                selected indices inside variable features, along the last axis of the
+                feature at each time.
 
         Returns:
             dict: Sample data in dictionary format.
@@ -126,17 +132,27 @@ class Converter:
                         f"features: {sorted(not_requested)}"
                     )
 
+        # Only features stored as a single block can be indexed while reading:
+        # the others hold several times and are indexed after the time slicing.
+        single_block, per_time = {}, {}
+        for feat, indexer in (indexers or {}).items():
+            times = self.flat_cst.get(f"{feat}_times")
+            is_single = times is not None and np.all(times[2::3] == -1)
+            (single_block if is_single else per_time)[feat] = indexer
+
         var_sample_dict = self.backend_spec.to_var_sample_dict(
-            dataset, idx, features=req_var_feat, indexers=indexers
+            dataset, idx, features=req_var_feat, indexers=single_block
         )
-        return to_sample_dict(var_sample_dict, self.flat_cst, self.cgns_types, features)
+        return to_sample_dict(
+            var_sample_dict, self.flat_cst, self.cgns_types, features, per_time
+        )
 
     def to_plaid(
         self,
         dataset: Any,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
     ) -> Sample:
         """Convert a dataset sample to PLAID Sample object.
 
@@ -185,6 +201,10 @@ class Converter:
                 f"Converter.sample_to_var_sample_dict not available for {self.backend} backend"
             )
         var_sample_dict = self.backend_spec.sample_to_var_sample_dict(sample)
+        for feat, value in var_sample_dict.items():
+            dtype = self.variable_schema.get(feat, {}).get("dtype")
+            if value is not None and dtype not in (None, "string"):
+                var_sample_dict[feat] = value.astype(dtype, copy=False)
         return to_sample_dict(var_sample_dict, self.flat_cst, self.cgns_types)
 
     def sample_to_plaid(self, sample: Any) -> Sample:
@@ -227,7 +247,7 @@ class Converter:
 
 
 def init_from_disk(
-    local_dir: Union[Path, str], splits: Optional[list[str]] = None
+    local_dir: Path | str, splits: list[str] | None = None
 ) -> tuple[dict[str, Any], dict[str, Converter]]:
     """Initialize dataset and converters from local disk.
 
@@ -274,15 +294,16 @@ def init_from_disk(
             list(variable_schema.keys()),
             list(constant_schema[str(split)].keys()),
             num_samples[str(split)],
+            variable_schema,
         )
     return datasetdict, converterdict
 
 
 def download_from_hub(
     repo_id: str,
-    local_dir: Union[str, Path],
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,
+    local_dir: str | Path,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,
     overwrite: bool = False,
 ):  # pragma: no cover
     """Download a PLAID dataset from Hugging Face Hub to local disk.
@@ -294,7 +315,9 @@ def download_from_hub(
         repo_id: Hugging Face repository ID (e.g., 'username/dataset-name').
         local_dir: Local directory path where the dataset will be downloaded.
         split_ids: Optional dictionary mapping split names to iterables of sample IDs to download.
-        features: Optional list of features to download.
+        features: Optional list of features to download, used by the ``zarr`` backend.
+            The nodes and times needed to rebuild samples are added. Pass the same
+            list to :meth:`Converter.to_plaid` to read the samples.
         overwrite: If True, overwrites existing local directory.
     """
     infos = load_infos_from_hub(repo_id)
@@ -332,8 +355,8 @@ def download_from_hub(
 
 def init_streaming_from_hub(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,
 ) -> tuple[dict[str, Any], dict[str, "Converter"]]:  # pragma: no cover
     """Initialize streaming datasets from Hugging Face Hub.
 
@@ -363,7 +386,7 @@ def init_streaming_from_hub(
     )
 
     converterdict = {}
-    for split in datasetdict.keys():
+    for split in datasetdict:
         converterdict[split] = Converter(
             backend,
             flat_cst[str(split)],
@@ -371,6 +394,7 @@ def init_streaming_from_hub(
             list(variable_schema.keys()),
             list(constant_schema[str(split)].keys()),
             num_samples[str(split)],
+            variable_schema,
         )
 
     return datasetdict, converterdict

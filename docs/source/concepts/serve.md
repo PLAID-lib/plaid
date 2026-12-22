@@ -8,32 +8,42 @@ authentication, authorization, or TLS.
 
 ## Start the server
 
-Run the server with a default dataset:
+Run the server with the dataset to serve:
 
 ```bash
 uv run plaid-serve --dataset /path/to/plaid_dataset
 ```
 
-By default, the server listens on `0.0.0.0:8000`. Use `--host` and `--port` to
-change the bind address and port:
+By default, the server listens on `127.0.0.1:8000`, so only local clients can
+connect. Use `--host` and `--port` to change the bind address and port. Pass
+`--host 0.0.0.0` to accept clients from other machines, on a trusted network only:
 
 ```bash
 uv run plaid-serve \
   --dataset /path/to/plaid_dataset \
-  --host 127.0.0.1 \
+  --host 0.0.0.0 \
   --port 9000
 ```
 
-If no default dataset is provided, each dataset request must include a dataset
-location in the JSON body using either `dataset` or `uri`.
+To let each request choose its dataset, pass the directory that contains the
+datasets instead:
+
+```bash
+uv run plaid-serve --root /path/to/datasets
+```
+
+Each dataset request must then include a dataset location in the JSON body using
+either `dataset` or `uri`. The ParaView plugin and `PlaidClient` do not send one:
+use `--dataset` with them.
 
 ## Command-line options
 
 | Option | Description |
 | --- | --- |
-| `--host HOST` | Bind address. Defaults to `0.0.0.0`. |
+| `--host HOST` | Bind address. Defaults to `127.0.0.1`. |
 | `--port PORT` | Bind port. Defaults to `8000`. |
-| `--dataset PATH` | Default local PLAID dataset directory used by dataset endpoints. |
+| `--dataset PATH` | Local PLAID dataset directory to serve. Requests for any other dataset are refused. |
+| `--root PATH` | Directory containing the PLAID datasets that requests can select. Exactly one of `--dataset` and `--root` is required. |
 | `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The ParaView executable is read from `PARAVIEW_EXEC`. |
 
 When `--ParaViewRun` is used, the launcher passes a generated script to
@@ -42,16 +52,19 @@ available until the launcher exits.
 
 ## Request conventions
 
-Dataset endpoints use `POST` with a JSON object body. The server resolves the
-dataset path in this order:
+Dataset endpoints use `POST` with a JSON object body of at most 1 MiB. The
+server resolves the dataset path in this order:
 
 1. the request `dataset` field;
 2. the request `uri` field;
 3. the `--dataset` value configured when the server was started.
 
 The current implementation loads datasets from local directories with
-`plaid.storage.init_from_disk`. A dataset path must exist and be a directory.
-Loaded datasets are cached by path for subsequent sample requests.
+`plaid.storage.init_from_disk`. Paths are resolved first, including `..` and
+symbolic links. With `--dataset`, the result must be that dataset. With `--root`,
+relative paths start from the root, and the result must be inside it: a link to a
+dataset stored elsewhere is refused.
+Loaded datasets are cached by resolved path for subsequent sample requests.
 
 ## Discovery endpoints
 
@@ -376,8 +389,11 @@ invalid time metadata, and duplicate timestamps are also reported explicitly.
 ## Error responses
 
 Validation errors return HTTP 400 with an `error` message. Typical validation
-errors include missing dataset paths, invalid JSON bodies, missing or invalid
-`sample_ids`, unknown splits, and non-string problem-definition names.
+errors include missing dataset paths, invalid JSON bodies, missing, invalid or
+unknown `sample_ids`, unknown splits, unavailable problem definitions, and
+non-string problem-definition names. A dataset that is refused, missing or
+unreadable always returns `Dataset is not available`; the server log gives the
+cause of loading failures.
 
 Unknown `GET` routes return:
 
@@ -391,8 +407,8 @@ Unknown `POST` routes return:
 {"POST error": "Not Found"}
 ```
 
-Unexpected server errors return HTTP 500 with an `error` message and are logged
-by the server.
+Unexpected server errors return HTTP 500 with a generic `error` message; the
+details are logged by the server.
 
 
 ### Experimental reader Globals output

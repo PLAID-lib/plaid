@@ -5,18 +5,25 @@ and Hugging Face Datasets format. It includes utilities for feature type convers
 dataset generation from PLAID objects, and sample reconstruction.
 """
 
+import os
 from collections.abc import Callable, Generator
 from functools import partial
-from typing import Any, Optional
+from typing import Any
 
 import datasets
 import numpy as np
 import pyarrow as pa
 from datasets import Dataset, DatasetDict, Features, Sequence, Value
 
-from plaid.storage.common.preprocessor import build_sample_dict
+from plaid.storage.common.bridge import _apply_indexer
+from plaid.storage.common.preprocessor import (
+    build_sample_dict,
+    select_stored_features,
+)
 
 from ...containers.sample import Sample
+
+_initialized_pid = None  # process in which ``_initialize_worker`` last ran
 
 
 def convert_dtype_to_hf_feature(feature_type: dict[str, Any]) -> Any:
@@ -51,13 +58,22 @@ def convert_to_hf_feature(variable_schema: dict[str, dict]) -> Features:
     )
 
 
+def _initialize_worker(worker_initializer: Callable[[], None]) -> None:
+    """Call ``worker_initializer`` once per process, which may run several jobs."""
+    global _initialized_pid
+    if _initialized_pid != os.getpid():
+        worker_initializer()
+        _initialized_pid = os.getpid()
+
+
 def generator_to_datasetdict(
     generators: dict[str, Callable[..., Generator[Sample, None, None]]],
     variable_schema: dict,
     cache_dir: str,
-    gen_kwargs: Optional[dict[str, dict[str, Any]]] = None,
+    gen_kwargs: dict[str, dict[str, Any]] | None = None,
     processes_number: int = 1,
     writer_batch_size: int = 1,
+    worker_initializer: Callable[[], None] | None = None,
 ) -> DatasetDict:
     """Convert PLAID dataset generators into a Hugging Face `datasets.DatasetDict`.
 
@@ -88,6 +104,9 @@ def generator_to_datasetdict(
         writer_batch_size (int, optional):
             Batch size used when writing samples to disk in Hugging Face format.
             Default is 1.
+        worker_initializer (callable, optional):
+            Callable executed once in each worker process, before its first sample. It
+            is not called when the samples are generated in the current process.
 
     Returns:
         datasets.DatasetDict:
@@ -127,16 +146,28 @@ def generator_to_datasetdict(
     hf_features = convert_to_hf_feature(variable_schema)
 
     all_features_keys = list(variable_schema.keys())
+    main_pid = os.getpid()
 
     def generator_fn(gen_func, all_features_keys, **kwargs):
+        # `datasets` creates the workers and gives no access to their initializer.
+        if worker_initializer is not None and os.getpid() != main_pid:
+            _initialize_worker(worker_initializer)
         for sample in gen_func(**kwargs):
             hf_sample, _, _ = build_sample_dict(sample)
-            yield {path: hf_sample.get(path, None) for path in all_features_keys}
+            row = select_stored_features(sample, hf_sample, all_features_keys)
+            for path, value in row.items():
+                # Nested lists cannot hold the sizes that follow an empty dimension.
+                if value is not None and 0 in value.shape[:-1]:
+                    raise ValueError(
+                        f"Feature '{path}' has shape {value.shape}: hf_datasets only "
+                        "supports empty arrays along the last dimension"
+                    )
+            yield row
 
     _dict = {}
     for split_name, gen_func in generators.items():
         gen = partial(generator_fn, all_features_keys=all_features_keys)
-        gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators.keys()}
+        gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators}
         _dict[split_name] = datasets.Dataset.from_generator(
             generator=gen,
             gen_kwargs={"gen_func": gen_func, **gen_kwargs_[split_name]},
@@ -152,9 +183,9 @@ def generator_to_datasetdict(
 def to_var_sample_dict(
     ds: Dataset,
     i: int,
-    features: Optional[list[str]] = None,
-    indexers: Optional[dict[str, Any]] = None,
-) -> dict[str, Optional[np.ndarray]]:
+    features: list[str] | None = None,
+    indexers: dict[str, Any] | None = None,
+) -> dict[str, np.ndarray | None]:
     """Convert a Hugging Face dataset row to a variable sample dict containing the features that vary in the dataset.
 
     Args:
@@ -193,9 +224,7 @@ def to_var_sample_dict(
                         value, indexers[name], name
                     )
                 elif isinstance(value, pa.ListArray):
-                    var_sample_dict[name] = np.stack(
-                        value.to_numpy(zero_copy_only=False)
-                    )
+                    var_sample_dict[name] = _to_numpy_arrow(value)
                 elif isinstance(value, pa.StringArray):  # pragma: no cover
                     var_sample_dict[name] = value.to_numpy(zero_copy_only=False)
                 else:
@@ -226,7 +255,7 @@ def _extract_indexed_arrow(value: Any, indexer: Any, feat_name: str) -> np.ndarr
                 f"Indexer for feature '{feat_name}' contains out-of-bounds values "
                 f"for last axis of size {axis_size}"
             )
-        idx_arrow = pa.array(idx, type=pa.int64())
+        idx_arrow = pa.array(idx % axis_size, type=pa.int64())  # no negatives
         taken = value.take(idx_arrow)
         return taken.to_numpy(zero_copy_only=False)
 
@@ -236,19 +265,15 @@ def _extract_indexed_arrow(value: Any, indexer: Any, feat_name: str) -> np.ndarr
 def _to_numpy_arrow(value: Any) -> np.ndarray:
     """Convert Arrow values used by storage bridge to numpy arrays."""
     if isinstance(value, pa.ListArray):
-        return np.stack(value.to_numpy(zero_copy_only=False))
+        shape = []
+        while isinstance(value, pa.ListArray):
+            shape.append(len(value) // int(np.prod(shape)))
+            value = value.flatten()
+        flat = value.to_numpy(zero_copy_only=False)
+        return flat.reshape(*shape, -1).copy()
     if isinstance(value, pa.StringArray):  # pragma: no cover
         return value.to_numpy(zero_copy_only=False)
     return value.to_numpy(zero_copy_only=False)
-
-
-def _apply_indexer(arr: np.ndarray, indexer: Any, feat_name: str) -> np.ndarray:
-    """Apply a last-axis indexer to a numpy array."""
-    if arr.ndim == 0:
-        raise ValueError(f"Cannot apply indexer to scalar feature '{feat_name}'")
-
-    selector_prefix = (slice(None),) * (arr.ndim - 1)
-    return np.asarray(arr[selector_prefix + (indexer,)])
 
 
 def sample_to_var_sample_dict(

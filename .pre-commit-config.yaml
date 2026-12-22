@@ -1,3 +1,6 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
 repos:
   - repo: local
     hooks:
@@ -17,10 +20,11 @@ repos:
 
       - id: run-pytest
         name: pytest
-        entry: pytest tests
+        entry: pytest tests -n auto --maxprocesses 6
         language: system
         types: [python]
         pass_filenames: false
+        stages: [pre-push]
 
       - id: check-patterns
         name: patterns check

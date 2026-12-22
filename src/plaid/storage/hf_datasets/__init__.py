@@ -28,15 +28,15 @@ class HFBackend:
     name = "hf_datasets"
 
     @staticmethod
-    def init_from_disk(path: Union[str, Path]) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> Mapping[str, Any]:
         return init_datasetdict_from_disk(path=path)
 
     @staticmethod
     def download_from_hub(
         repo_id: str,
-        local_dir: Union[str, Path],
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,  # noqa: ARG001
+        local_dir: str | Path,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,  # noqa: ARG001
         overwrite: bool = False,
     ) -> Path:
         return download_datasetdict_from_hub(
@@ -50,8 +50,8 @@ class HFBackend:
     @staticmethod
     def init_datasetdict_streaming_from_hub(
         repo_id: str,
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
     ) -> IterableDatasetDict:
         return init_datasetdict_streaming_from_hub(
             repo_id=repo_id, split_ids=split_ids, features=features
@@ -59,15 +59,14 @@ class HFBackend:
 
     @staticmethod
     def generate_to_disk(
-        output_folder: Union[str, Path],
+        output_folder: str | Path,
         generators: dict,
         variable_schema: dict[str, dict],
-        gen_kwargs: Optional[dict[str, dict[str, list]]] = None,
+        gen_kwargs: dict[str, dict[str, list]] | None = None,
         num_proc: int = 1,
         verbose: bool = False,
-        worker_initializer: Optional[Callable[[], None]] = None,
+        worker_initializer: Callable[[], None] | None = None,
     ) -> None:
-        _ = worker_initializer
         return generate_datasetdict_to_disk(
             output_folder=output_folder,
             generators=generators,
@@ -75,11 +74,12 @@ class HFBackend:
             gen_kwargs=gen_kwargs,
             num_proc=num_proc,
             verbose=verbose,
+            worker_initializer=worker_initializer,
         )
 
     @staticmethod
     def push_local_to_hub(
-        repo_id: str, local_dir: Union[str, Path], num_workers: int = 1
+        repo_id: str, local_dir: str | Path, num_workers: int = 1
     ) -> None:
         return push_local_datasetdict_to_hub(
             repo_id=repo_id, local_dir=local_dir, num_workers=num_workers
@@ -89,12 +89,12 @@ class HFBackend:
     def configure_dataset_card(
         repo_id: str,
         infos: Infos,
-        local_dir: Optional[Union[str, Path]] = None,
+        local_dir: str | Path | None = None,
         viewer: bool = False,
-        pretty_name: Optional[str] = None,
-        dataset_long_description: Optional[str] = None,
-        illustration_urls: Optional[list[str]] = None,
-        arxiv_paper_urls: Optional[list[str]] = None,
+        pretty_name: str | None = None,
+        dataset_long_description: str | None = None,
+        illustration_urls: list[str] | None = None,
+        arxiv_paper_urls: list[str] | None = None,
     ) -> None:
         return configure_dataset_card(
             repo_id=repo_id,
@@ -111,9 +111,9 @@ class HFBackend:
     def to_var_sample_dict(
         dataset: Dataset,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
-    ) -> dict[str, Optional[np.ndarray]]:
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
+    ) -> dict[str, np.ndarray | None]:
         return to_var_sample_dict(
             ds=dataset, i=idx, features=features, indexers=indexers
         )

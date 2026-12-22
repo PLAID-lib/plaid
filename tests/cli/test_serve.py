@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import json
+import signal
+import socket
+import subprocess
+import sys
 import threading
 from collections.abc import Generator
-from http.client import HTTPConnection
+from http.client import HTTPConnection, HTTPResponse
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -14,15 +19,34 @@ from plaid.cli import serve
 from plaid.cli.serve import ServeContext, _ServeHTTPServer
 from plaid.containers import Sample
 
+DATASETS = Path(__file__).parents[1] / "containers"
+
+
+def _free_port() -> int:
+    """Return a free port: WSL can refuse connections to a server bound to port 0."""
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
+@pytest.fixture(autouse=True)
+def restore_sigterm() -> Generator[None, None, None]:
+    """Restore the SIGTERM handler replaced by ``serve.main``."""
+    handler = signal.getsignal(signal.SIGTERM)
+    yield
+    signal.signal(signal.SIGTERM, handler)
+
 
 @pytest.fixture()
-def serve_url() -> Generator[str, None, None]:
+def serve_url(tmp_path) -> Generator[str, None, None]:
     """Run a local PLAID server and yield its host/port endpoint.
 
     Yields:
         URL base for the temporary HTTP server.
     """
-    server = _ServeHTTPServer(("127.0.0.1", 0), ServeContext())
+    server = _ServeHTTPServer(
+        ("127.0.0.1", _free_port()), ServeContext(dataset_root=str(tmp_path))
+    )
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
@@ -69,7 +93,7 @@ def sample_serve_url(
         "sample_to_json_payload",
         lambda sample: {"serialized": sample},
     )
-    server = _ServeHTTPServer(("127.0.0.1", 0), FakeContext())
+    server = _ServeHTTPServer(("127.0.0.1", _free_port()), FakeContext())
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
@@ -149,6 +173,38 @@ def _post_raw(
     return response.status, response_payload
 
 
+def _post_without_network(
+    context: ServeContext,
+    path: str,
+    payload: dict[str, object] | bytes,
+    content_length: int | None = None,
+) -> tuple[int, dict[str, object]]:
+    """Run the request handler over a socket pair, without a TCP connection.
+
+    Args:
+        context: Serving context.
+        path: HTTP path.
+        payload: JSON payload or raw request body.
+        content_length: Declared body size, when it differs from the real one.
+
+    Returns:
+        Tuple of status code and JSON-decoded object.
+    """
+    body = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
+    length = len(body) if content_length is None else content_length
+    client, server_side = socket.socketpair()
+    with client, server_side:
+        client.settimeout(10)
+        client.sendall(
+            f"POST {path} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n".encode() + body
+        )
+        # Response bodies must fit in the socket buffer: nothing reads it meanwhile.
+        serve._Handler(server_side, ("test", 0), SimpleNamespace(context=context))
+        response = HTTPResponse(client)
+        response.begin()
+        return response.status, json.loads(response.read())
+
+
 def test_health_entry_point_returns_ok(serve_url: str) -> None:
     """Health route should return status OK."""
     status, payload = _get_json(serve_url, "/health")
@@ -202,7 +258,9 @@ def test_post_unknown_route_returns_not_found(serve_url: str) -> None:
     assert payload == {"POST error": "Not Found"}
 
 
-def test_post_infos_returns_dataset_infos(monkeypatch, serve_url: str) -> None:
+def test_post_infos_returns_dataset_infos(
+    monkeypatch, tmp_path, serve_url: str
+) -> None:
     """POST infos route should load dataset infos from the provided dataset."""
     monkeypatch.setattr(
         ServeContext,
@@ -210,14 +268,15 @@ def test_post_infos_returns_dataset_infos(monkeypatch, serve_url: str) -> None:
         staticmethod(lambda dataset_uri: {"dataset_uri": dataset_uri}),
     )
 
-    status, payload = _post_json(serve_url, "/infos", {"dataset": "memory://dataset"})
+    status, payload = _post_json(serve_url, "/infos", {"dataset": "dataset"})
 
     assert status == 200
-    assert payload == {"dataset_uri": "memory://dataset"}
+    assert payload == {"dataset_uri": str(tmp_path.resolve() / "dataset")}
 
 
 def test_post_problem_definition_returns_selected_definition(
     monkeypatch,
+    tmp_path,
     serve_url: str,
 ) -> None:
     """POST problem_definition route should load the requested definition."""
@@ -240,14 +299,15 @@ def test_post_problem_definition_returns_selected_definition(
     status, payload = _post_json(
         serve_url,
         "/problem_definition",
-        {"dataset": "memory://dataset", "problem_definition": "regression_8"},
+        {"dataset": "dataset", "problem_definition": "regression_8"},
     )
 
     assert status == 200
     assert payload["name"] == "regression_8"
     assert isinstance(payload["input_features"], list)
     assert isinstance(payload["output_features"], list)
-    assert calls == [{"dataset_uri": "memory://dataset", "name": "regression_8"}]
+    dataset_uri = str(tmp_path.resolve() / "dataset")
+    assert calls == [{"dataset_uri": dataset_uri, "name": "regression_8"}]
 
 
 def test_post_samples_rejects_missing_sample_ids(serve_url: str) -> None:
@@ -326,17 +386,161 @@ def test_parse_dataset_uri_accepts_dataset_or_uri(payload, expected):
     assert serve._parse_dataset_uri(payload) == expected
 
 
-def test_resolve_dataset_uri_uses_default_when_request_has_no_dataset():
+def test_resolve_dataset_uri_uses_default_when_request_has_no_dataset(tmp_path):
     """The serve context should fall back to its configured default dataset."""
-    context = ServeContext(default_dataset_uri="/scratch/default ")
+    context = ServeContext(default_dataset_uri=f"{tmp_path} ")
 
-    assert context.resolve_dataset_uri({}) == "/scratch/default"
+    assert context.resolve_dataset_uri({}) == str(tmp_path.resolve())
 
 
 def test_resolve_dataset_uri_requires_dataset_without_default():
     """A request needs a dataset URI when the server has no default dataset."""
     with pytest.raises(ValueError, match="dataset path/URI is required"):
         ServeContext().resolve_dataset_uri({})
+
+
+@pytest.fixture()
+def dataset_tree(tmp_path):
+    """Create a root with one dataset, a dataset outside it, and links to both."""
+    root = tmp_path / "root"
+    (root / "dataset").mkdir(parents=True)
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "root-sibling").mkdir()
+    (root / "inner_link").symlink_to(root / "dataset")
+    (root / "outer_link").symlink_to(tmp_path / "outside")
+    (root / "loop").symlink_to(root / "loop")
+    return tmp_path.resolve()
+
+
+@pytest.mark.parametrize(
+    "requested",
+    ["dataset", "./dataset/", "dataset/../dataset", "inner_link", "{tmp}/root/dataset"],
+)
+@pytest.mark.parametrize("mode", ["dataset", "root"])
+def test_authorized_dataset_has_one_resolved_path(
+    dataset_tree, monkeypatch, requested, mode
+):
+    """Every spelling of an authorized dataset gives the same cache key."""
+    root = dataset_tree / "root"
+    monkeypatch.chdir(root if mode == "dataset" else dataset_tree)
+    context = (
+        ServeContext(default_dataset_uri=str(root / "inner_link"))
+        if mode == "dataset"
+        else ServeContext(dataset_root=str(root))
+    )
+
+    resolved = context.resolve_dataset_uri(
+        {"dataset": requested.format(tmp=dataset_tree)}
+    )
+
+    assert resolved == str(root / "dataset")
+
+
+@pytest.mark.parametrize("route", ["/infos", "/samples"])
+@pytest.mark.parametrize(
+    "requested",
+    [
+        "../outside",
+        "../missing",
+        "../root-sibling",
+        "outer_link",
+        "missing",
+        "dataset",
+        "loop",
+        "nul\0byte",
+        "x" * 5000,
+        "{tmp}/outside",
+        "/etc",
+        "/missing",
+    ],
+)
+@pytest.mark.parametrize("mode", ["dataset", "root", "none"])
+def test_unavailable_datasets_give_the_same_error(
+    dataset_tree, monkeypatch, requested, route, mode
+):
+    """Refused, missing and invalid datasets cannot be told apart."""
+    root = dataset_tree / "root"
+    monkeypatch.chdir(root)
+    context = {
+        "dataset": ServeContext(default_dataset_uri=str(root / "dataset")),
+        "root": ServeContext(dataset_root=str(root)),
+        "none": ServeContext(),
+    }[mode]
+
+    status, payload = _post_without_network(
+        context,
+        route,
+        {"dataset": requested.format(tmp=dataset_tree), "sample_ids": [0]},
+    )
+
+    assert (status, payload) == (400, {"error": "Dataset is not available"})
+    assert context.stores == {}
+
+
+@pytest.mark.parametrize("name", ["dataset_cgns", "dataset_hf"])
+def test_post_samples_rejects_out_of_range_ids(name):
+    """Unknown sample IDs are client errors for every storage backend."""
+    context = ServeContext(dataset_root=str(DATASETS))
+    store = context._get_store(str(DATASETS / name))
+    split = next(iter(store.datasetdict))
+
+    assert len(context.get_sample_objects(str(DATASETS / name), split, [0])) == 1
+    status, payload = _post_without_network(
+        context,
+        "/samples",
+        {"dataset": name, "split": split, "sample_ids": [0, 10**30]},
+    )
+
+    assert status == 400
+    assert payload == {"error": f"Unknown sample_ids for split {split!r}: [{10**30}]"}
+
+
+@pytest.mark.parametrize("name", [None, "missing"])
+def test_post_problem_definition_rejects_dataset_without_definition(tmp_path, name):
+    """A dataset without problem definitions is a client error."""
+    status, payload = _post_without_network(
+        ServeContext(default_dataset_uri=str(tmp_path)),
+        "/problem_definition",
+        {"problem_definition": name},
+    )
+
+    assert (status, payload) == (400, {"error": "Dataset has no problem definition"})
+
+
+@pytest.mark.parametrize(
+    ("body", "content_length", "message"),
+    [
+        (b"", serve.MAX_REQUEST_BYTES + 1, "must not exceed"),
+        (b"[" * 200_000, None, "nested too deeply"),
+        (b"[]", None, "must be a JSON object"),
+        (b"\xff", None, "utf-8"),
+    ],
+)
+def test_post_rejects_unusable_bodies(tmp_path, body, content_length, message):
+    """Oversized and malformed bodies are client errors."""
+    status, payload = _post_without_network(
+        ServeContext(default_dataset_uri=str(tmp_path)),
+        "/infos",
+        body,
+        content_length,
+    )
+
+    assert status == 400
+    assert message in payload["error"]
+
+
+def test_internal_errors_do_not_expose_details(monkeypatch, tmp_path):
+    """Unexpected errors are logged, not returned to the client."""
+
+    def fail(*_args):
+        raise OSError("/private/path")
+
+    monkeypatch.setattr(ServeContext, "get_infos", staticmethod(fail))
+    status, payload = _post_without_network(
+        ServeContext(default_dataset_uri=str(tmp_path)), "/infos", {}
+    )
+
+    assert (status, payload) == (500, {"error": "Internal server error"})
 
 
 @pytest.mark.parametrize(
@@ -401,7 +605,7 @@ def test_serve_context_get_store_loads_and_caches_dataset(monkeypatch, tmp_path)
 
 def test_serve_context_get_store_rejects_missing_dataset(tmp_path):
     """Dataset loading should fail before storage initialization for bad paths."""
-    with pytest.raises(ValueError, match="does not exist"):
+    with pytest.raises(ValueError, match="not available"):
         ServeContext()._get_store(str(tmp_path / "missing"))
 
 
@@ -545,6 +749,39 @@ def test_run_server_until_process_exits_terminates_on_keyboard_interrupt():
     assert calls[-2:] == ["shutdown", "server_close"]
 
 
+def test_keyboard_interrupt_kills_process_ignoring_sigterm(monkeypatch):
+    """A ParaView that ignores SIGTERM must not outlive the server."""
+    code = (
+        "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN);"
+        "print('ready', flush=True); time.sleep(60)"
+    )
+    with subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE
+    ) as process:
+        try:
+            assert process.stdout.readline().strip() == b"ready"
+            real_wait = process.wait
+            timeouts = []
+
+            def wait(timeout=None):
+                timeouts.append(timeout)
+                if len(timeouts) == 1:
+                    raise KeyboardInterrupt
+                return real_wait(timeout=0.2 if timeout else None)
+
+            monkeypatch.setattr(process, "wait", wait)
+            server = SimpleNamespace(
+                serve_forever=lambda: None,
+                shutdown=lambda: None,
+                server_close=lambda: None,
+            )
+            serve._run_server_until_process_exits(server, process)
+            assert timeouts == [None, 5, None]
+            assert process.returncode == -signal.SIGKILL
+        finally:
+            process.kill()
+
+
 def test_run_server_until_process_exits_kills_process_on_error():
     """Unexpected lifecycle errors should kill ParaView and close the server."""
     calls = []
@@ -565,8 +802,9 @@ def test_run_server_until_process_exits_kills_process_on_error():
     assert calls == ["kill", "shutdown", "server_close"]
 
 
-def test_main_runs_server_forever(monkeypatch):
-    """The CLI entry point should create a server and run it without ParaView."""
+@pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
+def test_main_runs_server_until_interrupted(monkeypatch, stop_signal):
+    """The CLI entry point should run a server and close it when interrupted."""
     calls = []
 
     class FakeServer:
@@ -576,11 +814,26 @@ def test_main_runs_server_forever(monkeypatch):
 
         def serve_forever(self):
             calls.append("serve_forever")
+            signal.raise_signal(stop_signal)
+
+        def server_close(self):
+            calls.append("server_close")
 
     monkeypatch.setattr(serve, "_ServeHTTPServer", FakeServer)
 
-    assert serve.main(["--host", "127.0.0.1", "--port", "0", "--dataset", "data"]) == 0
-    assert calls == [("init", ("127.0.0.1", 0), "data"), "serve_forever"]
+    assert serve.main(["--host", "0.0.0.0", "--port", "0", "--dataset", "data"]) == 0
+    assert calls == [
+        ("init", ("0.0.0.0", 0), "data"),
+        "serve_forever",
+        "server_close",
+    ]
+
+
+@pytest.mark.parametrize("argv", [[], ["--dataset", "data", "--root", "datasets"]])
+def test_main_requires_one_dataset_source(argv):
+    """The server needs exactly one of --dataset and --root."""
+    with pytest.raises(SystemExit):
+        serve.main(argv)
 
 
 def test_main_runs_until_paraview_process_exits(monkeypatch):
@@ -604,8 +857,8 @@ def test_main_runs_until_paraview_process_exits(monkeypatch):
         lambda port: calls.append(("launch", port)) or process,
     )
 
-    assert serve.main(["--port", "8123", "--ParaViewRun"]) == 0
-    assert calls[0] == ("init", ("0.0.0.0", 8123), None)
+    assert serve.main(["--port", "8123", "--dataset", "data", "--ParaViewRun"]) == 0
+    assert calls[0] == ("init", ("127.0.0.1", 8123), "data")
     assert calls[1] == ("launch", 8123)
     assert calls[2][0] == "run_until_exit"
     assert calls[2][2] is process

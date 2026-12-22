@@ -132,7 +132,8 @@ To configure an environment:
 
 - using conda (Windows, macOS and Linux):
   ```bash
-  conda env create -n plaid-dev python=3.12 -f environment.yml
+  conda env create -n plaid-dev -f environment.yml
+  conda activate plaid-dev
   pip install -e . --no-deps
   ```
 
@@ -188,7 +189,7 @@ Pre-commit is configured to run the following hooks:
 
 * Ruff check
 * Ruff format
-* Pytest
+* Pytest, when you push only
 
 The selected hooks are defined in the `.pre-commit-config.yaml` file.
 
@@ -196,6 +197,7 @@ To run all hooks manually on the full codebase:
 
 ```bash
 uv run pre-commit run --all-files
+uv run pre-commit run --all-files --hook-stage pre-push
 ```
 
 You can also run (once):
@@ -204,7 +206,7 @@ You can also run (once):
 uv run pre-commit install
 ```
 
-This ensures that every time you commit, all the hooks are executed automatically on the staged files.
+This ensures that the hooks are executed automatically: Pytest every time you push, and the others every time you commit.
 
 ## 3. Call for Contributions
 

@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import CGNS.PAT.cgnslib as CGL
 import numpy as np
 import pytest
 
@@ -19,7 +20,9 @@ from plaid.cli.plaidcheck import (
     check_dataset,
     main,
 )
+from plaid.containers.sample import Sample
 from plaid.infos import Infos
+from plaid.storage import init_from_disk, save_to_disk
 
 _REFERENCE_DATASETS = ("dataset_cgns", "dataset_hf")
 
@@ -285,6 +288,10 @@ class _FakeSampleForCheck:
             A single zone name list.
         """
         return ["ZoneA"]
+
+    def get_zone(self, zone: str, base: str, time: float) -> list:  # noqa: ARG002
+        """Return an unstructured zone node."""
+        return [zone, np.array([[3, 1, 0]]), [], "Zone_t"]
 
     def get_global_names(self) -> list[str]:
         """Return configured global names."""
@@ -684,7 +691,70 @@ def test_check_dataset_split_and_data_warnings_and_duplicates(
     assert any(msg.code == "MISSING_CONSTANT_SCHEMA" for msg in report.messages)
     assert any(msg.code == "MISSING_CONSTANT_VALUES" for msg in report.messages)
     assert any(msg.code == "INVALID_DATA_VALUE A" for msg in report.messages)
-    assert any(msg.code == "DUPLICATED_DATA" for msg in report.messages)
+    assert [m.location for m in report.messages if m.code == "DUPLICATED_DATA"] == [
+        "train[0], train[2]"
+    ]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_main_missing_split(tmp_path: Path, capsys, backend: str) -> None:
+    """A declared non-empty split absent from disk should fail the check."""
+    source = _copy_reference_dataset(tmp_path)
+    datasets, converters = init_from_disk(source)
+    dataset = tmp_path / backend
+    save_to_disk(
+        dataset,
+        lambda idx: converters["train"].to_plaid(datasets["train"], idx),
+        ids={"train": [0], "test": [1]},
+        infos=Infos(owner="owner", license="license"),
+        backend=backend,
+    )
+    assert main([str(dataset)]) == 0
+    shutil.rmtree(dataset / "data" / "test")
+    capsys.readouterr()
+
+    assert main([str(dataset), "--json"]) == 1
+    messages = json.loads(capsys.readouterr().out)["messages"]
+    assert [(m["code"], m["location"]) for m in messages] == [("MISSING_SPLIT", "test")]
+
+    # Only the selected splits are checked.
+    assert main([str(dataset), "--split", "train"]) == 0
+    assert main([str(dataset), "--split", "test"]) == 1
+
+    # A split declared with 0 samples needs no directory.
+    infos_path = dataset / "infos.yaml"
+    infos_path.write_text(infos_path.read_text().replace("test: 1", "test: 0"))
+    assert main([str(dataset)]) == 0
+    assert main([str(dataset), "--split", "test"]) == 0
+
+
+def test_check_dataset_without_num_samples_has_no_missing_split(tmp_path: Path) -> None:
+    """Infos without num_samples should only report the undeclared disk splits."""
+    dataset = _copy_reference_dataset(tmp_path)
+    infos_path = dataset / "infos.yaml"
+    infos_path.write_text(
+        infos_path.read_text().replace("num_samples:\n  test: 10\n  train: 10\n", "")
+    )
+
+    report = check_dataset(dataset, show_progress=False)
+
+    assert {m.code for m in report.messages} == {"NUM_SAMPLES_MISSING_SPLIT"}
+
+
+def test_check_dataset_names_duplicated_samples(tmp_path: Path) -> None:
+    """Duplicate warnings should name every identical sample, across splits."""
+    dataset = _copy_reference_dataset(tmp_path)
+    for copied in ("train/sample_000000005", "test/sample_000000002"):
+        shutil.rmtree(dataset / "data" / copied)
+        shutil.copytree(
+            dataset / "data" / "train" / "sample_000000003", dataset / "data" / copied
+        )
+
+    report = check_dataset(dataset, show_progress=False)
+
+    assert [m.location for m in report.messages if m.code == "DUPLICATED_DATA"] == [
+        "test[2], train[3], train[5]"
+    ]
 
 
 def test_check_dataset_reports_global_shape_mismatch(
@@ -1203,3 +1273,92 @@ def test_main_json_disables_progress(monkeypatch, tmp_path: Path, capsys) -> Non
     assert payload["counts"] == {"error": 0, "warning": 0, "info": 0}
     assert seen["show_progress"] is False
     assert seen["problem_definitions"] == ["pb"]
+
+
+def _write_dataset(path: Path, samples: list[Sample], backend: str) -> Path:
+    save_to_disk(
+        path, samples.__getitem__, {"train": range(len(samples))}, backend=backend
+    )
+    return path
+
+
+def _zone_samples(zone_shape: Any) -> list[Sample]:
+    samples = []
+    for index in range(2):
+        sample = Sample()
+        sample.init_base(3, 3, "Base", time=0.0)
+        zone = np.array(zone_shape, order="F")
+        sample.init_zone(zone, zone="Zone", base="Base", time=0.0)
+        sample.add_global("TimeStep", 1.0 + index, time=0.0)
+        samples.append(sample)
+    return samples
+
+
+def _codes(path: Path) -> list[str]:
+    return [m.code for m in check_dataset(path, show_progress=False).messages]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+@pytest.mark.parametrize(
+    "zone_shape",
+    [
+        [[6, 2, 0]],
+        [[3, 2, 0], [4, 3, 0]],
+        [[3, 2, 0], [4, 3, 0], [5, 4, 0]],
+        [[1, 0, 0], [1, 0, 0], [1, 0, 0]],
+        # Unstructured sizes padded with zeros
+        [[6, 2, 0], [0, 0, 0], [0, 0, 0]],
+    ],
+)
+def test_check_dataset_accepts_valid_zones(tmp_path, backend, zone_shape) -> None:
+    path = _write_dataset(tmp_path / "dataset", _zone_samples(zone_shape), backend)
+
+    assert _codes(path) == []
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_check_dataset_reports_transposed_zone(tmp_path, ndim) -> None:
+    transposed = np.array([[3, 2, 0], [4, 3, 0], [5, 4, 0]])[:ndim].T
+    path = _write_dataset(tmp_path / "dataset", _zone_samples(transposed), "cgns")
+
+    assert _codes(path) == ["TRANSPOSED_ZONE"] * 2
+
+
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+def test_check_dataset_reports_dropped_features(tmp_path, backend) -> None:
+    """Old versions kept only the type of the names starting with ``Time``."""
+    samples = _zone_samples([[6, 2, 0]])
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+    assert _codes(path) == []
+
+    types_path = path / "cgns_types.yaml"
+    with types_path.open("a", encoding="utf-8") as f:
+        f.write("Base/Zone/Time_avg: DataArray_t\n")
+    messages = check_dataset(path, show_progress=False).messages
+
+    assert [(m.severity, m.code) for m in messages] == [("warning", "DROPPED_FEATURES")]
+    assert "['Base/Zone/Time_avg']" in messages[0].message
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_check_dataset_reports_duplicated_field(tmp_path, backend) -> None:
+    samples = _zone_samples([[3, 1, 0]])
+    for sample in samples:
+        zone = sample.get_zone("Zone", "Base")
+        for name in ("SolutionA", "SolutionB"):
+            solution = CGL.newFlowSolution(zone, name, gridlocation="Vertex")
+            CGL.newDataArray(solution, "f", np.arange(3.0))
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert _codes(path) == ["DUPLICATED_FIELD"] * 2
+
+
+def test_check_dataset_reports_duplicated_time(tmp_path) -> None:
+    samples = _zone_samples([[6, 2, 0]])
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
+    meshes = path / "data" / "train" / "sample_000000001" / "meshes"
+    shutil.copy(meshes / "mesh_000000000.cgns", meshes / "mesh_000000001.cgns")
+
+    messages = check_dataset(path, show_progress=False).messages
+
+    assert [(m.code, m.location) for m in messages] == [("DUPLICATED_TIME", "train[1]")]

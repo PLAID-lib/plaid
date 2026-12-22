@@ -2,12 +2,14 @@
 
 # %% Imports
 import logging
+import os
 import pickle
-import shutil
 import subprocess
 import sys
+import tempfile
+import threading
 from pathlib import Path
-from typing import Optional, Self, Union
+from typing import Literal, Self
 
 import CGNS.MAP as CGM
 import CGNS.PAT.cgnskeywords as CGK
@@ -27,11 +29,124 @@ from ..types.cgns_types import CGNSTree
 from ..types.common import ScalarOrArrayOrStr
 from ..utils import cgns_helper as CGH
 from .managers.default_manager import DefaultManager
-from .utils import _check_names, _read_index, get_feature_details_from_path
+from .utils import (
+    _check_names,
+    _read_grid_location,
+    _read_index,
+    get_feature_details_from_path,
+)
 
 logger = logging.getLogger(__name__)
 
 CGNS_WORKER = Path(__file__).parent.parent / "utils" / "cgns_worker.py"
+
+# pyCGNS is not thread-safe: concurrent load/save calls crash the interpreter.
+_CGNS_IO_LOCK = threading.Lock()
+if hasattr(os, "register_at_fork"):  # not available on Windows
+    # Fork only between two I/O calls, so that a child never inherits a held lock.
+    os.register_at_fork(
+        before=_CGNS_IO_LOCK.acquire,
+        after_in_parent=_CGNS_IO_LOCK.release,
+        after_in_child=_CGNS_IO_LOCK.release,
+    )
+
+# Other dtypes are silently dropped or corrupted by pyCGNS.
+_CGNS_DTYPES = ("S1", "int32", "int64", "float32", "float64", "complex64", "complex128")
+
+
+def _copy_structure(node: CGNSNode, read_only: bool = False) -> CGNSNode:
+    """Copy the node lists of a CGNS tree, sharing its arrays.
+
+    Args:
+        node (CGNSNode): The root node of the tree to copy.
+        read_only (bool, optional): Whether the shared arrays are marked read-only
+            in place. Defaults to False.
+
+    Returns:
+        CGNSNode: The copied tree.
+    """
+    if read_only and isinstance(node[__VALUE__], np.ndarray):
+        node[__VALUE__].setflags(write=False)
+    node = node.copy()
+    node[__CHILDREN__] = [
+        _copy_structure(child, read_only) for child in node[__CHILDREN__]
+    ]
+    return node
+
+
+def _get_solution_nodes(zone_node: CGNSNode, location: str) -> list[CGNSNode]:
+    """Get the nodes of a zone that hold fields at a given location.
+
+    Args:
+        zone_node (CGNSNode): The Zone_t node to search.
+        location (str): The grid location of the fields.
+
+    Returns:
+        list[CGNSNode]: The matching FlowSolution_t and UserDefinedData_t nodes.
+    """
+    nodes = []
+    for path in CGU.getPathsByTypeSet(
+        zone_node, [CGK.FlowSolution_ts, CGK.UserDefinedData_ts]
+    ):
+        node = CGU.getNodeByPath(zone_node, path)
+        # Muscat stores the location of integration point data in a descriptor.
+        descriptor = CGU.hasChildName(node, "gridlocation")
+        if descriptor is not None:
+            node_location = CGU.getValueAsString(descriptor)
+        elif node[3] == CGK.UserDefinedData_ts and not CGU.hasChildName(
+            node, CGK.GridLocation_s
+        ):
+            continue  # arbitrary data, not fields
+        else:
+            node_location = _read_grid_location(node)
+        if node_location == location:
+            nodes.append(node)
+    return nodes
+
+
+def _get_index_order(zone_node: CGNSNode) -> Literal["C", "F"]:
+    """Get the numbering order of the nodes and cells of a structured zone.
+
+    By convention, 1D coordinates vary fastest along the first index ("F"), whereas
+    coordinates of shape ``(ni, nj[, nk])`` are flattened in C order by
+    `Sample.get_nodes`. Without coordinates, the C order is used.
+    """
+    coordinate = CGU.getValueByPath(zone_node, "GridCoordinates/CoordinateX")
+    return "F" if coordinate is not None and coordinate.ndim == 1 else "C"
+
+
+def _to_saveable_tree(node: CGNSNode) -> CGNSNode:
+    """Copy the structure of a CGNS tree, with its arrays in Fortran order.
+
+    ``CGM.save`` reverses the dimensions of Fortran arrays only, whereas
+    ``CGM.load`` always reverses them. Arrays already in Fortran order are shared
+    with the input tree, which is not modified.
+
+    Args:
+        node (CGNSNode): The root node of the tree to copy.
+
+    Raises:
+        TypeError: If the dtype of a value cannot be stored in a CGNS file.
+
+    Returns:
+        CGNSNode: The tree to give to ``CGM.save``.
+    """
+    name, value, children, cgns_type = node
+    if value is not None:
+        value = np.asfortranarray(value)
+        if value.dtype.kind == "U" and value.size == 1:
+            value = CGU.setStringAsArray(value.item())
+        if value.dtype not in _CGNS_DTYPES:
+            raise TypeError(
+                f"CGNS node {name!r} has dtype {value.dtype}, which cannot be saved. "
+                f"Supported dtypes: {', '.join(_CGNS_DTYPES)}."
+            )
+        if value.size == 0:
+            logger.warning(
+                f"CGNS node {name!r} has a zero-length array, which CGNS files cannot "
+                "store: its value will be None once loaded."
+            )
+    return [name, value, [_to_saveable_tree(child) for child in children], cgns_type]
 
 
 def _set_time_values(base_node: CGNSNode, time: float, read_only: bool = False) -> None:
@@ -78,7 +193,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         description="A dictionary mapping time steps to CGNS trees.",
     )
 
-    defaults: Optional[DefaultManager] = PydanticField(
+    defaults: DefaultManager | None = PydanticField(
         default=None,
         exclude=True,
         repr=False,
@@ -121,7 +236,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return out
 
     def get_feature_by_path(
-        self, path: str, time: Optional[float | np.floating] = None
+        self, path: str, time: float | np.floating | None = None
     ) -> np.number | np.ndarray | None:
         """Retrieve a feature value from the sample's CGNS mesh using a CGNS-style url.
 
@@ -144,7 +259,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         time = self.resolve_time(time)
         return CGU.getValueByPath(self.get_tree(time), path)
 
-    def del_feature_by_path(self, path: str, time: Optional[float] = None) -> CGNSTree:
+    def del_feature_by_path(self, path: str, time: float | None = None) -> CGNSTree:
         """Delete a feature/node by CGNS-style path from the sample mesh tree.
 
         Args:
@@ -179,21 +294,42 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     # -------------------------------------------------------------------------#
     def save_to_dir(
-        self, path: Union[str, Path], overwrite: bool = False, memory_safe: bool = False
+        self, path: str | Path, overwrite: bool = False, memory_safe: bool = False
     ) -> None:
         """Save the Sample in directory `path`.
 
         Args:
             path (Union[str,Path]): relative or absolute directory path.
-            overwrite (bool): target directory overwritten if True.
+            overwrite (bool): target directory overwritten if True. The previous content is
+                replaced only once the new one is written, so both are on disk for a while.
             memory_safe (bool): use pyCGNS save in a subprocess (requires an additional pickle of the sample) if True.
+
+        Raises:
+            ValueError: If the directory is not empty and ``overwrite`` is False.
+            TypeError: If an array has a dtype that CGNS files cannot store.
+            subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
+
+        Note:
+            CGNS files cannot store zero-length arrays: the node is kept, but its value
+            is None once loaded. A warning is logged for each of them.
         """
         path = Path(path)
 
         if path.is_dir():
             if overwrite:
-                shutil.rmtree(path)
+                with tempfile.TemporaryDirectory(
+                    prefix=f".{path.name}_", dir=path.parent
+                ) as tmpdir:
+                    new_path = Path(tmpdir) / "new"
+                    self.save_to_dir(new_path, memory_safe=memory_safe)
+                    old_path = path.rename(Path(tmpdir) / "old")
+                    try:
+                        new_path.rename(path)
+                    except OSError:
+                        old_path.rename(path)
+                        raise
                 logger.warning(f"Existing {path} directory has been reset.")
+                return
             elif any(path.iterdir()):
                 raise ValueError(
                     f"directory {path} already exists and is not empty. Set `overwrite` to True if needed."
@@ -207,21 +343,25 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             mesh_dir.mkdir()
             for i, time in enumerate(self.data.keys()):
                 outfname = mesh_dir / f"mesh_{i:09d}.cgns"
+                tree = _to_saveable_tree(self.data[time])
                 if memory_safe:
                     tmpfile = mesh_dir / f"mesh_{i:09d}.pkl"
-                    with open(tmpfile, "wb") as f:
-                        pickle.dump(self.data[time], f)
-
                     cmd = [sys.executable, str(CGNS_WORKER), tmpfile, str(outfname)]
-                    subprocess.run(cmd)
+                    try:
+                        with open(tmpfile, "wb") as f:
+                            pickle.dump(tree, f)
+                        subprocess.run(cmd, check=True)
+                    finally:
+                        tmpfile.unlink(missing_ok=True)
                     logger.debug(f"save -> {outfname}")
 
                 else:
-                    status = CGM.save(str(outfname), self.data[time])
+                    with _CGNS_IO_LOCK:
+                        status = CGM.save(str(outfname), tree)
                     logger.debug(f"save -> {status=}")
 
     @classmethod
-    def load_from_dir(cls, path: Union[str, Path]) -> Self:
+    def load_from_dir(cls, path: str | Path) -> Self:
         """Load the Sample from directory `path`.
 
         This is a class method, you don't need to instantiate a `Sample` first.
@@ -248,7 +388,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         instance.load(path)
         return instance
 
-    def load(self, path: Union[str, Path]) -> None:
+    def load(self, path: str | Path) -> None:
         """Load the Sample from directory `path`.
 
         Args:
@@ -278,10 +418,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         meshes_dir = path / "meshes"
         if meshes_dir.is_dir():
-            meshes_names = list(meshes_dir.glob("*"))
+            meshes_names = list(meshes_dir.glob("mesh_*.cgns"))
             nb_meshes = len(meshes_names)
             for i in range(nb_meshes):
-                tree, _, _ = CGM.load(str(meshes_dir / f"mesh_{i:09d}.cgns"))
+                with _CGNS_IO_LOCK:
+                    tree, _, _ = CGM.load(str(meshes_dir / f"mesh_{i:09d}.cgns"))
                 time = CGH.get_time_values(tree)
 
                 (self.data[time],) = (tree,)
@@ -488,7 +629,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         """
         self.defaults.set_default_time(time)
 
-    def set_default_base(self, base: str, time: Optional[float] = None) -> None:
+    def set_default_base(self, base: str, time: float | None = None) -> None:
         """Set the default active base. Calls the DefaultManager to set the default base.
 
         Args:
@@ -497,7 +638,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         """
         self.defaults.set_default_base(base, time=time)
 
-    def get_default_base(self) -> Optional[str]:
+    def get_default_base(self) -> str | None:
         """Get the default active base. Calls the DefaultManager to get the default base.
 
         Returns:
@@ -507,7 +648,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return self.defaults.get_default_base()
 
     def set_default_zone_base(
-        self, zone: str, base: str, time: Optional[float] = None
+        self, zone: str, base: str, time: float | None = None
     ) -> None:
         """Set the default active zone within a base. Calls the DefaultManager to set the default zone and base.
 
@@ -518,7 +659,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         """
         self.defaults.set_default_zone_base(zone, base, time=time)
 
-    def resolve_time(self, time: Optional[float] = None) -> float:
+    def resolve_time(self, time: float | None = None) -> float:
         """Get the resolved time assignment. Calls the DefaultManager to resolve the time.
 
         Args:
@@ -530,8 +671,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return self.defaults.resolve_time(time)
 
     def resolve_base(
-        self, base: Optional[str] = None, time: Optional[float] = None
-    ) -> Optional[str]:
+        self, base: str | None = None, time: float | None = None
+    ) -> str | None:
         """Get the resolved base assignment. Calls the DefaultManager to resolve the base.
 
         Args:
@@ -545,10 +686,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def resolve_zone(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
-    ) -> Optional[str]:
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
+    ) -> str | None:
         """Get the resolved zone assignment. Calls the DefaultManager to resolve the zone.
 
         Args:
@@ -571,7 +712,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         """
         return list(self.data.keys())
 
-    def init_tree(self, time: Optional[float] = None) -> CGNSTree:
+    def init_tree(self, time: float | None = None) -> CGNSTree:
         """Initialize a CGNS tree structure at a specified time step or create a new one if it doesn't exist.
 
         Args:
@@ -590,8 +731,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return self.data[time]
 
     def get_tree(
-        self, time: Optional[float] = None, only_mesh: bool = False
-    ) -> Optional[CGNSTree]:
+        self, time: float | None = None, only_mesh: bool = False
+    ) -> CGNSTree | None:
         """Retrieve the CGNS tree structure for a specified time step, if available.
 
         Args:
@@ -620,6 +761,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def set_trees(self, meshes: dict[float, CGNSTree]) -> None:
         """Set all meshes with their corresponding time step.
 
+        The ``Time/TimeValues`` metadata of every base is set to the time step of its
+        tree. The structure of the trees is copied and their arrays are shared.
+
         Args:
             meshes (dict[float,CGNSTree]): Collection of time step with its corresponding CGNSTree.
 
@@ -627,7 +771,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             KeyError: If there is already a CGNS tree set.
         """
         if not self.data:
-            self.data = meshes
+            data = {}
+            for time, tree in meshes.items():
+                data[time] = _copy_structure(tree)
+                for _, base_node in CGU.getNodesFromTypeSet(data[time], "CGNSBase_t"):
+                    _set_time_values(base_node, time)
+            self.data = data
         else:
             raise KeyError(
                 "meshes is already set, you cannot overwrite it, delete it first or extend it with `Sample.add_tree`"
@@ -636,7 +785,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def add_tree(
         self,
         tree: CGNSTree,
-        time: Optional[float] = None,
+        time: float | None = None,
         in_place: bool = False,
     ) -> CGNSTree:
         """Merge a CGNS tree into the tree stored at a given time.
@@ -691,16 +840,6 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if tree == []:
             raise ValueError("CGNS Tree should not be an empty list")
 
-        def _copy_structure(node: CGNSNode) -> CGNSNode:
-            # Copy the node lists only: arrays are shared and frozen in place.
-            if isinstance(node[__VALUE__], np.ndarray):
-                node[__VALUE__].setflags(write=False)
-            node = node.copy()
-            node[__CHILDREN__] = [
-                _copy_structure(child) for child in node[__CHILDREN__]
-            ]
-            return node
-
         def _iter_node_names(node: CGNSNode) -> list[str]:
             names = []
             if isinstance(node, list) and len(node) > 0:
@@ -730,12 +869,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                     )
                 else:
                     if not in_place:
-                        node = _copy_structure(node)
+                        node = _copy_structure(node, read_only=True)
                     inserted_bases.append(node)
             self.data[time][__CHILDREN__].extend(inserted_bases)
         else:
             if not in_place:
-                tree = _copy_structure(tree)
+                tree = _copy_structure(tree, read_only=True)
             if not self.data:
                 self.data = {}
             self.data[time] = tree
@@ -750,6 +889,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def del_tree(self, time: float) -> CGNSTree:
         """Delete the CGNS tree for a specific time.
+
+        If this time is the default time, the default time is unset.
 
         Args:
             time (float): The time step for which to delete the CGNS tree structure.
@@ -766,11 +907,13 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if time not in self.data:
             raise KeyError(f"There is no CGNS tree for time {time}.")
 
+        if time == self.defaults._default_active_time:
+            self.defaults._default_active_time = None
         return self.data.pop(time)
 
     # -------------------------------------------------------------------------#
     def get_topological_dim(
-        self, base: Optional[str] = None, time: Optional[float] = None
+        self, base: str | None = None, time: float | None = None
     ) -> int:
         """Get the topological dimension of a base node at a specific time.
 
@@ -795,7 +938,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return int(base_node[1][0])
 
     def get_physical_dim(
-        self, base: Optional[str] = None, time: Optional[float] = None
+        self, base: str | None = None, time: float | None = None
     ) -> int:
         """Get the physical dimension of a base node at a specific time.
 
@@ -852,8 +995,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         topological_dim: int,
         physical_dim: int,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> CGNSNode:
         """Create a Base node named `base` if it doesn't already exists.
 
@@ -864,7 +1007,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             time (float, optional): The time at which to initialize the base. If a specific time is not provided, the method will display the tree structure for the default time step.
 
         Returns:
-            CGNSNode: The created Base node.
+            CGNSNode: The created Base node, or the existing one, whose dimensions are kept.
         """
         _check_names([base])
 
@@ -875,14 +1018,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         self.init_tree(time)
         if not (self.has_base(base, time)):
-            base_node = CGL.newCGNSBase(
-                self.data[time], base, topological_dim, physical_dim
-            )
+            CGL.newCGNSBase(self.data[time], base, topological_dim, physical_dim)
 
-        for base in self.get_base_names(time=time):
-            _set_time_values(self.get_base(base, time=time), time)
+        for name in self.get_base_names(time=time):
+            _set_time_values(self.get_base(name, time=time), time)
 
-        return base_node
+        return self.get_base(base, time)
 
     def del_base(self, base: str, time: float) -> CGNSTree:
         """Delete a CGNS base node for a specific time.
@@ -916,7 +1057,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         full_path: bool = False,
         unique: bool = False,
-        time: Optional[float] = None,
+        time: float | None = None,
     ) -> list[str]:
         """Return Base names.
 
@@ -937,7 +1078,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         else:
             return []
 
-    def has_base(self, base: str, time: Optional[float] = None) -> bool:
+    def has_base(self, base: str, time: float | None = None) -> bool:
         """Check if a CGNS tree contains a Base with a given name at a specified time.
 
         Args:
@@ -950,7 +1091,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         # get_base_names will look for the default time
         return base in self.get_base_names(time=time)
 
-    def has_globals(self, time: Optional[float] = None) -> bool:
+    def has_globals(self, time: float | None = None) -> bool:
         """Check if a CGNS tree contains globals a given name at a specified time.
 
         Args:
@@ -962,7 +1103,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         return "Global" in self.get_base_names(time=time)
 
     def get_base(
-        self, base: Optional[str] = None, time: Optional[float] = None
+        self, base: str | None = None, time: float | None = None
     ) -> CGNSNode | None:
         """Return Base node named `base`.
 
@@ -989,16 +1130,16 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         zone_shape: Array,
         zone_type: str = CGK.Unstructured_s,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> CGNSNode:
         """Initialize a new zone within a CGNS base.
 
         Args:
             zone_shape (Array): An array specifying the shape or dimensions of the zone.
             zone_type (str, optional): The type of the zone. Defaults to CGK.Unstructured_s.
-            zone (str, optional): The name of the zone to initialize. If not provided, uses `mesh_zone_name` specified in Sample initialization. Defaults to None.
+            zone (str, optional): The name of the zone to initialize. If not provided, uses the first free name among "Zone", "Zone_2", "Zone_3", etc. Defaults to None.
             base (str, optional): The name of the base to which the zone will be added. If not provided, the zone will be added to the currently active base. Defaults to None.
             time (float, optional): The time at which to initialize the zone. If a specific time is not provided, the method will display the tree structure for the default time step.
 
@@ -1010,8 +1151,6 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         """
         _check_names([zone])
 
-        # init_tree will look for default time
-        self.init_tree(time)
         # get_base will look for default base and time
         base_node = self.get_base(base, time)
         if base_node is None:
@@ -1019,9 +1158,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 f"there is no base <{base}>, you should first create one with `Sample.init_base({base=})`"
             )
 
-        zone = self.resolve_zone(zone, base, time)
         if zone is None:
             zone = "Zone"
+            suffix = 2
+            while CGU.hasChildName(base_node, zone):
+                zone = f"Zone_{suffix}"
+                suffix += 1
         zone_node = CGL.newZone(base_node, zone, zone_shape, zone_type)
         return zone_node
 
@@ -1058,10 +1200,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_zone_names(
         self,
-        base: Optional[str] = None,
+        base: str | None = None,
         full_path: bool = False,
         unique: bool = False,
-        time: Optional[float] = None,
+        time: float | None = None,
     ) -> list[str]:
         """Return list of Zone names in Base named `base` with specific time.
 
@@ -1097,8 +1239,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def has_zone(
         self,
         zone: str,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> bool:
         """Check if the CGNS tree contains a Zone with the specified name within a specific Base and time.
 
@@ -1115,9 +1257,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_zone(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> CGNSNode | None:
         """Retrieve a CGNS Zone node by its name within a specific Base and time.
 
@@ -1145,9 +1287,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_zone_type(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> str:
         """Get the type of a specific zone at a specified time.
 
@@ -1174,9 +1316,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     # -------------------------------------------------------------------------#
     def get_nodal_tags(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> dict[str, Array]:
         """Get the nodal tags for a specified base and zone at a given time.
 
@@ -1187,7 +1329,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         Returns:
             dict[str, Array]: A dictionary where keys are nodal tags names and values are NumPy arrays containing the corresponding tag indices.
-            The NumPy arrays have shape (num_nodal_tags).
+            The NumPy arrays have shape (num_nodal_tags) and index the rows of `get_nodes`.
         """
         # get_zone will look for default base, zone and time
         zone_node = self.get_zone(zone=zone, base=base, time=time)
@@ -1197,29 +1339,23 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         nodal_tags = {}
 
-        gridCoordinatesPath = CGU.getPathsByTypeSet(zone_node, ["GridCoordinates_t"])[0]
-        gx = CGU.getNodeByPath(zone_node, gridCoordinatesPath + "/CoordinateX")[1]
-        dim = gx.shape
+        dim = np.atleast_2d(zone_node[__VALUE__])[:, 0].tolist()  # vertex sizes
+        order = _get_index_order(zone_node)
 
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
 
         for BCPath in BCPaths:
             BCNode = CGU.getNodeByPath(zone_node, BCPath)
             BCName = BCNode[0]
-            indices = _read_index(BCNode, dim)
+            indices = _read_index(BCNode, dim, order)
             if len(indices) == 0:  # pragma: no cover
                 continue
 
-            gl = CGU.getPathsByTypeSet(BCNode, ["GridLocation_t"])
-            if gl:
-                location = CGU.getValueAsString(CGU.getNodeByPath(BCNode, gl[0]))
-            else:  # pragma: no cover
-                location = "Vertex"
-            if location == "Vertex":
+            if _read_grid_location(BCNode) == "Vertex":
                 nodal_tags[BCName] = indices - 1
 
         ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
-        for path in ZSRPaths:  # pragma: no cover
+        for path in ZSRPaths:
             ZSRNode = CGU.getNodeByPath(zone_node, path)
             # fnpath = CGU.getPathsByTypeList(
             #     ZSRNode, ["ZoneSubRegion_t", "FamilyName_t"]
@@ -1227,13 +1363,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             # if fnpath:
             #     fn = CGU.getNodeByPath(ZSRNode, fnpath[0])
             #     familyName = CGU.getValueAsString(fn)
-            indices = _read_index(ZSRNode, dim)
+            indices = _read_index(ZSRNode, dim, order)
             if len(indices) == 0:
                 continue
-            gl = CGU.getPathsByTypeSet(ZSRNode, ["GridLocation_t"])[0]
-            location = CGU.getValueAsString(CGU.getNodeByPath(ZSRNode, gl))
-            if not gl or location == "Vertex":
-                nodal_tags[BCName] = indices - 1
+            if _read_grid_location(ZSRNode) == "Vertex":
+                nodal_tags[ZSRNode[0]] = indices - 1
 
         sorted_nodal_tags = {key: np.sort(value) for key, value in nodal_tags.items()}
 
@@ -1241,9 +1375,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_element_tags(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> dict[str, Array]:
         """Get the element tags for a specified base and zone at a given time.
 
@@ -1258,7 +1392,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Returns:
             dict[str, Array]: A dictionary where keys are element tag names and
                 values are NumPy arrays containing the corresponding element
-                indices (0-based).
+                indices (0-based). The cells of a structured zone are numbered in the
+                same order as its nodes.
         """
         zone_node = self.get_zone(zone=zone, base=base, time=time)
 
@@ -1266,22 +1401,19 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return {}
 
         element_tags = {}
+        dim = np.atleast_2d(zone_node[__VALUE__])[:, 1].tolist()  # cell sizes
+        order = _get_index_order(zone_node)
+        # In a structured zone, FaceCenter indices number faces, not elements.
+        locations = ["CellCenter"] if len(dim) > 1 else ["CellCenter", "FaceCenter"]
 
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
         for BCPath in BCPaths:
-            print(BCPath)
             BCNode = CGU.getNodeByPath(zone_node, BCPath)
             BCName = BCNode[0]
-            indices = _read_index(BCNode, [1])
-            if len(indices) == 0:  # pragma: no cover
+            if _read_grid_location(BCNode) not in locations:
                 continue
-
-            gl = CGU.getPathsByTypeSet(BCNode, ["GridLocation_t"])
-            if gl:
-                location = CGU.getValueAsString(CGU.getNodeByPath(BCNode, gl[0]))
-            else:  # pragma: no cover
-                location = "Vertex"
-            if location in ["CellCenter", "FaceCenter"]:
+            indices = _read_index(BCNode, dim, order)
+            if len(indices) > 0:
                 element_tags[BCName] = indices - 1
 
         # we treat FamilyName_t and AdditionalFamilyName_t as tag over the topological dimension elements
@@ -1289,7 +1421,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         afnpath = CGU.getPathsByTypeList(
             zone_node, ["Zone_t", "AdditionalFamilyName_t"]
         )
-        topo_dim = self.get_topological_dim()
+        topo_dim = self.get_topological_dim(base, time)
 
         if topo_dim == 3:
             bulk_elems = CGK.ElementType3D
@@ -1301,14 +1433,13 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             bulk_elems = CGK.ElementType1D
 
         if len(fnpath + afnpath):
-            self.show_tree()
             bulk_ids = []
             elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
             for elem in elem_paths:
                 elem_node = CGU.getNodeByPath(zone_node, elem)
-                if CGK.ElementType[elem_node[0].lstrip("Elements_")] in bulk_elems:
-                    erange = CGU.getValueByPath(elem_node, "ElementRange")
-                    bulk_ids += list(range(erange[0] - 1, erange[1] - 1))
+                if elem_node[__VALUE__][0] in bulk_elems:
+                    erange = CGU.getValueByPath(elem_node, "ElementRange").ravel()
+                    bulk_ids += list(range(erange[0] - 1, erange[1]))
             if len(bulk_ids):
                 for fpath in fnpath + afnpath:
                     fn = CGU.getNodeByPath(zone_node, fpath)
@@ -1326,8 +1457,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def get_global(
         self,
         name: str,
-        time: Optional[float] = None,
-    ) -> Optional[ScalarOrArrayOrStr]:
+        time: float | None = None,
+    ) -> ScalarOrArrayOrStr | None:
         """Retrieve a global array by name at a specified time.
 
         Args:
@@ -1360,7 +1491,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         name: str,
         global_array: ScalarOrArrayOrStr,
-        time: Optional[float] = None,
+        time: float | None = None,
     ) -> None:
         """Add or update a global array at a specified time.
 
@@ -1394,7 +1525,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def del_global(
         self,
         name: str,
-        time: Optional[float] = None,
+        time: float | None = None,
     ) -> Array:
         """Delete a global array by name at a specified time.
 
@@ -1419,14 +1550,14 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         return val
 
-    def get_global_names(self, time: Optional[float] = None) -> list[str]:
+    def get_global_names(self, time: float | None = None) -> list[str]:
         """Return a list of all global array names at the specified time(s).
 
         Args:
             time (float, optional): The time step for which to retrieve global names. If not provided, returns names for all available times.
 
         Returns:
-            list[str]: List of global array names (excluding "Time" arrays).
+            list[str]: List of unique global array names (excluding the arrays of the "Time" node).
         """
         if time is None:
             all_times = self.get_all_time_values()
@@ -1440,18 +1571,18 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 if base_node is not None:
                     global_paths = CGU.getAllNodesByTypeSet(base_node, ["DataArray_t"])
                     for path in global_paths:
-                        if "Time" not in path:
+                        if not path.startswith("Global/Time/"):
                             global_names.append(CGU.getNodeByPath(base_node, path)[0])
-        return global_names
+        return list(dict.fromkeys(global_names))
 
     # -------------------------------------------------------------------------#
     def get_nodes(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
-        name: Optional[str] = None,
-    ) -> Optional[Array]:
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
+        name: str | None = None,
+    ) -> Array | None:
         """Get grid node coordinates from a specified base, zone, and time.
 
         Args:
@@ -1486,23 +1617,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             elif name is not None:
                 raise ValueError(f"Unknown coordinate name: {name}")
 
-            array_x = CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateX")
-            array_y = CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateY")
-            array_z = CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateZ")
-            if array_z is None:
-                array = np.concatenate(
-                    (array_x.reshape((-1, 1)), array_y.reshape((-1, 1))), axis=1
-                )
-            else:
-                array = np.concatenate(
-                    (
-                        array_x.reshape((-1, 1)),
-                        array_y.reshape((-1, 1)),
-                        array_z.reshape((-1, 1)),
-                    ),
-                    axis=1,
-                )
-            return array
+            coordinates = [
+                CGU.getValueByPath(grid_node, f"GridCoordinates/{coordinate}")
+                for coordinate in ("CoordinateX", "CoordinateY", "CoordinateZ")
+            ]
+            arrays = [c.reshape((-1, 1)) for c in coordinates if c is not None]
+            return np.concatenate(arrays, axis=1) if arrays else None
         elif len(grid_paths) > 1:  # pragma: no cover
             raise TypeError(
                 f"Found {len(grid_paths)} <GridCoordinates> nodes, should find only one"
@@ -1511,9 +1631,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     def set_nodes(
         self,
         nodes: Array,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> None:
         """Set the coordinates of nodes for a specified base and zone at a given time.
 
@@ -1539,15 +1659,14 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         gc_nodes = [
             child for child in zone_node[2] if child[0] in CGK.GridCoordinates_ts
         ]
-        if gc_nodes:
-            grid_coords_node = gc_nodes[0]
+        grid_coords_node = gc_nodes[0] if gc_nodes else None
 
         coord_type = [CGK.CoordinateX_s, CGK.CoordinateY_s, CGK.CoordinateZ_s]
         for i_dim in range(nodes.shape[-1]):
             name = coord_type[i_dim]
 
             # Remove existing coordinate if present
-            if gc_nodes:
+            if grid_coords_node is not None:
                 grid_coords_node[2] = [
                     child for child in grid_coords_node[2] if child[0] != name
                 ]
@@ -1558,9 +1677,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
     # -------------------------------------------------------------------------#
     def get_elements(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> dict[str, Array]:
         """Retrieve element connectivity data for a specified zone, base, and time.
 
@@ -1576,6 +1695,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Returns:
             dict[str, Array]: A dictionary where keys are element type names and values are NumPy arrays representing the element connectivity data.
             The NumPy arrays have shape (num_elements, num_nodes_per_element), and element indices are 0-based.
+            Sections of the same type are concatenated, in the order of their ``ElementRange``.
         """
         # get_zone will look for default base, zone and time
         zone_node = self.get_zone(zone=zone, base=base, time=time)
@@ -1583,26 +1703,29 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if zone_node is None:
             return {}
 
-        elements = {}
-        elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
+        def _first_element(elem_node: CGNSNode) -> int:
+            erange = CGU.getValueByPath(elem_node, "ElementRange")
+            return 0 if erange is None else int(erange.ravel()[0])
 
-        for elem in elem_paths:
-            elem_node = CGU.getNodeByPath(zone_node, elem)
+        elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
+        elem_nodes = [CGU.getNodeByPath(zone_node, elem) for elem in elem_paths]
+
+        sections = {}
+        for elem_node in sorted(elem_nodes, key=_first_element):
             val = CGU.getValue(elem_node)
             elem_type = CGNS_ELEMENT_NAMES[val[0]]
             elem_size = int(elem_type.split("_")[-1])
-            # elem_range = CGU.getValueByPath(
-            #     elem_node, "ElementRange"
-            # )  # TODO elem_range is unused
+            connectivity = CGU.getValueByPath(elem_node, "ElementConnectivity")
+            if connectivity is None:  # zero-length array loaded from a CGNS file
+                connectivity = np.empty(0, dtype=int)
             # -1 is to get back indexes starting at 0
-            elements[elem_type] = (
-                CGU.getValueByPath(elem_node, "ElementConnectivity").reshape(
-                    (-1, elem_size)
-                )
-                - 1
+            sections.setdefault(elem_type, []).append(
+                connectivity.reshape((-1, elem_size)) - 1
             )
 
-        return elements
+        return {
+            elem_type: np.concatenate(arrays) for elem_type, arrays in sections.items()
+        }
 
     # -------------------------------------------------------------------------#
     def _get_field_names_one_time_base_zone_location(
@@ -1615,27 +1738,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return []
 
         names = []
-        # try to find IntegrationPoint on UserDefinedData_t
-        solution_paths = CGU.getPathsByTypeSet(
-            search_node, [CGK.FlowSolution_t, "UserDefinedData_t"]
-        )
-        for f_path in solution_paths:
-            grid_loc_node = CGU.getValueByPath(search_node, f_path + "/GridLocation")
-            if grid_loc_node is not None:
-                if grid_loc_node.tobytes().decode() != location:
-                    continue
-            else:
-                ##possible an integration point data check Muscat Implementation for details
-                grid_loc_node = CGU.getValueByPath(
-                    search_node, f_path + "/gridlocation"
-                )
-                if grid_loc_node is not None:
-                    if grid_loc_node.tobytes().decode() != location:
-                        continue  # pragma: no cover
-                else:
-                    continue  # pragma: no cover
-
-            f_node = CGU.getNodeByPath(search_node, f_path)
+        for f_node in _get_solution_nodes(search_node, location):
             for path in CGU.getPathByTypeFilter(f_node, CGK.DataArray_t):
                 field_name = path.split("/")[-1]
                 if field_name not in [
@@ -1652,10 +1755,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_field_names(
         self,
-        location: str = None,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        location: str | None = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> list[str]:
         """Get a set of field names associated with a specified zone, base, location, and/or time.
 
@@ -1705,9 +1808,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         name: str,
         location: str = "Vertex",
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> np.ndarray | None:
         """Retrieve a field with a specified name from a given zone, base, location, and time.
 
@@ -1728,25 +1831,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return None
 
         full_field = []
-        solution_paths = CGU.getPathsByTypeSet(
-            search_node, [CGK.FlowSolution_t, "UserDefinedData_t"]
-        )
-
-        for f_path in solution_paths:
-            grid_loc = CGU.getValueByPath(search_node, f_path + "/GridLocation")
-            if grid_loc is not None:
-                if grid_loc.tobytes().decode() != location:
-                    continue
-            else:
-                ##possible an integration point data
-                grid_loc = CGU.getValueByPath(search_node, f_path + "/gridlocation")
-                if grid_loc is not None:
-                    if grid_loc.tobytes().decode() != location:  # pragma: no cover
-                        continue
-                else:  # pragma: no cover
-                    raise
-
-            field = CGU.getValueByPath(search_node, f_path + "/" + name)
+        for solution_node in _get_solution_nodes(search_node, location):
+            field_node = CGU.hasChildName(solution_node, name)
+            if field_node is None:
+                continue
+            field = field_node[__VALUE__]
             if field is not None and field.size > 0:
                 full_field.append(field)
 
@@ -1763,16 +1852,21 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         name: str,
         field: np.ndarray,
         location: str = "Vertex",
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
         warning_overwrite: bool = True,
     ) -> None:
         """Add a field to a specified zone in the grid.
 
+        A field with the same name at the same location is replaced. Otherwise, the field
+        is added to the first solution node that covers the whole zone at this location,
+        created if needed.
+
         Args:
             name (str): The name of the field to be added.
-            field (Field): The field data to be added. Integer arrays with dtype
+            field (Field): The field data to be added, in the order of the rows of
+                `get_nodes` for a field at the vertices. Integer arrays with dtype
                 ``np.int32`` or ``np.int64`` are automatically converted to
                 ``np.float64`` (with a warning) for CGNS compatibility.
             location (str, optional): The grid location where the field will be stored. Defaults to 'Vertex'.
@@ -1783,16 +1877,18 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             warning_overwrite (bool, optional): Show warning if a preexisting field is being overwritten. Defaults to True.
 
         Raises:
+            TypeError: Raised if the field is not a numpy array.
             KeyError: Raised if the specified zone does not exist in the given base.
+            ValueError: Raised if the field is not a 1D array of the right size, or if its
+                target is ambiguous or restricted to a part of the zone.
         """
-        assert isinstance(field, np.ndarray)
+        if not isinstance(field, np.ndarray):
+            raise TypeError(f"field must be a numpy array, got {type(field).__name__}")
         if field.ndim != 1:
             raise ValueError(
                 f"field has {field.ndim} dimensions, but must be a 1D array."
             )
         _check_names([name])
-        # init_tree will look for default time
-        self.init_tree(time)
         # get_zone will look for default zone, base and time
         zone_node = self.get_zone(zone=zone, base=base, time=time)
 
@@ -1802,7 +1898,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             )
 
         # Check field size consistency with its geometrical support
-        n_nodes, n_elems, _ = zone_node[1][0]
+        # (one row per index of a structured zone)
+        n_nodes, n_elems = np.prod(np.atleast_2d(zone_node[1])[:, :2], axis=0)
         if location == "Vertex" and field.shape[0] != n_nodes:
             raise ValueError(
                 f"field has {field.shape[0]} nodes but zone has {n_nodes} nodes (based on the zone node metadata)"
@@ -1818,58 +1915,56 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             )
             field = field.astype(np.float64)
 
-        # solution_paths = CGU.getPathsByTypeOrNameList(self._tree, '/.*/.*/FlowSolution_t')
-        solution_paths = CGU.getPathsByTypeSet(zone_node, "FlowSolution_t")
-        has_FlowSolution_with_location = False
-        if len(solution_paths) > 0:
-            for s_path in solution_paths:
-                val_location = (
-                    CGU.getValueByPath(zone_node, f"{s_path}/GridLocation")
-                    .tobytes()
-                    .decode()
-                )
-                if val_location == location:
-                    has_FlowSolution_with_location = True
-
-        if not (has_FlowSolution_with_location):
-            CGL.newFlowSolution(zone_node, f"{location}Fields", gridlocation=location)
-
-        solution_paths = CGU.getPathsByTypeSet(zone_node, "FlowSolution_t")
-        assert len(solution_paths) > 0
-
-        for s_path in solution_paths:
-            val_location = (
-                CGU.getValueByPath(zone_node, f"{s_path}/GridLocation")
-                .tobytes()
-                .decode()
+        def _is_partial(solution_node: CGNSNode) -> bool:
+            return any(
+                CGU.hasChildName(solution_node, child) is not None
+                for child in (CGK.PointList_s, CGK.PointRange_s)
             )
 
-            if val_location != location:
-                continue
+        solution_nodes = _get_solution_nodes(zone_node, location)
+        holders = [node for node in solution_nodes if CGU.hasChildName(node, name)]
+        if len(holders) > 1 or any(map(_is_partial, holders)):
+            raise ValueError(
+                f"field {name} at location {location} is stored in several solution nodes "
+                f"or on a part of the zone: {[node[__NAME__] for node in holders]}. "
+                "Delete it first with `Sample.del_field`."
+            )
 
-            field_node = CGU.getNodeByPath(zone_node, f"{s_path}/{name}")
+        if holders:
+            if warning_overwrite:
+                logger.warning(
+                    f"field node with name {name} already exists -> data will be replaced"
+                )
+            field_node = CGU.hasChildName(holders[0], name)
+            field_node[__VALUE__] = np.asfortranarray(field)
+            return
 
-            if field_node is None:
-                flow_solution_node = CGU.getNodeByPath(zone_node, s_path)
-                # CGL.newDataArray(flow_solution_node, name, np.asfortranarray(np.copy(field), dtype=np.float64))
-                CGL.newDataArray(flow_solution_node, name, np.asfortranarray(field))
-                # res =  [name, np.asfortranarray(field, dtype=np.float32), [], 'DataArray_t']
-                # print(field.shape)
-                # flow_solution_node[2].append(res)
-            else:
-                if warning_overwrite:
-                    logger.warning(
-                        f"field node with name {name} already exists -> data will be replaced"
-                    )
-                CGU.setValue(field_node, np.asfortranarray(field))
+        targets = [
+            node
+            for node in solution_nodes
+            if node[3] == CGK.FlowSolution_ts and not _is_partial(node)
+        ]
+        if targets:
+            solution_node = targets[0]
+        else:
+            solution_name = f"{location}Fields"
+            if CGU.hasChildName(zone_node, solution_name):
+                raise ValueError(
+                    f"node {solution_name} already exists, but cannot store a field "
+                    f"defined on the whole zone at location {location}."
+                )
+            solution_node = CGL.newFlowSolution(
+                zone_node, solution_name, gridlocation=location
+            )
+        CGL.newDataArray(solution_node, name, np.asfortranarray(field))
 
     def del_field(
         self,
         name: str,
         location: str = "Vertex",
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> CGNSTree:
         """Delete a field with specified name in the mesh.
 
@@ -1895,19 +1990,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if zone_node is None:
             raise KeyError(f"There is no Zone with name {zone} in base {base}.")
 
-        solution_paths = CGU.getPathsByTypeSet(zone_node, [CGK.FlowSolution_t])
-
         updated_tree = None
-        for s_path in solution_paths:
-            if (
-                CGU.getValueByPath(zone_node, f"{s_path}/GridLocation")
-                .tobytes()
-                .decode()
-                == location
-            ):
-                field_node = CGU.getNodeByPath(zone_node, f"{s_path}/{name}")
-                if field_node is not None:
-                    updated_tree = CGU.nodeDelete(mesh_tree, field_node)
+        for solution_node in _get_solution_nodes(zone_node, location):
+            field_node = CGU.hasChildName(solution_node, name)
+            if field_node is not None:
+                updated_tree = CGU.nodeDelete(mesh_tree, field_node)
 
         # If the function reaches here, the field was not found
         if updated_tree is None:
@@ -1915,7 +2002,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         return updated_tree
 
-    def show_tree(self, time: Optional[float] = None) -> None:
+    def show_tree(self, time: float | None = None) -> None:
         """Display the structure of the CGNS tree for a specified time.
 
         Args:
@@ -1927,42 +2014,39 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             CGH.show_cgns_tree(self.data.get(time))
 
     def update_feature_by_path(
-        self, path: str, value: np.ndarray, time: float = None
+        self, path: str, value: np.ndarray, time: float | None = None
     ) -> None:
         """Update a feature value in the CGNS tree by its path.
 
         Args:
             path (str): The path to the feature node in the CGNS tree.
-            value (np.ndarray): The new value to be set at the specified path.
+            value (np.ndarray): The new value to be set at the specified path. It must have
+                the shape of the current value, or be 0D or 1D with the same size.
             time (float, optional): The time associated with the feature. Defaults to None, which will use the default time.
 
         Raises:
             KeyError: Raised if the specified path does not exist in the CGNS tree.
+            ValueError: Raised if the shape of ``value`` does not match.
         """
-        # init_tree will look for default time
-        self.init_tree(None)
-        path_parts = path.strip("/").split("/")
-
-        root_node = self.get_base(base=path_parts[0], time=time)
-        node_path = "/" + "/".join(path_parts[1:])
-        node = CGU.getNodeByPath(root_node, node_path)
+        tree = self.data.get(self.resolve_time(time))
+        node = None if tree is None else CGU.getNodeByPath(tree, path)
 
         if node is None:
             raise KeyError(
-                f"There is no node at path '{node_path}' in the CGNS tree for time {time}."
+                f"There is no node at path '{path}' in the CGNS tree for time {time}."
             )
 
         value = np.asarray(value)
-        try:
-            value.shape = CGU.getValue(node).shape
-        except Exception as ex:
-            raise ValueError(
-                f"value of node {path} has shape : {np.asarray(CGU.getValue(node)).shape} but incomming data has shape {np.asarray(value).shape}"
-            ) from ex
+        shape = np.shape(node[__VALUE__])
+        if value.shape != shape or node[__VALUE__] is None:
+            if (
+                node[__VALUE__] is None
+                or value.ndim > 1
+                or value.size != np.prod(shape)
+            ):
+                raise ValueError(
+                    f"value of node {path} has shape : {shape} but incomming data has shape {value.shape}"
+                )
+            value = value.reshape(shape)
 
-        if np.asarray(CGU.getValue(node)).shape != np.asarray(value).shape:
-            logger.warning(
-                f"value of node {path} has shape : {np.asarray(CGU.getValue(node)).shape} but incomming data has shape {np.asarray(value).shape}"
-            )
-
-        CGU.setValue(node, np.asfortranarray(value))
+        node[__VALUE__] = np.asfortranarray(value)

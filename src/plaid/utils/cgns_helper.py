@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any
 
 import CGNS.PAT.cgnsutils as CGU
 import numpy as np
@@ -75,7 +75,7 @@ def get_time_values(tree: CGNSTree) -> float:
         np.ndarray: An array of consistent time values.
 
     Raises:
-        AssertionError: If the time values across bases are not consistent.
+        ValueError: If the time values across bases are not consistent.
     """
     base_paths = get_base_names(tree, unique=True)  # TODO full_path=True ??
     time_values = []
@@ -85,9 +85,10 @@ def get_time_values(tree: CGNSTree) -> float:
         if len(timedata) > 1:  # pragma: no cover
             raise RuntimeError("more than one time in this CGNSTree")
         time_values.append(timedata[0])
-    assert time_values.count(time_values[0]) == len(time_values), (
-        "times values are not consistent in bases"
-    )
+    if time_values.count(time_values[0]) != len(time_values):
+        raise ValueError(
+            f"times values are not consistent in tree bases: {time_values}"
+        )
     return float(time_values[0])
 
 
@@ -223,14 +224,15 @@ def compare_cgns_trees(
                 f"Dtype mismatch at {path}/{tree1[0]}: {data1.dtype} != {data2.dtype}"
             )
             return False
-        if len(data1) == 0 and len(data2) == 0:
-            pass
-        elif not np.array_equal(data1, data2):
+        if not np.array_equal(data1, data2):
             print(f"Data mismatch at {path}/{tree1[0]}")
             return False
     else:
         if isinstance(data1, np.ndarray) or isinstance(data2, np.ndarray):
             print(f"Data type mismatch at {path}/{tree1[0]}")
+            return False
+        if type(data1) is not type(data2) or data1 != data2:
+            print(f"Data mismatch at {path}/{tree1[0]}")
             return False
 
     # Compare extra (CGNS type)
@@ -292,6 +294,12 @@ def compare_leaves(d1: Any, d2: Any) -> bool:
         d1 = d1.astype(str)
     if isinstance(d2, np.ndarray) and d2.dtype.kind == "S":
         d2 = d2.astype(str)
+
+    if d1 is None or d2 is None:
+        return d1 is d2
+    # NumPy comparisons would broadcast different shapes
+    if np.shape(d1) != np.shape(d2):
+        return False
 
     # Both arrays
     if isinstance(d1, np.ndarray) and isinstance(d2, np.ndarray):
@@ -411,8 +419,10 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
             zone_node = CGU.getNodeByPath(base_node, zone_path)
             zone_name = zone_node[0]
             # Read number of nodes and elements from the Zone node
-            nb_nodes += zone_node[1][0][0]
-            nb_elements += zone_node[1][0][1]
+            # (one row per index of a structured zone)
+            zone_sizes = np.atleast_2d(zone_node[1])
+            nb_nodes += np.prod(zone_sizes[:, 0])
+            nb_elements += np.prod(zone_sizes[:, 1])
 
             # Flow Solutions (Fields)
             sol_paths = CGU.getPathsByTypeSet(zone_node, "FlowSolution_t")
@@ -422,7 +432,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
                     sol_name = sol_node[0]
                     field_names = [n[0] for n in sol_node[2]]
                     nb_fields += len(field_names)
-                    fields.append(((field_names, sol_name, zone_name, base_name)))
+                    fields.append((field_names, sol_name, zone_name, base_name))
 
     summary.append(f"Number of Bases: {nb_base}")
     summary.append(f"Number of Zones: {nb_zones}")
@@ -476,7 +486,7 @@ def flatten_cgns_tree(
     return flat, cgns_types
 
 
-def nodes_to_tree(nodes: dict[str, CGNSTree]) -> Optional[CGNSTree]:
+def nodes_to_tree(nodes: dict[str, CGNSTree]) -> CGNSTree | None:
     """Reconstruct a CGNS tree from a dictionary of nodes keyed by their paths.
 
     Each node is assumed to follow the CGNSTree format:

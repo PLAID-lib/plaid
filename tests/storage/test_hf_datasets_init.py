@@ -152,6 +152,7 @@ def test_hf_backend_generate_to_disk_delegates(monkeypatch):
         gen_kwargs=gen_kwargs,
         num_proc=2,
         verbose=True,
+        worker_initializer=print,
     )
 
     assert call == {
@@ -161,6 +162,7 @@ def test_hf_backend_generate_to_disk_delegates(monkeypatch):
         "gen_kwargs": gen_kwargs,
         "num_proc": 2,
         "verbose": True,
+        "worker_initializer": print,
     }
 
 

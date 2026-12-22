@@ -4,7 +4,7 @@ You can find here detailed examples for different parts of plaid, explained in J
 
 !!! note
 
-    The [Muscat=2.5.1](https://anaconda.org/conda-forge/muscat) dependency is required on some of the notebooks,
+    The [Muscat>=2.6.0](https://anaconda.org/conda-forge/muscat) dependency is required on some of the notebooks,
     and is not distributed with the `plaid` packages.
 
 ## Notebooks

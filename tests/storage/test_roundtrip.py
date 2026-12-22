@@ -1,0 +1,983 @@
+"""Write/read roundtrip checks shared by all storage backends."""
+
+import fnmatch
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import fsspec
+import numpy as np
+import pytest
+import zarr
+
+import plaid.storage.cgns.writer as cgns_writer
+import plaid.storage.reader as storage_reader
+import plaid.storage.zarr.reader as zarr_reader
+import plaid.storage.zarr.writer as zarr_writer
+from plaid.containers.sample import Sample
+from plaid.problem_definition import ProblemDefinition
+from plaid.storage import init_from_disk, save_to_disk
+from plaid.storage.common.bridge import flat_dict_to_sample_dict, to_sample_dict
+from plaid.storage.common.preprocessor import preprocess
+from plaid.storage.common.writer import save_constants_to_disk
+from plaid.storage.hf_datasets import HFBackend
+from plaid.storage.hf_datasets.writer import _compute_num_shards
+from plaid.storage.writer import _SampleFuncGenerator
+from plaid.storage.zarr.writer import generate_datasetdict_to_disk
+from plaid.utils.cgns_helper import compare_cgns_trees
+
+BACKENDS = ["cgns", "zarr", "hf_datasets"]
+FLAT_BACKENDS = ["zarr", "hf_datasets"]
+ZONE_SHAPE = np.array([[3, 2, 0], [4, 3, 0]], order="F")
+
+
+def _make_samples(
+    values: list, name: str = "value", times: tuple = (0.0,)
+) -> list[Sample]:
+    """Build one sample per value, stored as a global scaled by ``1 + time index``."""
+    samples = []
+    for index, value in enumerate(values):
+        sample = Sample()
+        for i, time in enumerate(times):
+            sample.init_base(2, 2, "Base", time=time)
+            sample.init_zone(ZONE_SHAPE, zone="Zone", base="Base", time=time)
+            sample.add_global(name, value if i == 0 else (1 + i) * value, time=time)
+            # Backends need at least one feature that varies between samples.
+            sample.add_global("sample_index", index, time=time)
+        samples.append(sample)
+    return samples
+
+
+def _roundtrip(samples: list[Sample], backend: str, path) -> list[Sample]:
+    """Write ``samples`` with ``backend`` and read them back."""
+    save_to_disk(
+        path / "dataset",
+        sample_constructor=samples.__getitem__,
+        ids={"train": list(range(len(samples)))},
+        backend=backend,
+    )
+    datasets, converters = init_from_disk(path / "dataset")
+    return [
+        converters["train"].to_plaid(datasets["train"], i) for i in range(len(samples))
+    ]
+
+
+def _assert_same_array(actual, expected) -> None:
+    assert isinstance(actual, np.ndarray)
+    assert actual.dtype == expected.dtype
+    assert actual.shape == expected.shape
+    np.testing.assert_array_equal(actual, expected)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("constant", [True, False])
+@pytest.mark.parametrize("dtype", ["float32", "float64", "int32", "int64"])
+@pytest.mark.parametrize("order", ["C", "F"])
+@pytest.mark.parametrize("shape", [(6,), (2, 3)])
+def test_roundtrip_numeric(tmp_path, backend, constant, dtype, order, shape):
+    base = np.arange(1, 7).reshape(shape)
+    values = [
+        np.array(base * (1 if constant else 1 + i), dtype=dtype, order=order)
+        for i in range(2)
+    ]
+
+    for sample, value in zip(
+        _roundtrip(_make_samples(values), backend, tmp_path), values, strict=True
+    ):
+        _assert_same_array(sample.get_global("value"), value)
+        zone = sample.get_zone("Zone", "Base")
+        _assert_same_array(np.asarray(zone[1]), ZONE_SHAPE)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_same_bytes_different_shapes(tmp_path, backend):
+    values = [np.zeros((2, 3)), np.zeros((3, 2))]
+
+    for sample, value in zip(
+        _roundtrip(_make_samples(values), backend, tmp_path), values, strict=True
+    ):
+        _assert_same_array(sample.get_global("value"), value)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_name_starting_with_time(tmp_path, backend):
+    values = [np.arange(3.0), np.arange(3.0) + 1]
+    samples = _make_samples(values, name="TimeStep")
+
+    for sample, value in zip(
+        _roundtrip(samples, backend, tmp_path), values, strict=True
+    ):
+        _assert_same_array(sample.get_global("TimeStep"), value)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_3d(tmp_path, backend):
+    values = [k * np.arange(1.0, 25.0).reshape(2, 3, 4) for k in (1, 3)]
+    samples = _make_samples(values, times=(0.0, 1.0))
+
+    for sample, value in zip(
+        _roundtrip(samples, backend, tmp_path), values, strict=True
+    ):
+        _assert_same_array(sample.get_global("value", time=0.0), value)
+        _assert_same_array(sample.get_global("value", time=1.0), 2 * value)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_string_per_sample(tmp_path, backend):
+    values = ["ab00", "ab01"]
+
+    for sample, value in zip(
+        _roundtrip(_make_samples(values), backend, tmp_path), values, strict=True
+    ):
+        node_value = sample.get_feature_by_path("Global/value")
+        _assert_same_array(node_value, np.frombuffer(value.encode(), dtype="S1"))
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("constant", [True, False])
+@pytest.mark.parametrize("shape", [(6,), (2, 3), (2, 3, 4), (2, 3, 2, 2)])
+def test_roundtrip_several_times(tmp_path, backend, constant, shape):
+    base = np.arange(1, 1 + np.prod(shape), dtype="float32").reshape(shape)
+    values = [base, base if constant else 5 * base]
+    samples = _make_samples(values, times=(0.0, 1.0, 2.0))
+
+    for sample, value in zip(
+        _roundtrip(samples, backend, tmp_path), values, strict=True
+    ):
+        for i in range(3):
+            _assert_same_array(
+                sample.get_global("value", time=float(i)), (1 + i) * value
+            )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("constant", [True, False])
+def test_roundtrip_string_several_times(tmp_path, backend, constant):
+    samples, expected = [], []
+    for i in range(2):
+        texts = ["ab00", "c", "ab00", "defgh" if constant else f"defgh{i}"]
+        sample = Sample()
+        for time, text in enumerate(texts):
+            sample.add_global("value", text, time=float(time))
+            sample.add_global("sample_index", i, time=float(time))
+        samples.append(sample)
+        expected.append(texts)
+
+    for sample, texts in zip(
+        _roundtrip(samples, backend, tmp_path), expected, strict=True
+    ):
+        for time, text in enumerate(texts):
+            _assert_same_array(
+                sample.get_feature_by_path("Global/value", time=float(time)),
+                np.frombuffer(text.encode(), dtype="S1"),
+            )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_same_bytes_at_different_times(tmp_path, backend):
+    samples = _make_samples([np.zeros((2, 3)), np.ones((2, 3))], times=(0.0, 1.0))
+    for sample in samples:
+        sample.add_global("zeros", np.zeros((2, 3)), time=0.0)
+        sample.add_global("zeros", np.zeros((2, 6)), time=1.0)
+
+    for sample in _roundtrip(samples, backend, tmp_path):
+        _assert_same_array(sample.get_global("zeros", time=0.0), np.zeros((2, 3)))
+        _assert_same_array(sample.get_global("zeros", time=1.0), np.zeros((2, 6)))
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize(
+    "other", [np.zeros((3, 2)), np.zeros((2, 3), dtype="int64"), np.zeros(6)]
+)
+def test_write_rejects_layout_change_between_times(tmp_path, backend, other):
+    samples = _make_samples([np.arange(3.0), np.arange(3.0) + 1], times=(0.0, 1.0))
+    for sample in samples:
+        sample.add_global("zeros", np.zeros((2, 3)), time=0.0)
+        sample.add_global("zeros", other, time=1.0)
+
+    with pytest.raises(ValueError, match="Global/zeros.*between times"):
+        _roundtrip(samples, backend, tmp_path)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("constant", [True, False])
+@pytest.mark.parametrize("name", ["TimeConstant", "a__b", "__a"])
+def test_roundtrip_special_names(tmp_path, backend, constant, name):
+    values = [np.arange(3.0), np.arange(3.0) + (not constant)]
+    samples = _make_samples(values, name=name, times=(0.0, 1.0))
+
+    for sample, value in zip(
+        _roundtrip(samples, backend, tmp_path), values, strict=True
+    ):
+        _assert_same_array(sample.get_global(name, time=0.0), value)
+        _assert_same_array(sample.get_global(name, time=1.0), 2 * value)
+        _assert_same_array(
+            sample.get_feature_by_path("Base/Time/TimeValues", time=1.0),
+            np.array([1.0]),
+        )
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_write_rejects_reserved_suffix(tmp_path, backend):
+    samples = _make_samples([np.arange(3.0), np.arange(3.0) + 1], name="my_times")
+
+    with pytest.raises(ValueError, match="reserved.*Global/my_times"):
+        _roundtrip(samples, backend, tmp_path)
+
+
+def test_zarr_write_rejects_ambiguous_names(tmp_path):
+    schema = {"Base/a__b": {}, "Base/a/b": {}}
+
+    with pytest.raises(ValueError, match="share the same zarr key"):
+        generate_datasetdict_to_disk(tmp_path, {}, schema)
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_roundtrip_raw_sample(tmp_path, backend):
+    """Samples read without the converter keep their names and strings."""
+    samples = _make_samples(["ab00", "ab01"], name="a__b")
+    _roundtrip(samples, backend, tmp_path)
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+
+    sample = converters["train"].sample_to_plaid(datasets["train"][1])
+
+    _assert_same_array(
+        sample.get_feature_by_path("Global/a__b"), np.frombuffer(b"ab01", dtype="S1")
+    )
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("times", [(0.0,), (0.0, 1.0)])
+@pytest.mark.parametrize("shape", [(4,), (2, 4), (2, 3, 4)])
+@pytest.mark.parametrize("indexer", [[-1, 0], slice(1, 3)])
+def test_indexers_apply_at_each_time(tmp_path, backend, times, shape, indexer):
+    base = np.arange(1.0, 1 + np.prod(shape)).reshape(shape)
+    values = [base, 5 * base]
+    _roundtrip(_make_samples(values, times=times), backend, tmp_path)
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+
+    for i, value in enumerate(values):
+        sample = converters["train"].to_plaid(
+            datasets["train"],
+            i,
+            features=["Global/value"],
+            indexers={"Global/value": indexer},
+        )
+        for k, time in enumerate(times):
+            _assert_same_array(
+                sample.get_global("value", time=time), (1 + k) * value[..., indexer]
+            )
+
+
+@pytest.mark.parametrize("times", [(0.0,), (0.0, 1.0)])
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_indexers_reject_invalid_indices(tmp_path, backend, times):
+    samples = _make_samples([np.arange(4.0), np.arange(4.0) + 1], times=times)
+    _roundtrip(samples, backend, tmp_path)
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+
+    for indexer, error in [([4], IndexError), ([[0, 1]], ValueError)]:
+        with pytest.raises(error):
+            converters["train"].to_dict(
+                datasets["train"], 0, indexers={"Global/value": indexer}
+            )
+
+
+def test_read_rejects_old_interleaved_layout():
+    """Older versions joined 3D arrays along axis 1 but stored last-axis intervals."""
+    flat = {
+        "Global/value": np.zeros((2, 6, 4)),
+        "Global/value_times": np.array([0.0, 0, 4, 1.0, 4, 8]),
+    }
+    with pytest.raises(ValueError, match="regenerate"):
+        flat_dict_to_sample_dict(flat, {})
+
+
+@pytest.mark.parametrize("memory_safe", [False, True])
+def test_zarr_to_cgns(tmp_path, memory_safe):
+    values = [np.arange(6.0).reshape(2, 3), np.ones((2, 3))]
+    sample, _ = _roundtrip(_make_samples(values), "zarr", tmp_path)
+
+    sample.save_to_dir(tmp_path / "sample", memory_safe=memory_safe)
+    loaded = Sample.load_from_dir(tmp_path / "sample")
+
+    _assert_same_array(loaded.get_zone("Zone", "Base")[1], ZONE_SHAPE)
+    _assert_same_array(loaded.get_global("value"), values[0])
+    assert compare_cgns_trees(loaded.get_tree(), sample.get_tree())
+
+
+_CONCURRENT_IO = """
+import multiprocessing as mp
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+
+from plaid.containers.sample import Sample
+
+root = Path(sys.argv[1])
+sample = Sample()
+for i in range(20):
+    sample.add_global(f"value_{i}", np.full((20, 30), float(i)))
+sample.save_to_dir(root / "sample")
+errors = []
+
+
+def check(directory):
+    loaded = Sample.load_from_dir(directory)
+    for i in range(20):
+        value = loaded.get_global(f"value_{i}")
+        assert value.shape == (20, 30) and (value == i).all()
+
+
+def work(k):
+    try:
+        for i in range(20):
+            check(root / "sample")
+            sample.save_to_dir(root / f"sample_{k}_{i}")
+            check(root / f"sample_{k}_{i}")
+    except BaseException as error:
+        errors.append(error)
+
+
+threads = [threading.Thread(target=work, args=(k,), daemon=True) for k in range(4)]
+for thread in threads:
+    thread.start()
+if "fork" in mp.get_all_start_methods():
+    # Forking while other threads do I/O must not leave the lock held in the child.
+    for _ in range(10):
+        process = mp.get_context("fork").Process(target=check, args=(root / "sample",))
+        process.start()
+        process.join(20)
+        assert process.exitcode == 0, process.exitcode
+for thread in threads:
+    thread.join()
+assert not errors, errors
+"""
+
+
+def test_concurrent_cgns_io(tmp_path):
+    # Unprotected concurrent pyCGNS calls crash the interpreter: use a subprocess.
+    result = subprocess.run(
+        [sys.executable, "-c", _CONCURRENT_IO, str(tmp_path)],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+
+
+class _Lookup:
+    """Picklable ``sample_constructor`` over a list of samples."""
+
+    def __init__(self, samples):
+        self.samples = samples
+
+    def __call__(self, index):
+        return self.samples[index]
+
+
+def _mesh_sample(index, times=(0.0,), *, fields=(), zone_nodes=3):
+    """Build a sample with one zone and the given vertex fields at each time."""
+    sample = Sample()
+    for time in times:
+        sample.init_base(2, 2, "Base", time=time)
+        sample.init_zone(np.array([[zone_nodes, 1, 0]]), zone="Zone", time=time)
+        for name in fields:
+            value = np.arange(zone_nodes, dtype="float32") + index + time
+            sample.add_field(name, value, time=time)
+        sample.add_global("index", index, time=time)
+    return sample
+
+
+def _several_bases(times_of_second_base):
+    sample = _mesh_sample(0, (0.0, 1.0), fields=["p"])
+    for time in times_of_second_base:
+        sample.init_base(2, 2, "Other", time=time)
+        sample.init_zone(ZONE_SHAPE, zone="Zone", base="Other", time=time)
+    return sample
+
+
+def _node_without_value(index, value, time=1.0):
+    """Add a node that can be missing, without value, or with a value."""
+    sample = _mesh_sample(index, (0.0, 1.0))
+    if not isinstance(value, str):
+        zone = sample.get_zone("Zone", "Base", time=time)
+        zone[2].append(["Extra", value, [], "UserDefinedData_t"])
+    return sample
+
+
+HETEROGENEOUS = {
+    "field": lambda: [
+        _mesh_sample(0, fields=["p", "u"]),
+        _mesh_sample(1, fields=["p"]),
+        _mesh_sample(2, fields=[]),
+    ],
+    "field_several_times": lambda: [
+        _mesh_sample(0, (0.0, 1.0), fields=["p", "u"]),
+        _mesh_sample(1, (0.0, 2.0, 3.0), fields=["p"]),
+        _mesh_sample(2, (0.5,), fields=[], zone_nodes=4),
+    ],
+    "base_at_one_time": lambda: [_several_bases([1.0]), _several_bases([1.0])],
+    "base_at_varying_times": lambda: [
+        _several_bases([1.0]),
+        _several_bases([0.0, 1.0]),
+        _several_bases([]),
+    ],
+    "node_at_varying_times": lambda: [
+        _node_without_value(0, None),
+        _node_without_value(1, "missing"),
+        _node_without_value(2, np.arange(3.0)),
+        _node_without_value(3, None, time=0.0),
+    ],
+}
+
+
+def _assert_same_samples(actual, expected):
+    assert len(actual) == len(expected)
+    for sample, reference in zip(actual, expected, strict=True):
+        assert sorted(sample.data) == sorted(reference.data)
+        for time, tree in reference.data.items():
+            assert compare_cgns_trees(sample.data[time], tree)
+
+
+def _save_and_load(path, splits, backend, num_proc=1, **kwargs):
+    samples = [sample for values in splits.values() for sample in values]
+    ids, start = {}, 0
+    for split, values in splits.items():
+        ids[split] = list(range(start, start + len(values)))
+        start += len(values)
+    save_to_disk(path, _Lookup(samples), ids, backend=backend, num_proc=num_proc)
+    datasets, converters = init_from_disk(path)
+    return {
+        split: [
+            converters[split].to_plaid(datasets[split], i, **kwargs)
+            for i in range(len(datasets[split]))
+        ]
+        for split in splits
+    }
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+@pytest.mark.parametrize("case", HETEROGENEOUS)
+def test_roundtrip_heterogeneous(tmp_path, backend, num_proc, case):
+    samples = HETEROGENEOUS[case]()
+
+    loaded = _save_and_load(tmp_path / "ds", {"train": samples}, backend, num_proc)
+
+    _assert_same_samples(loaded["train"], samples)
+    if backend != "cgns":
+        datasets, converters = init_from_disk(tmp_path / "ds")
+        raw = [converters["train"].sample_to_plaid(s) for s in datasets["train"]]
+        _assert_same_samples(raw, samples)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("single", [True, False])
+@pytest.mark.parametrize("case", HETEROGENEOUS)
+def test_roundtrip_heterogeneous_splits(tmp_path, backend, single, case):
+    """All features are constant in each split, or in splits of several samples."""
+    samples = HETEROGENEOUS[case]()
+    splits = {
+        f"split_{i}": [sample] * (1 if single and i == 0 else 2)
+        for i, sample in enumerate(samples)
+    }
+
+    loaded = _save_and_load(tmp_path / "ds", splits, backend)
+
+    for split, expected in splits.items():
+        _assert_same_samples(loaded[split], expected)
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_heterogeneous_feature_selection(tmp_path, backend):
+    samples = HETEROGENEOUS["field_several_times"]()
+
+    loaded = _save_and_load(
+        tmp_path / "ds",
+        {"train": samples},
+        backend,
+        features=["Base/Zone/VertexFields/u"],
+    )["train"]
+
+    _assert_same_array(
+        loaded[0].get_field("u", time=1.0), np.arange(3.0, dtype="f4") + 1
+    )
+    for sample in loaded:
+        assert "p" not in sample.get_field_names()
+    assert loaded[1].get_field_names() == []
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_roundtrip_only_constants(tmp_path, backend, num_proc):
+    samples = [_mesh_sample(0, (0.0, 1.0), fields=["p"])] * 3
+
+    loaded = _save_and_load(
+        tmp_path / "ds", {"train": samples, "test": samples[:2]}, backend, num_proc
+    )
+
+    _assert_same_samples(loaded["train"], samples)
+    _assert_same_samples(loaded["test"], samples[:2])
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+@pytest.mark.parametrize("constant", [True, False])
+@pytest.mark.parametrize("times", [(0.0,), (0.0, 1.0)])
+@pytest.mark.parametrize(
+    "empty", [np.zeros(0, "float32"), np.zeros((2, 0), "int32"), ""]
+)
+def test_roundtrip_empty_arrays(tmp_path, backend, num_proc, constant, times, empty):
+    full = (
+        "ab"
+        if isinstance(empty, str)
+        else np.ones(empty.shape[:-1] + (3,), empty.dtype)
+    )
+    samples = _make_samples([0, 0], name="unused", times=times)
+    for i, sample in enumerate(samples):
+        for k, time in enumerate(times):
+            is_empty = k == 0 and (constant or i == 0)
+            sample.add_global("value", empty if is_empty else full, time=time)
+
+    loaded = _save_and_load(tmp_path / "ds", {"train": samples}, backend, num_proc)
+
+    _assert_same_samples(loaded["train"], samples)
+
+
+def test_roundtrip_empty_leading_dimension(tmp_path):
+    samples = _make_samples([np.zeros((0, 3)), np.ones((2, 3))])
+    loaded = _save_and_load(tmp_path / "zarr", {"train": samples}, "zarr")
+    _assert_same_samples(loaded["train"], samples)
+
+    with pytest.raises(Exception) as error:
+        _save_and_load(tmp_path / "hf", {"train": samples}, "hf_datasets")
+    assert "only supports empty arrays along the last" in str(error.value.__cause__)
+
+
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_empty_split_cgns(tmp_path, num_proc):
+    splits = {"train": [_mesh_sample(0), _mesh_sample(1)], "test": []}
+
+    loaded = _save_and_load(tmp_path / "ds", splits, "cgns", num_proc)
+
+    _assert_same_samples(loaded["train"], splits["train"])
+    assert loaded["test"] == []
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_empty_split_rejected(tmp_path, backend, num_proc):
+    splits = {"train": [_mesh_sample(0), _mesh_sample(1)], "test": []}
+
+    with pytest.raises(ValueError, match="split 'test' is empty"):
+        _save_and_load(tmp_path / "ds", splits, backend, num_proc)
+    assert not (tmp_path / "ds").exists()
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("dtype", ["float32", "float64", "int32", "int64"])
+def test_raw_sample_keeps_dtype(tmp_path, backend, dtype):
+    values = [np.arange(6, dtype=dtype).reshape(2, 3) + i for i in range(2)]
+    samples = _make_samples(values, times=(0.0, 1.0))
+    _save_and_load(tmp_path / "ds", {"train": samples}, backend)
+    datasets, converters = init_from_disk(tmp_path / "ds")
+
+    raw = [converters["train"].sample_to_plaid(s) for s in datasets["train"]]
+
+    _assert_same_samples(raw, samples)
+
+
+def _snapshot(path):
+    return {
+        p.relative_to(path): p.read_bytes() if p.is_file() else None
+        for p in path.rglob("*")
+    }
+
+
+def _fail_on_second(index):
+    if index == 1:
+        raise RuntimeError("cannot build sample")
+    return _mesh_sample(index)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+@pytest.mark.parametrize("failure", ["sample", "pb_defs"])
+def test_failed_overwrite_keeps_dataset(tmp_path, backend, num_proc, failure):
+    path = tmp_path / "ds"
+    _save_and_load(path, {"train": [_mesh_sample(0), _mesh_sample(1)]}, backend)
+    before = _snapshot(tmp_path)
+
+    with pytest.raises(Exception):  # noqa: B017 (depends on the backend)
+        save_to_disk(
+            path,
+            _fail_on_second if failure == "sample" else _mesh_sample,
+            {"train": [0, 1]},
+            backend=backend,
+            num_proc=num_proc,
+            overwrite=True,
+            pb_defs={"pb": "invalid"} if failure == "pb_defs" else None,
+        )
+
+    assert _snapshot(tmp_path) == before
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("link", [True, False])
+def test_overwrite_replaces_dataset(tmp_path, backend, link):
+    path = real = tmp_path / "ds"
+    if link:
+        real = tmp_path / "elsewhere" / "real"
+        real.mkdir(parents=True)
+        path.symlink_to(real)
+    _save_and_load(path, {"old": [_mesh_sample(0)] * 3}, backend)
+    datasets, converters = init_from_disk(path)
+
+    # The dataset being replaced can be the source of the new one.
+    save_to_disk(
+        path,
+        lambda i: converters["old"].to_plaid(datasets["old"], i),
+        {"new": [0, 1]},
+        backend=backend,
+        overwrite=True,
+        pb_defs={
+            "pb": ProblemDefinition(
+                input_features=["Global/index"],
+                output_features=["Base/Zone/VertexFields/p"],
+                train_split={"new": [0]},
+                test_split={"new": [1]},
+            )
+        },
+    )
+
+    assert path.is_symlink() == link
+    assert [p.name for p in real.parent.iterdir()] == [real.name]
+    datasets, converters = init_from_disk(path)
+    assert list(datasets) == ["new"]
+    _assert_same_samples(
+        [converters["new"].to_plaid(datasets["new"], i) for i in range(2)],
+        [_mesh_sample(0)] * 2,
+    )
+
+
+def test_overwrite_rejects_file(tmp_path):
+    (tmp_path / "file").write_text("content")
+    (tmp_path / "link").symlink_to(tmp_path / "absent")
+
+    for name in ["file", "link"]:
+        with pytest.raises(FileExistsError, match="not a directory"):
+            save_to_disk(tmp_path / name, _mesh_sample, {"train": [0]}, overwrite=True)
+
+    assert (tmp_path / "file").read_text() == "content"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["file", "link"]
+
+
+@pytest.mark.parametrize("n_failures", [1, 2])
+def test_failed_swap_keeps_old_dataset(tmp_path, monkeypatch, caplog, n_failures):
+    """The second failure prevents putting the old dataset back in place."""
+    path = tmp_path / "ds"
+    _save_and_load(path, {"old": [_mesh_sample(0)]}, "cgns")
+    before = _snapshot(path)
+    rename = Path.rename
+    failures = []
+
+    def failing_rename(self, target):
+        if Path(target) == path and len(failures) < n_failures:
+            failures.append(self)
+            raise OSError("cannot rename")
+        return rename(self, target)
+
+    monkeypatch.setattr(Path, "rename", failing_rename)
+    with pytest.raises(OSError, match="cannot rename"):
+        save_to_disk(path, _mesh_sample, {"new": [1]}, backend="cgns", overwrite=True)
+
+    (kept,) = tmp_path.iterdir()
+    assert _snapshot(kept) == before
+    if n_failures == 1:
+        assert kept == path
+    else:
+        assert str(kept) in caplog.text
+
+
+def test_overwrite_survives_failed_cleanup(tmp_path, monkeypatch, caplog):
+    path = tmp_path / "ds"
+    _save_and_load(path, {"old": [_mesh_sample(0)]}, "cgns")
+    rmtree = shutil.rmtree
+
+    def failing_rmtree(target, *args, **kwargs):
+        if str(target).endswith("-old"):
+            raise OSError("busy")
+        return rmtree(target, *args, **kwargs)
+
+    monkeypatch.setattr(shutil, "rmtree", failing_rmtree)
+    save_to_disk(path, _mesh_sample, {"new": [1]}, backend="cgns", overwrite=True)
+
+    assert list(init_from_disk(path)[0]) == ["new"]
+    assert "Cannot remove the old dataset" in caplog.text
+
+
+def test_sample_callback_when_overwriting(tmp_path):
+    path = tmp_path / "ds"
+    _save_and_load(path, {"train": [_mesh_sample(0)]}, "cgns")
+
+    def callback(context):
+        assert Sample.load_from_dir(context.path).get_global("index") == 5
+        (context.path / "marker").write_text("done")
+
+    save_to_disk(
+        path,
+        _mesh_sample,
+        {"train": [5]},
+        backend="cgns",
+        overwrite=True,
+        sample_callback=callback,
+    )
+
+    marker = path / "data" / "train" / "sample_000000000" / "marker"
+    assert marker.read_text() == "done"
+
+
+@pytest.fixture
+def fake_hub(tmp_path, monkeypatch):
+    """Serve the zarr dataset saved in ``tmp_path / "hub"`` as a Hub repository."""
+    hub = tmp_path / "hub"
+
+    def hf_hub_download(repo_id, filename, repo_type):  # noqa: ARG001
+        assert (hub / filename).is_file(), f"404: {filename}"
+        return str(hub / filename)
+
+    def snapshot_download(
+        repo_id,  # noqa: ARG001
+        repo_type,  # noqa: ARG001
+        local_dir,
+        allow_patterns,
+        ignore_patterns=(),
+    ):
+        # Same rules as ``huggingface_hub.utils.filter_repo_objects``.
+        def matches(name, patterns):
+            return any(
+                fnmatch.fnmatch(name, p + "*" if p.endswith("/") else p)
+                for p in patterns
+            )
+
+        for file in hub.rglob("*"):
+            name = file.relative_to(hub).as_posix()
+            if (
+                file.is_file()
+                and matches(name, allow_patterns)
+                and not matches(name, ignore_patterns)
+            ):
+                target = Path(local_dir) / name
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy(file, target)
+        return str(local_dir)
+
+    from plaid.storage.common import reader as common_reader  # noqa: PLC0415
+
+    for module in (common_reader, zarr_reader):
+        monkeypatch.setattr(module, "hf_hub_download", hf_hub_download)
+        monkeypatch.setattr(module, "snapshot_download", snapshot_download)
+    get_mapper = fsspec.get_mapper
+    monkeypatch.setattr(
+        zarr_reader.fsspec,
+        "get_mapper",
+        lambda url: get_mapper(str(hub / url.split("/resolve/main/")[1])),
+    )
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
+    return hub
+
+
+def _hub_samples():
+    # The zone, its fields and their times all vary between samples.
+    return [
+        _mesh_sample(0, (0.0, 1.0), fields=["p", "p[0]", "u"]),
+        _mesh_sample(1, (0.0, 2.0), fields=["p", "p[0]"], zone_nodes=4),
+        _mesh_sample(2, (0.0,), fields=["u"], zone_nodes=5),
+    ]
+
+
+@pytest.mark.parametrize("name", ["p", "p[0]"])
+def test_zarr_partial_download(tmp_path, fake_hub, name):
+    samples = _hub_samples()
+    _save_and_load(fake_hub, {"train": samples, "test": samples[:2]}, "zarr")
+    feature = f"Base/Zone/VertexFields/{name}"
+
+    storage_reader.download_from_hub(
+        "org/ds", tmp_path / "local", split_ids={"train": [0, 2]}, features=[feature]
+    )
+
+    datasets, converters = init_from_disk(tmp_path / "local")
+    assert list(datasets) == ["train"]
+    assert datasets["train"].ids == [0, 2]
+    stored = {key for sample in datasets["train"] for key in sample}
+    assert {feature, f"{feature}_times", "Base/Zone", "Base/Zone_times"} <= stored
+    assert not {k for k in stored if k.startswith("Global/index")}
+    assert {k for k in stored if "VertexFields/" in k and "GridLocation" not in k} == {
+        feature,
+        f"{feature}_times",
+    }
+    full_datasets, full_converters = init_from_disk(fake_hub)
+    for i in (0, 2):
+        _assert_same_samples(
+            [converters["train"].to_plaid(datasets["train"], i, features=[feature])],
+            [
+                full_converters["train"].to_plaid(
+                    full_datasets["train"], i, features=[feature]
+                )
+            ],
+        )
+
+
+def test_zarr_partial_download_rejects_unknown_feature(tmp_path, fake_hub):
+    _save_and_load(fake_hub, {"train": _hub_samples()}, "zarr")
+
+    with pytest.raises(KeyError, match="Global/typo"):
+        storage_reader.download_from_hub(
+            "org/ds", tmp_path / "local", features=["Global/typo"]
+        )
+
+
+def test_zarr_partial_download_read_without_selection(tmp_path, fake_hub):
+    _save_and_load(fake_hub, {"train": _make_samples([1.0, 2.0])}, "zarr")
+    storage_reader.download_from_hub(
+        "org/ds", tmp_path / "local", features=["Global/value"]
+    )
+    datasets, converters = init_from_disk(tmp_path / "local")
+
+    with pytest.raises(ValueError, match="Global/sample_index.*`features`"):
+        converters["train"].to_plaid(datasets["train"], 0)
+
+
+def test_zarr_streaming_heterogeneous(fake_hub):
+    samples = _hub_samples()
+    _save_and_load(fake_hub, {"train": samples}, "zarr")
+
+    datasets, converters = storage_reader.init_streaming_from_hub("org/ds")
+    streamed = [converters["train"].sample_to_plaid(s) for s in datasets["train"]]
+    _assert_same_samples(streamed, samples)
+
+    missing = zarr_reader.sample_generator("org/ds", "train", [9], ["Global/index"])
+    with pytest.raises(FileNotFoundError):
+        next(missing)
+
+
+class _CountedConstructor:
+    """Picklable constructor adding one line to a file per call."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self, index):
+        with open(self.path, "a") as f:
+            f.write(f"{index}\n")
+        return _mesh_sample(index)
+
+
+@pytest.mark.parametrize("num_proc", [1, 2])
+@pytest.mark.parametrize(
+    "backend, n_passes", [("cgns", 1), *zip(FLAT_BACKENDS, "22", strict=True)]
+)
+def test_number_of_constructor_calls(tmp_path, backend, n_passes, num_proc):
+    calls = tmp_path / "calls"
+    save_to_disk(
+        tmp_path / "dataset",
+        _CountedConstructor(calls),
+        {"train": [0, 1, 2, 3, 4], "test": [5]},
+        backend=backend,
+        num_proc=num_proc,
+    )
+
+    assert sorted(calls.read_text().split()) == sorted("012345" * int(n_passes))
+
+
+class _Initializer:
+    """Picklable worker initializer adding the process id to a file."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def __call__(self):
+        with open(self.path, "a") as f:
+            f.write(f"{os.getpid()}\n")
+
+
+def test_hf_datasets_generation_calls_worker_initializer(tmp_path):
+    pids = tmp_path / "pids"
+    generators = {"train": _SampleFuncGenerator(_mesh_sample)}
+    gen_kwargs = {"train": {"shards_ids": [[0, 1], [2, 3]]}}
+    _, schema, *_ = preprocess(generators, gen_kwargs, verbose=False)
+
+    def generate(num_proc):
+        HFBackend.generate_to_disk(
+            tmp_path / f"dataset_{num_proc}",
+            generators,
+            schema,
+            gen_kwargs=gen_kwargs,
+            num_proc=num_proc,
+            worker_initializer=_Initializer(pids),
+        )
+
+    generate(1)
+    assert not pids.exists()
+
+    generate(2)
+    called = pids.read_text().split()
+    assert called
+    assert len(called) == len(set(called))
+    assert str(os.getpid()) not in called
+
+
+@pytest.mark.parametrize("module", [cgns_writer, zarr_writer])
+def test_parallel_generation_requires_shards(tmp_path, module):
+    with pytest.raises(ValueError, match="shards_ids"):
+        module.generate_datasetdict_to_disk(
+            tmp_path, {"train": lambda: iter(())}, {}, num_proc=2
+        )
+
+
+def test_invalid_arguments(tmp_path):
+    with pytest.raises(ValueError, match="backend 'unknown'"):
+        save_to_disk(tmp_path / "x", _mesh_sample, {"train": [0]}, backend="unknown")
+    with pytest.raises(ValueError, match="flat_cst"):
+        to_sample_dict({}, {"train": {}}, {})
+    with pytest.raises(ValueError, match="flat_dict.*Global/v"):
+        flat_dict_to_sample_dict({"Global/v": np.zeros(1)}, {})
+    with pytest.raises(ValueError, match="flat_cst.*Global/v"):
+        save_constants_to_disk(
+            tmp_path,
+            {"train": {"Global/v": {"dtype": "float64", "ndim": 2}}},
+            {"train": {"Global/v": np.zeros(1)}},
+        )
+    with pytest.raises(ValueError, match="split 'train'"):
+        _compute_num_shards({"train": []})
+
+
+def test_save_constants_accepts_a_str_path(tmp_path):
+    save_constants_to_disk(str(tmp_path), {"train": {}}, {"train": {}})
+    assert (tmp_path / "constants" / "train" / "layout.json").is_file()
+
+
+def test_zarr_dataset_ids(tmp_path):
+    group = zarr.open_group(tmp_path / "split", mode="w")
+    for index in (10, 2):
+        group.create_group(f"sample_{index:09d}")
+    (tmp_path / "split" / "sample_notes.txt").touch()
+
+    assert zarr_reader.ZarrDataset(group, tmp_path).ids == [2, 10]
+    # Other stores have no directory to list
+    group = zarr.open_group(zarr.storage.MemoryStore(), mode="w")
+    group.create_group("sample_000000003")
+    assert zarr_reader.ZarrDataset(group, tmp_path).ids == [3]
+
+
+def test_preprocess_keeps_constants_after_empty_shard():
+    generators = {"train": _SampleFuncGenerator(_mesh_sample)}
+    expected = preprocess(generators, {"train": {"shards_ids": [[0, 1]]}})
+    actual = preprocess(generators, {"train": {"shards_ids": [[], [0, 1]]}})
+
+    np.testing.assert_equal(actual, expected)

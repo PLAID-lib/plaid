@@ -2,6 +2,7 @@
 
 import copy
 import logging
+import subprocess
 from pathlib import Path
 
 import CGNS.PAT.cgnskeywords as CGK
@@ -19,6 +20,7 @@ from plaid.containers.utils import (
     _read_index_array,
     _read_index_range,
 )
+from plaid.utils.cgns_helper import summarize_cgns_tree
 
 # %% Fixtures
 
@@ -157,16 +159,82 @@ def test_add_tree_invalid_name_length(sample: Sample, tree):
         sample.add_tree(invalid_tree)
 
 
-def test_read_index(tree, coordinates_dim):
-    _read_index(tree, coordinates_dim)
+def _index_node(**values) -> list:
+    """BC_t node whose children hold the given PointList/PointRange values."""
+    node = CGU.newNode("bc", None, [], CGK.BC_ts)
+    for name, value in values.items():
+        node_type = CGK.IndexRange_ts if "Range" in name else CGK.IndexArray_ts
+        CGU.newNode(name, np.array(value), [], node_type, node)
+    return node
 
 
-def test_read_index_array(tree):
-    _read_index_array(tree)
+def test_read_index():
+    node = _index_node(PointList=[[7, 9]], PointRange=[[2, 4]])
+    assert _read_index(node, [10]).tolist() == [7, 9, 2, 3, 4]
 
 
-def test_read_index_range(tree, coordinates_dim):
-    _read_index_range(tree, coordinates_dim)
+def test_read_index_array():
+    assert _read_index_array(_index_node(PointList=[[3, 1]])).tolist() == [3, 1]
+    node = _index_node(PointList=[[1, 2, 3], [4, 1, 2]], InwardNormalList=[[0.5]] * 2)
+    assert _read_index_array(node, [3, 4]).tolist() == [4, 5, 10]
+
+
+@pytest.mark.parametrize(
+    ("point_range", "dim", "expected"),
+    [
+        ([2, 4], [5], [2, 3, 4]),
+        ([[2, 4]], [5], [2, 3, 4]),
+        ([[3, 3]], [5], [3]),
+        ([[2, 3], [1, 4]], [3, 4], [5, 6, 7, 8, 9, 10, 11, 12]),
+        ([[1, 3], [4, 4]], [3, 4], [4, 8, 12]),
+        ([[1, 1], [1, 2], [1, 2]], [2, 3, 4], [1, 2, 5, 6]),
+    ],
+)
+def test_read_index_range(point_range, dim, expected):
+    node = _index_node(PointRange=point_range)
+    assert _read_index_range(node, dim).tolist() == expected
+
+
+def _add_bc(zone_node, name, location=None, **values):
+    zone_bc = CGU.getNodeByPath(zone_node, "ZoneBC") or CGL.newZoneBC(zone_node)
+    bc = _index_node(**values)
+    bc[0] = name
+    if location is not None:
+        CGL.newGridLocation(bc, location)
+    zone_bc[2].append(bc)
+
+
+def _structured_sample(shape: tuple[int, ...], flat: bool = False) -> Sample:
+    """Structured grid whose coordinates are the 0-based i, j, k indices.
+
+    With ``flat``, coordinates are 1D, with the first index varying fastest.
+    """
+    sample = Sample()
+    sample.init_base(len(shape), len(shape), "Fluid")
+    zone_shape = np.array([[n, n - 1, 0] for n in shape], order="F")
+    zone_node = sample.init_zone(zone_shape, CGK.Structured_s, "Zone", "Fluid")
+    for axis, values in zip("XYZ", np.indices(shape, dtype=float), strict=False):
+        values = values.ravel(order="F") if flat else np.asfortranarray(values)
+        CGL.newCoordinates(zone_node, f"Coordinate{axis}", values)
+    return sample
+
+
+@pytest.fixture()
+def sample_with_sections():
+    """Two bases; ``Fluid`` has two TRI_3 sections, stored in reverse order."""
+    sample = Sample()
+    sample.init_base(3, 3, "Solid")
+    sample.init_base(2, 2, "Fluid")
+    zone_node = sample.init_zone(np.array([[5, 3, 0]]), zone="Zone", base="Fluid")
+    for name, etype, erange, connectivity in [
+        ("last", "TRI_3", [4, 4], [3, 4, 5]),
+        ("edges", "BAR_2", [3, 3], [1, 2]),
+        ("Elements_first", "TRI_3", [1, 2], [1, 2, 3, 1, 3, 4]),
+    ]:
+        CGL.newElements(
+            zone_node, name, etype, np.array(erange), np.array(connectivity)
+        )
+    return sample
 
 
 @pytest.fixture()
@@ -219,6 +287,21 @@ class Test_Sample:
             current_directory / "dataset_cgns" / "data" / "test" / "sample_000000000"
         )
         Sample.load_from_dir(sample_path)
+
+    def test_load_ignores_stray_files_but_not_missing_meshes(self, sample, tmp_path):
+        for time in (0.0, 1.0, 2.0):
+            sample.add_global("g", time, time=time)
+        sample.save_to_dir(tmp_path / "sample")
+        meshes_dir = tmp_path / "sample" / "meshes"
+        (meshes_dir / ".DS_Store").touch()
+        (meshes_dir / "notes.txt").touch()
+
+        loaded = Sample.load_from_dir(tmp_path / "sample")
+        assert [loaded.get_global("g", time) for time in loaded.data] == [0.0, 1.0, 2.0]
+
+        (meshes_dir / "mesh_000000001.cgns").unlink()
+        with pytest.raises(Exception, match="mesh_000000001.cgns"):
+            Sample.load_from_dir(tmp_path / "sample")
 
     def test_copy(self, sample_with_tree_and_scalar):
         sample_with_tree_and_scalar.copy()
@@ -296,6 +379,20 @@ class Test_Sample:
         with pytest.raises(ValueError):
             sample.set_default_zone_base("Unknown zone name", base_name)
 
+    def test_default_zone_only_applies_to_its_base(self, sample: Sample):
+        for base, zone in [("A", "ZoneA"), ("B", "ZoneB")]:
+            sample.init_base(2, 2, base)
+            sample.init_zone(np.array([[3, 1, 0]]), zone=zone, base=base)
+            sample.add_field("p", np.full(3, float(ord(base))), base=base)
+        sample.set_default_zone_base("ZoneA", "A")
+
+        assert sample.get_field("p", base="B").tolist() == [66.0] * 3
+        assert sample.resolve_zone() == sample.resolve_zone(base="A") == "ZoneA"
+
+        sample.set_default_base("B")
+        assert sample.resolve_zone() == "ZoneB"
+        assert sample.get_field("p").tolist() == [66.0] * 3
+
     def test_set_default_time(self, sample: Sample, topological_dim, physical_dim):
         sample.init_base(topological_dim, physical_dim, time=0.5)
         sample.init_base(topological_dim, physical_dim, "OK_name", time=1.5)
@@ -332,6 +429,21 @@ class Test_Sample:
     def test_set_trees(self, sample_with_tree: Sample, tree):
         with pytest.raises(KeyError):
             sample_with_tree.set_trees({0.0: tree})
+
+    def test_set_trees_sets_time_values(self, sample, tree, tmp_path):
+        """The same tree at several times keeps all its time steps once loaded."""
+        original = copy.deepcopy(tree)
+        meshes = {0.5: tree, 1.5: tree}
+        sample.set_trees(meshes)
+        assert CGU.checkSameTree(tree, original)
+        sample.add_global("P", 1.0, time=2.5)
+        assert list(meshes) == [0.5, 1.5]
+        path = "Base_2_2/Zone/VertexFields/test_node_field_1"
+        assert sample.get_feature_by_path(path) is CGU.getValueByPath(tree, path)
+        assert sample.get_feature_by_path(path).flags.writeable
+
+        sample.save_to_dir(tmp_path / "sample")
+        assert list(Sample.load_from_dir(tmp_path / "sample").data) == [0.5, 1.5, 2.5]
 
     def test_add_tree_empty(self, sample_with_tree: Sample):
         with pytest.raises(ValueError):
@@ -493,6 +605,16 @@ class Test_Sample:
         assert isinstance(sample.del_tree(0.0), list)
         assert list(sample.data.keys()) == []
 
+    def test_del_tree_unsets_default_time(self, sample, tree):
+        for time in (0.5, 1.5, 2.5):
+            sample.add_tree(tree, time=time)
+        sample.set_default_time(1.5)
+        sample.del_tree(2.5)
+        assert sample.resolve_time() == 1.5
+        sample.del_tree(1.5)
+        assert sample.resolve_time() == 0.5
+        assert sample.get_base_names() == ["Base_2_2"]
+
     def test_on_error_del_tree(self, sample, tree):
         with pytest.raises(KeyError):
             sample.del_tree(0.0)
@@ -508,6 +630,12 @@ class Test_Sample:
         # check dims getters
         assert sample.get_topological_dim(base_name) == topological_dim
         assert sample.get_physical_dim(base_name) == physical_dim
+
+    def test_init_base_existing(self, sample: Sample):
+        for name in ("Fluid", "Other"):
+            sample.init_base(2, 3, name)
+        assert sample.init_base(2, 3, "Fluid") is sample.get_base("Fluid")
+        assert sample.get_base_names() == ["Fluid", "Other"]
 
     def test_del_base_existing_base(
         self, sample: Sample, base_name, topological_dim, physical_dim
@@ -665,6 +793,20 @@ class Test_Sample:
     def test_init_zone_defaults_names(self, sample: Sample, zone_shape):
         sample.init_base(3, 3)
         sample.init_zone(zone_shape)
+
+    def test_init_zone_without_name_creates_no_duplicate(self, sample: Sample):
+        sample.init_base(2, 2, "Fluid")
+        for n_nodes in (3, 4, 5):
+            zone_node = sample.init_zone(np.array([[n_nodes, 1, 0]]))
+            assert zone_node[1][0, 0] == n_nodes
+        assert sample.get_zone_names() == ["Zone", "Zone_2", "Zone_3"]
+
+    def test_failed_init_zone_and_add_field_create_no_tree(self, sample: Sample):
+        with pytest.raises(KeyError):
+            sample.init_zone(np.array([[3, 1, 0]]), base="Fluid", time=1.0)
+        with pytest.raises(KeyError):
+            sample.add_field("p", np.ones(3), base="Fluid", time=1.0)
+        assert sample.data == {}
 
     def test_del_zone_existing_zone(
         self, sample: Sample, base_name, zone_name, zone_shape
@@ -842,6 +984,26 @@ class Test_Sample:
         names = sample.get_global_names(time=0.0)
         assert names == ["kept_name"]
 
+    def test_get_global_names_unique_and_keeps_time_in_names(self, sample: Sample):
+        for time in (0.0, 1.0):
+            sample.add_global("TimeStep", 0.1, time=time)
+            sample.add_global("EndTime", 2.0, time=time)
+        assert sample.get_global_names() == ["TimeStep", "EndTime"]
+
+    def test_only_mesh_and_feature_paths_with_any_base_name(
+        self, sample_with_sections: Sample
+    ):
+        sample_with_sections.add_global("Mach", 0.5)
+        sample_with_sections.add_field("p", np.ones(5), base="Fluid")
+        fields = sample_with_sections.get_feature_paths_by_type("field")
+        assert fields == ["Fluid/Zone/VertexFields/p"]
+
+        tree = sample_with_sections.get_tree(only_mesh=True)
+        assert CGU.getNodeByPath(tree, "/Fluid/Zone/VertexFields/p") is None
+        assert CGU.getNodeByPath(tree, "/Global") is None
+        path = "/Fluid/Zone/edges/ElementConnectivity"
+        assert CGU.getValueByPath(tree, path).tolist() == [1, 2]
+
     def test_get_scalar_empty(self, sample):
         assert sample.get_global("missing_scalar_name") is None
 
@@ -903,7 +1065,105 @@ class Test_Sample:
         assert "Top" in element_tags
         assert np.all(element_tags["Top"] == np.arange(729, 753))
         assert "Vol" in element_tags
-        assert np.all(element_tags["Vol"] == np.arange(9, 668))
+        assert np.array_equal(element_tags["Vol"], np.arange(9, 669))
+
+    def test_nodal_tags_without_bc_or_grid_location(self, sample_with_sections):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        region = _index_node(PointList=[[4, 2]])
+        region[0], region[3] = "region", "ZoneSubRegion_t"
+        zone_node[2].append(region)
+        tags = sample_with_sections.get_nodal_tags("Zone", "Fluid")
+        assert {k: v.tolist() for k, v in tags.items()} == {"region": [1, 3]}
+
+        _add_bc(zone_node, "wall", PointRange=[[1, 3]])
+        _add_bc(zone_node, "cells", "CellCenter", PointRange=[[1, 2]])
+        tags = sample_with_sections.get_nodal_tags("Zone", "Fluid")
+        assert {k: v.tolist() for k, v in tags.items()} == {
+            "wall": [0, 1, 2],
+            "region": [1, 3],
+        }
+
+    @pytest.mark.parametrize("time", [0.0, 1.0])
+    def test_element_tags_with_free_section_names(
+        self, sample_with_sections, capsys, time
+    ):
+        if time:  # not the default time, where "Fluid" has another dimension
+            sample_with_sections.add_tree(sample_with_sections.data.pop(0.0), time=time)
+            sample_with_sections.init_base(3, 3, "Fluid", time=0.0)
+            sample_with_sections.set_default_time(0.0)
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid", time)
+        CGL.newFamilyName(zone_node, "Bulk")
+        _add_bc(zone_node, "faces", "FaceCenter", PointRange=[[3, 4]])
+        _add_bc(zone_node, "cells", "CellCenter", PointList=[[2, 1]])
+        _add_bc(zone_node, "nodes", PointList=[[1]])
+
+        tags = sample_with_sections.get_element_tags("Zone", "Fluid", time)
+
+        assert {k: v.tolist() for k, v in tags.items()} == {
+            "faces": [2, 3],
+            "cells": [0, 1],
+            "Bulk": [0, 1, 3],
+        }
+        assert capsys.readouterr().out == ""
+
+    @pytest.mark.parametrize("shape", [(4,), (3, 4), (2, 3, 4)])
+    def test_tags_of_structured_zone(self, tmp_path, shape):
+        """Tag the nodes, then the cells, of the last layer along the last axis."""
+        sample = _structured_sample(shape)
+        zone_node = sample.get_zone()
+        nodes = [[1, n] for n in shape[:-1]] + [[shape[-1]] * 2]
+        cells = [[1, n - 1] for n in shape[:-1]] + [[shape[-1] - 1] * 2]
+        _add_bc(zone_node, "nodes", "Vertex", PointRange=nodes)
+        _add_bc(zone_node, "cells", "CellCenter", PointRange=cells)
+        sample.save_to_dir(tmp_path / "sample")
+        sample = Sample.load_from_dir(tmp_path / "sample")
+
+        last = np.flatnonzero(sample.get_nodes()[:, -1] == shape[-1] - 1)
+        assert np.array_equal(sample.get_nodal_tags()["nodes"], last)
+        layers = np.indices([n - 1 for n in shape])[-1].ravel()
+        last = np.flatnonzero(layers == shape[-1] - 2)
+        assert np.array_equal(sample.get_element_tags()["cells"], last)
+
+    @pytest.mark.parametrize("flat", [True, False])
+    @pytest.mark.parametrize("shape", [(3, 4), (2, 3, 4)])
+    def test_structured_tags_follow_coordinates(self, tmp_path, shape, flat):
+        sample = _structured_sample(shape, flat)
+        zone_node = sample.get_zone()
+        # last layer along the first index, as a range and as a list
+        nodes = [[shape[0]] * 2] + [[1, n] for n in shape[1:]]
+        cells = [[shape[0] - 1] * 2] + [[1, n - 1] for n in shape[1:]]
+        for name, location, ranges in [
+            ("nodes", "Vertex", nodes),
+            ("cells", "CellCenter", cells),
+        ]:
+            points = np.meshgrid(*[np.arange(b, e + 1) for b, e in ranges])
+            points = np.array([p.ravel() for p in points])
+            _add_bc(zone_node, name, location, PointRange=ranges)
+            _add_bc(zone_node, f"{name}_list", location, PointList=points)
+        order = "F" if flat else "C"
+        cell_index = np.indices([n - 1 for n in shape])[0].ravel(order)
+
+        sample.save_to_dir(tmp_path / "sample")
+        for current in (sample, Sample.load_from_dir(tmp_path / "sample")):
+            coordinates = current.get_nodes()
+            for tag in ("nodes", "nodes_list"):
+                expected = np.flatnonzero(coordinates[:, 0] == shape[0] - 1)
+                assert np.array_equal(current.get_nodal_tags()[tag], expected)
+            for tag in ("cells", "cells_list"):
+                expected = np.flatnonzero(cell_index == shape[0] - 2)
+                assert np.array_equal(current.get_element_tags()[tag], expected)
+
+    def test_structured_tags_without_coordinates(self):
+        sample = _structured_sample((3, 4))
+        zone_node = sample.get_zone()
+        _add_bc(zone_node, "imax", PointRange=[[3, 3], [1, 4]])
+        CGU.removeChildByName(zone_node, "GridCoordinates")
+        assert sample.get_nodal_tags()["imax"].tolist() == [8, 9, 10, 11]
+
+    def test_structured_face_tags_are_not_element_tags(self):
+        sample = _structured_sample((3, 4))
+        _add_bc(sample.get_zone(), "imax", "FaceCenter", PointRange=[[3, 3], [1, 3]])
+        assert sample.get_element_tags() == {}
 
     # -------------------------------------------------------------------------#
     def test_get_nodes_empty(self, sample):
@@ -911,6 +1171,10 @@ class Test_Sample:
 
     def test_get_nodes(self, sample_with_tree, nodes):
         assert np.all(sample_with_tree.get_nodes() == nodes)
+
+    def test_get_nodes_1d(self):
+        nodes = _structured_sample((3,)).get_nodes()
+        assert np.array_equal(nodes, [[0.0], [1.0], [2.0]])
 
     def test_get_nodes3d(self, sample_with_tree3d, nodes3d):
         assert np.all(sample_with_tree3d.get_nodes() == nodes3d)
@@ -965,6 +1229,13 @@ class Test_Sample:
         print(f"{triangles=}")
         print(f"{sample_with_tree.get_elements()=}")
         assert np.all(sample_with_tree.get_elements()["TRI_3"] == triangles)
+
+    def test_get_elements_concatenates_sections(self, sample_with_sections: Sample):
+        elements = sample_with_sections.get_elements("Zone", "Fluid")
+        assert {k: v.tolist() for k, v in elements.items()} == {
+            "TRI_3": [[0, 1, 2], [0, 2, 3], [2, 3, 4]],
+            "BAR_2": [[0, 1]],
+        }
 
     # -------------------------------------------------------------------------#
     def test_get_field_names(self, sample: Sample):
@@ -1222,6 +1493,11 @@ class Test_Sample:
             zone=zone_name, base=base_name, location="Vertex"
         )
 
+    def test_add_field_not_an_array(self, sample: Sample):
+        with pytest.raises(TypeError, match="field must be a numpy array, got list"):
+            # Without the checks of beartype, which `python -O` disables
+            Sample.add_field.__wrapped__(sample, "f", [1.0, 2.0])
+
     def test_add_field_vertex(self, sample: Sample, vertex_field, zone_name, base_name):
         sample.init_base(3, 3, base_name)
         with pytest.raises(KeyError):
@@ -1248,7 +1524,7 @@ class Test_Sample:
         with pytest.raises(ValueError):
             sample.add_field(
                 name="test_node_field_2",
-                field=np.zeros((13)),
+                field=np.zeros(13),
                 zone=zone_name,
                 base=base_name,
             )
@@ -1277,7 +1553,7 @@ class Test_Sample:
             sample.add_field(
                 name="test_elem_field_2",
                 location="CellCenter",
-                field=np.zeros((13)),
+                field=np.zeros(13),
                 zone=zone_name,
                 base=base_name,
             )
@@ -1306,6 +1582,79 @@ class Test_Sample:
             zone="Zone",
             base="Base_2_2",
         )
+
+    def test_fields_without_grid_location(self, sample_with_sections: Sample):
+        """A solution without GridLocation is at the vertices."""
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        solution = CGL.newFlowSolution(zone_node, "Solution", "Vertex")
+        solution[2].clear()
+        CGL.newDataArray(solution, "p", np.zeros(5))
+        CGL.newUserDefinedData(zone_node, "Notes")  # neither fields nor location
+        kwargs = {"zone": "Zone", "base": "Fluid"}
+
+        assert sample_with_sections.get_field_names(**kwargs) == ["p"]
+        assert sample_with_sections.get_field_names("CellCenter", **kwargs) == []
+        assert sample_with_sections.get_field("p", **kwargs).tolist() == [0.0] * 5
+
+        sample_with_sections.add_field("q", np.ones(5), **kwargs)
+        assert [child[0] for child in solution[2]] == ["p", "q"]
+        sample_with_sections.add_field("c", np.ones(3), "CellCenter", **kwargs)
+        assert sample_with_sections.get_field("c", "CellCenter", **kwargs).size == 3
+        sample_with_sections.del_field("p", **kwargs)
+        assert sample_with_sections.get_field_names("Vertex", **kwargs) == ["q"]
+
+    def test_add_field_writes_in_one_solution(self, sample_with_sections: Sample):
+        kwargs = {"zone": "Zone", "base": "Fluid"}
+        zone_node = sample_with_sections.get_zone(**kwargs)
+        partial, first, second = [
+            CGL.newFlowSolution(zone_node, name, "Vertex")
+            for name in ("Partial", "First", "Second")
+        ]
+        CGU.newNode("PointList", np.array([[1, 2]]), [], "IndexArray_t", partial)
+        CGL.newDataArray(second, "p", np.zeros(5))
+        p, q = np.arange(5.0), np.arange(5)
+
+        sample_with_sections.add_field("p", p, **kwargs)
+        sample_with_sections.add_field("q", q, **kwargs)
+
+        assert sample_with_sections.get_field("p", **kwargs).tolist() == p.tolist()
+        assert sample_with_sections.get_field("q", **kwargs).tolist() == q.tolist()
+        assert CGU.hasChildName(first, "p") is None
+        assert CGU.hasChildName(first, "q") is not None
+        assert CGU.hasChildName(second, "q") is None
+        assert p.tolist() == [0, 1, 2, 3, 4] and q.dtype == np.int64
+
+        CGL.newDataArray(first, "p", np.zeros(5))
+        CGL.newDataArray(partial, "r", np.zeros(2))
+        for name in ("p", "r"):
+            with pytest.raises(ValueError, match="solution nodes"):
+                sample_with_sections.add_field(name, p, **kwargs)
+            sample_with_sections.del_field(name, **kwargs)
+            sample_with_sections.add_field(name, p, **kwargs)
+            assert sample_with_sections.get_field(name, **kwargs).size == 5
+
+    def test_add_field_refuses_an_occupied_solution_name(self, sample_with_sections):
+        kwargs = {"zone": "Zone", "base": "Fluid"}
+        zone_node = sample_with_sections.get_zone(**kwargs)
+        CGL.newFlowSolution(zone_node, "CellCenterFields", "Vertex")
+        with pytest.raises(ValueError, match="already exists"):
+            sample_with_sections.add_field("c", np.ones(3), "CellCenter", **kwargs)
+
+    @pytest.mark.parametrize(
+        ("shape", "n_nodes", "n_cells"), [((3, 4), 12, 6), ((2, 3, 4), 24, 6)]
+    )
+    def test_add_field_structured_zone(self, shape, n_nodes, n_cells, capsys):
+        sample = _structured_sample(shape)
+        for location, size in [("Vertex", n_nodes), ("CellCenter", n_cells)]:
+            sample.add_field("p", np.arange(float(size)), location)
+            assert sample.get_field("p", location).size == size
+            for wrong_size in (shape[0], shape[0] - 1, size + 1):
+                with pytest.raises(ValueError, match="based on the zone"):
+                    sample.add_field("p", np.zeros(wrong_size), location)
+        summarize_cgns_tree(sample.get_tree(), verbose=False)
+        out = capsys.readouterr().out
+        assert f"Number of Nodes: {n_nodes}\n" in out
+        assert f"Number of Elements: {n_cells}\n" in out
 
     def test_del_field_existing(self, sample_with_tree):
         with pytest.raises(KeyError):
@@ -1425,9 +1774,12 @@ class Test_Sample:
         )
 
     def test_get_feature_from_identifier(self, sample_with_tree_and_scalar):
-        sample_with_tree_and_scalar.get_feature_by_path(
-            "Base_2_2/Zone/GridCoordinates/CoordinateX"
-        ) is not None
+        assert (
+            sample_with_tree_and_scalar.get_feature_by_path(
+                "Base_2_2/Zone/GridCoordinates/CoordinateX"
+            )
+            is not None
+        )
         print(sample_with_tree_and_scalar.show_tree())
         assert (
             sample_with_tree_and_scalar.get_feature_by_path(
@@ -1448,30 +1800,42 @@ class Test_Sample:
 
         assert np.allclose(sample_with_tree.get_feature_by_path(path), new_value)
 
-    def test_update_feature_by_path_warns_when_array_shape_differs(
-        self, sample_with_tree, caplog, monkeypatch
-    ):
-        path = "Base_2_2/Zone/VertexFields/test_node_field_1"
-        base_node = sample_with_tree.get_base("Base_2_2")
-        node = CGU.getNodeByPath(base_node, "/Zone/VertexFields/test_node_field_1")
-        original_get_value = CGU.getValue
-        calls = 0
+    @pytest.mark.parametrize("ndim", [1, 2])
+    def test_update_feature_by_path_reshapes_a_copy(self, sample, ndim):
+        sample.init_base(2, 2, "Fluid")
+        sample.get_base()[2].append(["a", np.zeros((2, 3)), [], "DataArray_t"])
+        value = np.arange(6.0) if ndim == 1 else np.arange(6.0).reshape(2, 3)
+        original = value.copy()
 
-        def get_value_with_different_shape_once(current_node):
-            nonlocal calls
-            if current_node is node:
-                calls += 1
-                if calls == 1:
-                    return np.zeros(5)
-                return np.zeros((1, 5))
-            return original_get_value(current_node)
+        sample.update_feature_by_path("Fluid/a", value)
 
-        monkeypatch.setattr(CGU, "getValue", get_value_with_different_shape_once)
+        np.testing.assert_array_equal(value, original, strict=True)
+        expected = [[0.0, 1.0, 2.0], [3.0, 4.0, 5.0]]
+        assert sample.get_feature_by_path("Fluid/a").tolist() == expected
+        for shape in [(3, 2), (1, 6), (5,)]:
+            with pytest.raises(ValueError, match="incomming data has shape"):
+                sample.update_feature_by_path("Fluid/a", np.zeros(shape))
+        assert sample.get_feature_by_path("Fluid/a").tolist() == expected
 
-        with caplog.at_level("WARNING", logger="plaid.containers.sample"):
-            sample_with_tree.update_feature_by_path(path, np.linspace(0.0, 1.0, 5))
+    def test_update_feature_by_path_0d_and_empty_node(self, sample):
+        sample.add_global("P", 1.0)
+        sample.update_feature_by_path("Global/P", np.array(-45.0))
+        assert sample.get_global("P") == -45.0
+        sample.init_base(2, 2, "Fluid")
+        sample.init_zone(np.array([[3, 1, 0]]), base="Fluid")
+        sample.set_nodes(np.zeros((3, 2)), base="Fluid")
+        with pytest.raises(ValueError, match="incomming data has shape"):
+            sample.update_feature_by_path("Fluid/Zone/GridCoordinates", np.array(1.0))
 
-        assert "incomming data has shape" in caplog.text
+    def test_update_feature_by_path_creates_no_tree(self, sample):
+        with pytest.raises(KeyError):
+            sample.update_feature_by_path("Global/P", np.ones(1))
+        assert sample.data == {}
+        sample.add_global("P", 1.0, time=1.0)
+        for path, time in [("Global/P", 0.0), ("Other/P", 1.0)]:
+            with pytest.raises(KeyError):
+                sample.update_feature_by_path(path, np.ones(1), time=time)
+        assert list(sample.data) == [1.0]
 
     def test_update_feature_by_path_at_specific_time(self, sample, tree):
         path = "Base_2_2/Zone/VertexFields/test_node_field_1"
@@ -1539,6 +1903,122 @@ class Test_Sample:
         sample_with_tree_and_scalar.save_to_dir(
             save_dir, overwrite=True, memory_safe=True
         )
+
+    @pytest.mark.parametrize("memory_safe", [False, True])
+    def test_save_keeps_arrays_and_caller_tree(self, sample, tmp_path, memory_safe):
+        arrays = {
+            "c_order": np.arange(6.0).reshape(2, 3),
+            "f_order": np.asfortranarray(np.arange(6.0).reshape(2, 3)),
+            "strided": np.arange(12.0).reshape(3, 4)[:, ::2],
+        }
+        sample.init_base(2, 2, "Base")
+        base = sample.get_base("Base")
+        for name, value in arrays.items():
+            base[2].append([name, value, [], "DataArray_t"])
+        expected = copy.deepcopy(sample.get_tree())
+
+        sample.save_to_dir(tmp_path / "sample", memory_safe=memory_safe)
+
+        assert CGU.checkSameTree(sample.get_tree(), expected)
+        assert [p.name for p in (tmp_path / "sample/meshes").iterdir()] == [
+            "mesh_000000000.cgns"
+        ]
+        loaded = Sample.load_from_dir(tmp_path / "sample")
+        for name, value in arrays.items():
+            assert CGU.getNodeByPath(base, name)[1] is value
+            assert value.flags.writeable
+            actual = loaded.get_feature_by_path(f"Base/{name}")
+            assert actual.dtype == value.dtype
+            np.testing.assert_array_equal(actual, value, strict=True)
+
+    def test_save_memory_safe_worker_failure(self, sample, tmp_path, monkeypatch):
+        sample.add_global("value", 1.0)
+        worker = tmp_path / "worker.py"
+        worker.write_text("raise SystemExit(3)")
+        monkeypatch.setattr("plaid.containers.sample.CGNS_WORKER", worker)
+        with pytest.raises(subprocess.CalledProcessError):
+            sample.save_to_dir(tmp_path / "sample", memory_safe=True)
+        assert not list((tmp_path / "sample/meshes").iterdir())
+
+    def test_save_unicode_string(self, sample, tmp_path):
+        sample.add_global("value", np.array(["abc"]))
+        sample.save_to_dir(tmp_path / "sample")
+        loaded = Sample.load_from_dir(tmp_path / "sample")
+        assert loaded.get_feature_by_path("Global/value").tobytes() == b"abc"
+
+    @pytest.mark.parametrize("dtype", ["bool", "int16", "float16", ">f8"])
+    def test_save_unsupported_dtype(self, sample, tmp_path, dtype):
+        sample.add_global("value", np.ones(3, dtype=dtype))
+        with pytest.raises(TypeError, match="value"):
+            sample.save_to_dir(tmp_path / "sample")
+
+    @pytest.mark.parametrize("memory_safe", [False, True])
+    def test_failed_overwrite_keeps_old_sample(
+        self, sample, tmp_path, monkeypatch, memory_safe
+    ):
+        sample.add_global("value", 1.0)
+        sample.save_to_dir(tmp_path / "sample")
+        if memory_safe:
+            worker = tmp_path / "worker.py"
+            worker.write_text("raise SystemExit(3)")
+            monkeypatch.setattr("plaid.containers.sample.CGNS_WORKER", worker)
+            error = subprocess.CalledProcessError
+        else:
+            sample.add_global("bad", np.ones(3, dtype="int16"))
+            error = TypeError
+        before = sorted(tmp_path.iterdir())
+
+        with pytest.raises(error):
+            sample.save_to_dir(
+                tmp_path / "sample", overwrite=True, memory_safe=memory_safe
+            )
+
+        assert sorted(tmp_path.iterdir()) == before
+        assert Sample.load_from_dir(tmp_path / "sample").get_global("value") == 1.0
+
+    def test_overwrite_replaces_old_sample(self, sample, tmp_path):
+        for time in (0.0, 1.0):
+            sample.add_global("value", time, time=time)
+        sample.save_to_dir(tmp_path / "sample")
+        sample.del_tree(0.0)
+        sample.save_to_dir(tmp_path / "sample", overwrite=True)
+        assert [p.name for p in tmp_path.iterdir()] == ["sample"]
+        assert list(Sample.load_from_dir(tmp_path / "sample").data) == [1.0]
+
+    def test_overwrite_restores_old_sample_if_swap_fails(
+        self, sample, tmp_path, monkeypatch
+    ):
+        sample.add_global("value", 1.0, time=0.0)
+        sample.save_to_dir(tmp_path / "sample")
+        rename = Path.rename
+
+        def failing_rename(source, target):
+            if source.name == "new":
+                raise OSError("no swap")
+            return rename(source, target)
+
+        monkeypatch.setattr(Path, "rename", failing_rename)
+        with pytest.raises(OSError, match="no swap"):
+            sample.save_to_dir(tmp_path / "sample", overwrite=True)
+        assert [p.name for p in tmp_path.iterdir()] == ["sample"]
+        assert list(Sample.load_from_dir(tmp_path / "sample").data) == [0.0]
+
+    def test_save_zero_length_array(self, sample_with_sections, tmp_path, caplog):
+        """CGNS files cannot store zero-length arrays: they are loaded as None."""
+        sample = sample_with_sections
+        zone_node = sample.get_zone("Zone", "Fluid")
+        CGL.newElements(
+            zone_node, "empty", "QUAD_4", np.array([5, 4]), np.zeros(0, dtype=int)
+        )
+        assert sample.get_elements("Zone", "Fluid")["QUAD_4"].shape == (0, 4)
+        with caplog.at_level("WARNING", logger="plaid.containers.sample"):
+            sample.save_to_dir(tmp_path / "sample")
+        assert "'ElementConnectivity' has a zero-length array" in caplog.text
+
+        loaded = Sample.load_from_dir(tmp_path / "sample")
+        path = "Fluid/Zone/empty/ElementConnectivity"
+        assert loaded.get_feature_by_path(path) is None
+        assert loaded.get_elements("Zone", "Fluid")["QUAD_4"].shape == (0, 4)
 
     def test_load_from_dir(self, sample_with_tree_and_scalar, tmp_path):
         save_dir = tmp_path / "test_dir"

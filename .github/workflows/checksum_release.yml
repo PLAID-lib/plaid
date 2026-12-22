@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   get-sha256:
     runs-on: ubuntu-latest
@@ -22,12 +26,12 @@ jobs:
 
       - name: Download release asset and compute SHA256
         run: |
-          TAG=${{ steps.get_latest.outputs.tag }}
           ASSET_NAME=${TAG}.tar.gz
           curl -L -o "$ASSET_NAME" https://github.com/PLAID-lib/plaid/archive/refs/tags/"$TAG".tar.gz
           sha256sum "$ASSET_NAME" > "plaid-${ASSET_NAME}.sha256"
           cat "plaid-${ASSET_NAME}.sha256"
         env:
+          TAG: ${{ steps.get_latest.outputs.tag }}
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Upload SHA256 file

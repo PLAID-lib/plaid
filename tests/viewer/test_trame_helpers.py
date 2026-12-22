@@ -10,6 +10,7 @@ import pytest
 import yaml
 
 from plaid.viewer.trame_app import server as srv
+from plaid.viewer.trame_app import vtk_pipeline
 
 
 @pytest.mark.parametrize(
@@ -388,7 +389,7 @@ def test_install_vtk_log_router_with_fake_vtk(monkeypatch: pytest.MonkeyPatch) -
         vtkLogger=FakeLogger,
     )
     monkeypatch.setitem(sys.modules, "vtk", fake_vtk)
-    monkeypatch.setattr(srv, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_VTK_LOG_ROUTER_INSTALLED", False)
 
     srv._install_vtk_log_router()
     srv._install_vtk_log_router()
@@ -418,9 +419,9 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
 
     monkeypatch.delitem(sys.modules, "vtk", raising=False)
     monkeypatch.setattr("builtins.__import__", missing_vtk)
-    monkeypatch.setattr(srv, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_VTK_LOG_ROUTER_INSTALLED", False)
     srv._install_vtk_log_router()
-    assert srv._VTK_LOG_ROUTER_INSTALLED is False
+    assert vtk_pipeline._VTK_LOG_ROUTER_INSTALLED is False
 
     class FakeOutputWindow:
         @staticmethod
@@ -448,7 +449,7 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
         ),
     )
     srv._install_vtk_log_router()
-    assert srv._VTK_LOG_ROUTER_INSTALLED is True
+    assert vtk_pipeline._VTK_LOG_ROUTER_INSTALLED is True
 
 
 @pytest.mark.parametrize(
@@ -598,7 +599,7 @@ def test_scatter_selection_resolves_plot_indices_across_splits() -> None:
         selected = srv._scatter_selected_rows(figure, points)
         assert selected == {("train", "2"), ("test", "0")}
         frame = globals_dataframe(records, selected)
-        assert list(zip(frame["split"], frame["sample_id"])) == [
+        assert list(zip(frame["split"], frame["sample_id"], strict=True)) == [
             ("train", "2"),
             ("test", "0"),
         ]

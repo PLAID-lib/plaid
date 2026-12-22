@@ -16,7 +16,6 @@ import os
 import tempfile
 from collections.abc import Iterable, Iterator
 from pathlib import Path
-from typing import Optional, Union
 
 import numpy as np
 from datasets import IterableDataset
@@ -44,7 +43,7 @@ class CGNSDataset:
     to extra fields.
     """
 
-    def __init__(self, path: Union[str, Path]) -> None:
+    def __init__(self, path: str | Path) -> None:
         """Initialize a :class:`CGNSDataset`.
 
         Args:
@@ -76,8 +75,12 @@ class CGNSDataset:
 
         Returns:
             Sample: A PLAID Sample object.
+
+        Raises:
+            ValueError: If there is no sample with this index.
         """
-        assert idx in self.ids
+        if idx not in self.ids:
+            raise ValueError(f"idx {idx} is not a sample of {self.path}")
         return Sample.load_from_dir(self.path / f"sample_{idx:09d}")
 
     def __len__(self) -> int:
@@ -162,7 +165,7 @@ def create_CGNS_iterable_dataset(
 
 
 def init_datasetdict_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> CGNSDatasetDict:
     """Initialize a dataset dictionary from local disk.
 
@@ -188,9 +191,9 @@ def init_datasetdict_from_disk(
 
 def download_datasetdict_from_hub(
     repo_id: str,
-    local_dir: Union[str, Path],
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,  # noqa: ARG001
+    local_dir: str | Path,
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,  # noqa: ARG001
     overwrite: bool = False,
 ) -> Path:  # pragma: no cover
     """Download a CGNS dataset from Hugging Face Hub to local disk.
@@ -233,8 +236,8 @@ def download_datasetdict_from_hub(
 
 def init_datasetdict_streaming_from_hub(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,
-    features: Optional[list[str]] = None,  # noqa: ARG001
+    split_ids: dict[str, Iterable[int]] | None = None,
+    features: list[str] | None = None,  # noqa: ARG001
 ) -> dict[str, IterableDataset]:  # pragma: no cover
     """Initialize streaming datasets from Hugging Face Hub.
 

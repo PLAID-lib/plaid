@@ -20,7 +20,7 @@ dependencies:
   - pydantic
 ##### DEV/TESTS/EXAMPLES #####
 #---# mesh/graph libs
-  - muscat-core>=2.5.1
+  - muscat-core>=2.6.0
   - vtk
 #---# base
   - rich
@@ -43,4 +43,4 @@ dependencies:
   - trame-vuetify
   - pip
   - pip:
-    - plaid@git+https://github.com/PLAID-lib/plaid.git@BinderSupport
+    - plaid@git+https://github.com/PLAID-lib/plaid.git@main

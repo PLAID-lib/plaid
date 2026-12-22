@@ -4,13 +4,17 @@ This module centralizes backend wiring so reader/writer code can use a single
 source of truth for backend capabilities.
 """
 
-from . import cgns, hf_datasets, zarr
+from importlib import import_module
+from typing import Any
+
 from .backend_api import BackendModule
 
-BACKENDS = {
-    "cgns": cgns.CgnsBackend,
-    "hf_datasets": hf_datasets.HFBackend,
-    "zarr": zarr.ZarrBackend,
+# Class names are replaced by the classes on first use: importing every backend
+# would double the import time of plaid.
+BACKENDS: dict[str, Any] = {
+    "cgns": "CgnsBackend",
+    "hf_datasets": "HFBackend",
+    "zarr": "ZarrBackend",
 }
 
 
@@ -34,7 +38,11 @@ def get_backend(name: str) -> BackendModule:
         raise ValueError(
             f"Error! backend '{name}' not available, option are: {list(BACKENDS.keys())}"
         )
-    return BACKENDS[name]
+    backend = BACKENDS[name]
+    if isinstance(backend, str):
+        backend = getattr(import_module(f".{name}", __package__), backend)
+        BACKENDS[name] = backend
+    return backend
 
 
 def available_backends() -> list[str]:

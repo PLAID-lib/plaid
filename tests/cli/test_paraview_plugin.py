@@ -1,6 +1,7 @@
 """Tests for the ParaView plugin CLI helper module."""
 
 import ast
+import importlib.util
 import json
 import os
 import socket
@@ -104,7 +105,7 @@ def test_run_paraview_with_plugin_sets_environment(
     monkeypatch.setattr(
         paraview_plugin,
         "get_ParaView_plugin_path_one_file",
-        lambda: tmp_path,
+        lambda _path: tmp_path,
     )
     monkeypatch.setattr(paraview_plugin.subprocess, "Popen", fake_popen)
     monkeypatch.setenv("PARAVIEW_EXEC", "custom-paraview")
@@ -131,7 +132,7 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
     monkeypatch.setattr(
         paraview_plugin,
         "get_ParaView_plugin_path_one_file",
-        lambda: tmp_path,
+        lambda _path: tmp_path,
     )
     monkeypatch.setattr(
         paraview_plugin.subprocess,
@@ -154,7 +155,7 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
 def test_paraview_script_uses_custom_tree_name(monkeypatch, tmp_path, local_process):
     """The options are reflected in the script passed to ParaView."""
     monkeypatch.setattr(
-        paraview_plugin, "get_ParaView_plugin_path_one_file", lambda: tmp_path
+        paraview_plugin, "get_ParaView_plugin_path_one_file", lambda _path: tmp_path
     )
     scripts = []
 
@@ -176,7 +177,7 @@ def test_paraview_script_directory_is_cleaned_up_on_launch_failure(
 ):
     """A failed executable launch does not leave the generated script behind."""
     monkeypatch.setattr(
-        paraview_plugin, "get_ParaView_plugin_path_one_file", lambda: tmp_path
+        paraview_plugin, "get_ParaView_plugin_path_one_file", lambda _path: tmp_path
     )
     script_paths = []
 
@@ -190,6 +191,29 @@ def test_paraview_script_directory_is_cleaned_up_on_launch_failure(
     with pytest.raises(OSError, match="ParaView unavailable"):
         paraview_plugin.run_paraview_with_plugin_client_server()
     assert not script_paths[0].exists()
+
+
+def test_run_paraview_leaves_no_temporary_files(monkeypatch, tmp_path, local_process):
+    """The script and the plugin are removed by the registered exit handler."""
+    cleanups = []
+    launched = []
+
+    def fake_popen(args, env, stdin):  # noqa: ARG001 - launcher keywords
+        launched.append(args)
+        plugin_dir = Path(env["PV_PLUGIN_PATH"])
+        assert [p.name for p in plugin_dir.iterdir()] == ["PlaidParaViewPlugin.py"]
+        return local_process
+
+    monkeypatch.setattr(paraview_plugin.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(paraview_plugin.subprocess, "Popen", fake_popen)
+    monkeypatch.setattr(paraview_plugin.atexit, "register", cleanups.append)
+
+    paraview_plugin.run_paraview_with_plugin_client_server()
+    assert launched
+    for cleanup in cleanups:
+        cleanup()
+
+    assert list(tmp_path.iterdir()) == []
 
 
 def test_process_operation_is_text_input_and_invalidates_cache_on_change():
@@ -284,11 +308,11 @@ def test_process_request_json_returns_response_and_propagates_errors(
     failures = (
         (error.HTTPError("/process", 503, "Unavailable", {}, None), "HTTP error: 503"),
         (error.URLError(ConnectionRefusedError()), "Connection refused"),
-        (socket.timeout(), "Connection timed out"),
+        (TimeoutError(), "Connection timed out"),
     )
     for failure, message in failures:
 
-        def fail(*_args, **_kwargs):
+        def fail(*_args, failure=failure, **_kwargs):
             raise failure
 
         monkeypatch.setattr(request, "urlopen", fail)
@@ -296,3 +320,11 @@ def test_process_request_json_returns_response_and_propagates_errors(
             namespace["_request_json"](client, "/process", {})
         assert raised.value is failure
         assert message in capsys.readouterr().out
+
+
+def test_plugin_import_without_paraview_names_the_missing_module():
+    """Outside ParaView, the import error must name what is missing."""
+    if importlib.util.find_spec("paraview"):
+        pytest.skip("needs a Python without ParaView")
+    with pytest.raises(ModuleNotFoundError, match="paraview"):
+        importlib.import_module("plaid.cli.paraview_plugin.PlaidParaViewPlugin")

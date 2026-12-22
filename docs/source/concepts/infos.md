@@ -57,9 +57,10 @@ Use `Infos.from_path(...)` when you have the YAML file path. Use
 `plaid.storage.load_infos_from_disk("/path/to/plaid_dataset")` when you have the
 dataset root directory.
 
-When the path has no suffix, `Infos.from_path(...)` appends `.yaml`. For
-example, `Infos.from_path("/path/to/plaid_dataset/infos")` reads
-`/path/to/plaid_dataset/infos.yaml`. Existing directories are rejected.
+When the file name does not end with `.yaml`, `Infos.from_path(...)` appends it.
+For example, `Infos.from_path("/path/to/plaid_dataset/infos")` reads
+`/path/to/plaid_dataset/infos.yaml`. If only the path as given exists, such as
+`infos.yml`, that file is read. Existing directories are rejected.
 
 ## Saving
 
@@ -69,12 +70,12 @@ Save to YAML:
 infos.save_to_file("/path/to/plaid_dataset/infos.yaml")
 ```
 
-When the path has no suffix, `save_to_file(...)` appends `.yaml`; if a non-YAML
-suffix is provided, it is replaced with `.yaml`. Existing directories are
-rejected. Direct YAML writing requires complete persisted metadata: `owner`,
-`license`, `num_samples`, and `storage_backend`. When using `save_to_disk(...,
-infos=...)`, PLAID fills `num_samples` and `storage_backend` automatically before
-writing `infos.yaml`.
+When the file name does not end with `.yaml`, `save_to_file(...)` appends it:
+`infos.txt` is saved as `infos.txt.yaml`. Existing directories are rejected.
+Direct YAML writing requires complete persisted metadata: `owner`, `license`,
+`num_samples`, and `storage_backend`. When using `save_to_disk(..., infos=...)`,
+PLAID fills `num_samples` and `storage_backend` automatically before writing
+`infos.yaml`.
 
 ## Typed access and serialization
 
