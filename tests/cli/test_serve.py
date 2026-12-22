@@ -749,6 +749,7 @@ def test_run_server_until_process_exits_terminates_on_keyboard_interrupt():
     assert calls[-2:] == ["shutdown", "server_close"]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to ignore")
 def test_keyboard_interrupt_kills_process_ignoring_sigterm(monkeypatch):
     """A ParaView that ignores SIGTERM must not outlive the server."""
     code = (

@@ -20,19 +20,18 @@ from CGNS.PAT.cgnsutils import __CHILDREN__, __NAME__, __VALUE__
 from pydantic import BaseModel, model_validator
 from pydantic import Field as PydanticField
 
-from ..constants import (
-    CGNS_ELEMENT_NAMES,
-    CGNS_FIELD_LOCATIONS,
-)
+from ..constants import CGNS_FIELD_LOCATIONS
 from ..types import Array, CGNSNode
 from ..types.cgns_types import CGNSTree
 from ..types.common import ScalarOrArrayOrStr
 from ..utils import cgns_helper as CGH
 from .managers.default_manager import DefaultManager
 from .utils import (
+    _ELEMENT_SIZES,
     _check_names,
     _read_grid_location,
     _read_index,
+    _split_mixed_section,
     get_feature_details_from_path,
 )
 
@@ -559,9 +558,13 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                                 summary += f"                Location: {location}\n                    Fields ({len(field_names)}): {', '.join(field_names)}\n"
 
                         # Elements and fields at elements
-                        elements = self.get_elements(
-                            zone=zone_name, base=base_name, time=time
-                        )
+                        try:
+                            elements = self.get_elements(
+                                zone=zone_name, base=base_name, time=time
+                            )
+                        except ValueError as error:  # e.g. NGON_n
+                            summary += f"                Elements: {error}\n"
+                            continue
                         summary += f"                Elements ({sum([v.shape[0] for v in elements.values()])})\n"
                         if len(elements) > 0:
                             summary += f"                    {', '.join([f'{k} ({v.shape[0]})' for k, v in elements.items()])}\n"
@@ -1407,14 +1410,14 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         locations = ["CellCenter"] if len(dim) > 1 else ["CellCenter", "FaceCenter"]
 
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
-        for BCPath in BCPaths:
-            BCNode = CGU.getNodeByPath(zone_node, BCPath)
-            BCName = BCNode[0]
-            if _read_grid_location(BCNode) not in locations:
+        ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
+        for path in BCPaths + ZSRPaths:
+            tag_node = CGU.getNodeByPath(zone_node, path)
+            if _read_grid_location(tag_node) not in locations:
                 continue
-            indices = _read_index(BCNode, dim, order)
+            indices = _read_index(tag_node, dim, order)
             if len(indices) > 0:
-                element_tags[BCName] = indices - 1
+                element_tags[tag_node[__NAME__]] = indices - 1
 
         # we treat FamilyName_t and AdditionalFamilyName_t as tag over the topological dimension elements
         fnpath = CGU.getPathsByTypeList(zone_node, ["Zone_t", "FamilyName_t"])
@@ -1437,9 +1440,17 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
             for elem in elem_paths:
                 elem_node = CGU.getNodeByPath(zone_node, elem)
-                if elem_node[__VALUE__][0] in bulk_elems:
-                    erange = CGU.getValueByPath(elem_node, "ElementRange").ravel()
+                assert elem_node is not None  # the path comes from the zone itself
+                section_type = elem_node[__VALUE__][0]
+                if section_type != CGK.MIXED and section_type not in bulk_elems:
+                    continue
+                erange = CGU.getValueByPath(elem_node, "ElementRange").ravel()
+                if section_type != CGK.MIXED:
                     bulk_ids += list(range(erange[0] - 1, erange[1]))
+                    continue
+                for elem_type, (ids, _) in _split_mixed_section(elem_node).items():
+                    if elem_type in bulk_elems:
+                        bulk_ids += (ids + erange[0] - 1).tolist()
             if len(bulk_ids):
                 for fpath in fnpath + afnpath:
                     fn = CGU.getNodeByPath(zone_node, fpath)
@@ -1503,6 +1514,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Note:
             If the "Global" base does not exist, it will be created.
             If an array with the same name exists, its value will be updated.
+            CGNS has no boolean type: a boolean scalar is stored as an integer. A
+            boolean array is kept as is, but `save_to_dir` refuses it.
         """
         _check_names(name)
         base_names = self.get_base_names(time=time)
@@ -1515,12 +1528,17 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             global_array = np.frombuffer(
                 global_array.encode("ascii"), dtype="S1", count=len(global_array)
             )
+        elif np.ndim(global_array) == 0 and np.asarray(global_array).dtype == bool:
+            global_array = int(global_array)
+        elif isinstance(global_array, np.ndarray) and global_array.ndim == 0:
+            global_array = global_array.reshape(1)  # as when read from a file
 
-        if CGU.getValueByPath(base_node, name) is None:
+        global_node = CGU.hasChildName(base_node, name)
+        if global_node is None:
             CGL.newDataArray(base_node, name, value=global_array)
         else:
-            global_node = CGU.getNodeByPath(base_node, f"{name}")
-            CGU.setValue(global_node, np.asfortranarray(global_array))
+            # Not CGU.setValue, which stores None for the dtypes it does not know.
+            global_node[__VALUE__] = np.asfortranarray(global_array)
 
     def del_global(
         self,
@@ -1696,6 +1714,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             dict[str, Array]: A dictionary where keys are element type names and values are NumPy arrays representing the element connectivity data.
             The NumPy arrays have shape (num_elements, num_nodes_per_element), and element indices are 0-based.
             Sections of the same type are concatenated, in the order of their ``ElementRange``.
+            The elements of a ``MIXED`` section are distributed by type.
+
+        Raises:
+            ValueError: Raised if a section has no fixed number of nodes per element
+                (``NGON_n``, ``NFACE_n``), or if a ``MIXED`` section is invalid.
         """
         # get_zone will look for default base, zone and time
         zone_node = self.get_zone(zone=zone, base=base, time=time)
@@ -1712,9 +1735,20 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         sections = {}
         for elem_node in sorted(elem_nodes, key=_first_element):
-            val = CGU.getValue(elem_node)
-            elem_type = CGNS_ELEMENT_NAMES[val[0]]
-            elem_size = int(elem_type.split("_")[-1])
+            type_id = CGU.getValue(elem_node)[0]
+            if type_id == CGK.MIXED:
+                for mixed_id, (_, nodes) in _split_mixed_section(elem_node).items():
+                    elem_type = CGK.ElementType_l[mixed_id]
+                    sections.setdefault(elem_type, []).append(nodes - 1)
+                continue
+            elem_type = CGK.ElementType_l[type_id]
+            elem_size = _ELEMENT_SIZES[type_id]
+            if elem_size == 0:
+                raise ValueError(
+                    f"section {elem_node[__NAME__]!r} has element type {elem_type}, "
+                    "which has no fixed number of nodes per element: read its "
+                    "connectivity with `Sample.get_feature_by_path`."
+                )
             connectivity = CGU.getValueByPath(elem_node, "ElementConnectivity")
             if connectivity is None:  # zero-length array loaded from a CGNS file
                 connectivity = np.empty(0, dtype=int)

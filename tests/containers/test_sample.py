@@ -237,6 +237,30 @@ def sample_with_sections():
     return sample
 
 
+def _add_mixed(zone_node, erange, connectivity, offsets=None):
+    CGL.newElements(
+        zone_node,
+        "mixed",
+        "MIXED",
+        np.array(erange),
+        np.array(connectivity),
+        None if offsets is None else np.array(offsets),
+    )
+
+
+@pytest.fixture()
+def sample_with_mixed_section(sample_with_sections):
+    """Add a MIXED section, elements 5 to 9, before the last TRI_3 one, element 10."""
+    zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+    CGU.getNodeByPath(zone_node, "last/ElementRange")[1][:] = 10
+    quad, triangle = [CGK.QUAD_4, 1, 2, 3, 4], [CGK.TRI_3, 2, 3, 5]
+    node, bar = [CGK.NODE, 5], [CGK.BAR_2, 4, 5]
+    _add_mixed(
+        zone_node, [5, 9], quad + triangle + node + bar + quad[:1] + [2, 3, 4, 5]
+    )
+    return sample_with_sections
+
+
 @pytest.fixture()
 def current_directory() -> Path:
     return Path(__file__).absolute().parent
@@ -949,6 +973,49 @@ class Test_Sample:
         assert sample.get_global_names(time=0.0) == ["g_t0"]
         assert sample.get_global_names(time=1.0) == ["g_t1"]
 
+    @pytest.mark.parametrize("value", [True, np.True_, np.array(True)])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_add_global_boolean_scalar(self, sample, tmp_path, value, existing):
+        if existing:
+            sample.add_global("g", 2.5)
+        sample.add_global("g", value)
+        sample.save_to_dir(tmp_path / "sample")
+        for current in (sample, Sample.load_from_dir(tmp_path / "sample")):
+            stored = current.get_feature_by_path("Global/g")
+            assert stored.dtype == np.int64
+            assert stored.tolist() == [1]
+
+    @pytest.mark.parametrize("dtype", ["bool", "int16", "uint8", "complex128"])
+    @pytest.mark.parametrize("existing", [False, True])
+    def test_add_global_keeps_array_dtype(self, sample, dtype, existing):
+        if existing:
+            sample.add_global("g", 2.5)
+        value = np.array([1, 0], dtype=dtype)
+        sample.add_global("g", value)
+        np.testing.assert_array_equal(sample.get_global("g"), value, strict=True)
+
+    def test_add_global_replaces_empty_node(self, sample):
+        sample.add_global("g", 2.5)
+        CGU.getNodeByPath(sample.get_base("Global"), "g")[1] = None
+        sample.add_global("g", 3.5)
+        assert sample.get_global("g") == 3.5
+        assert sample.get_global_names() == ["g"]
+
+    def test_boolean_fields_are_not_dropped(self, sample_with_sections, tmp_path):
+        sample, args = sample_with_sections, ("CellCenter", "Zone", "Fluid")
+        value = np.array([True, False, True])
+        for _ in range(2):  # new, then existing
+            sample.add_field("f", value, *args)
+            assert sample.get_field("f", *args).tolist() == value.tolist()
+        sample.update_feature_by_path("Fluid/Zone/CellCenterFields/f", ~value)
+        assert sample.get_field("f", *args).tolist() == [False, True, False]
+        with pytest.raises(TypeError, match="'f' has dtype bool"):
+            sample.save_to_dir(tmp_path / "sample")
+
+    def test_add_global_zero_dimensional_array(self, sample: Sample):
+        sample.add_global("g", np.array(5))
+        assert sample.get_global("g") == 5
+
     def test_add_global_string_and_update_existing(self, sample: Sample):
         sample.add_global("g_str", "abc")
         value = sample.get_global("g_str")
@@ -1165,6 +1232,42 @@ class Test_Sample:
         _add_bc(sample.get_zone(), "imax", "FaceCenter", PointRange=[[3, 3], [1, 3]])
         assert sample.get_element_tags() == {}
 
+    def test_element_tags_of_subregions(self, sample_with_sections):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        for name, location in [
+            ("cells", "CellCenter"),
+            ("faces", "FaceCenter"),
+            ("nodes", "Vertex"),
+            ("default", None),
+        ]:
+            region = _index_node(PointList=[[4, 2]])
+            region[0], region[3] = name, "ZoneSubRegion_t"
+            if location is not None:
+                CGL.newGridLocation(region, location)
+            zone_node[2].append(region)
+        tags = sample_with_sections.get_element_tags("Zone", "Fluid")
+        assert {k: v.tolist() for k, v in tags.items()} == {
+            "cells": [1, 3],
+            "faces": [1, 3],
+        }
+
+    @pytest.mark.parametrize(
+        ("flat", "expected"), [(True, [1, 3, 5]), (False, [3, 4, 5])]
+    )
+    def test_element_tags_of_structured_subregion(self, flat, expected):
+        sample = _structured_sample((3, 4), flat)
+        region = _index_node(PointRange=[[2, 2], [1, 3]])
+        region[0], region[3] = "imax", "ZoneSubRegion_t"
+        CGL.newGridLocation(region, "CellCenter")
+        sample.get_zone()[2].append(region)
+        assert sample.get_element_tags()["imax"].tolist() == expected
+
+    def test_family_tag_of_mixed_section(self, sample_with_mixed_section):
+        zone_node = sample_with_mixed_section.get_zone("Zone", "Fluid")
+        CGL.newFamilyName(zone_node, "Bulk")
+        tags = sample_with_mixed_section.get_element_tags("Zone", "Fluid")
+        assert tags["Bulk"].tolist() == [0, 1, 4, 5, 8, 9]
+
     # -------------------------------------------------------------------------#
     def test_get_nodes_empty(self, sample):
         assert sample.get_nodes() is None
@@ -1236,6 +1339,81 @@ class Test_Sample:
             "TRI_3": [[0, 1, 2], [0, 2, 3], [2, 3, 4]],
             "BAR_2": [[0, 1]],
         }
+
+    @pytest.mark.parametrize("offsets", [None, [0, 5, 9, 11, 14, 19]])
+    def test_get_elements_splits_mixed_section(
+        self, sample_with_mixed_section, tmp_path, offsets
+    ):
+        sample = sample_with_mixed_section
+        if offsets is not None:
+            zone_node = sample.get_zone("Zone", "Fluid")
+            CGU.getNodeByPath(zone_node, "mixed/ElementStartOffset")[1] = np.array(
+                offsets
+            )
+        sample.save_to_dir(tmp_path / "sample")
+        for current in (sample, Sample.load_from_dir(tmp_path / "sample")):
+            elements = current.get_elements("Zone", "Fluid")
+            assert {k: v.tolist() for k, v in elements.items()} == {
+                "TRI_3": [[0, 1, 2], [0, 2, 3], [1, 2, 4], [2, 3, 4]],
+                "BAR_2": [[0, 1], [3, 4]],
+                "QUAD_4": [[0, 1, 2, 3], [1, 2, 3, 4]],
+                "NODE": [[4]],
+            }
+        assert "QUAD_4 (2)" in sample.summarize()
+
+    @pytest.mark.parametrize(
+        ("connectivity", "offsets"),
+        [
+            ([CGK.TRI_3, 1, 2], None),
+            ([99, 1, 2, 3], None),
+            ([-1, 1, 2, 3], None),
+            ([CGK.NGON_n, 1, 2, 3], None),
+            ([99, 1, 2, 3], [0, 4]),
+            ([CGK.NGON_n], [0, 1]),
+            ([CGK.TRI_3, 1, 2, 3], [0, 3]),
+            ([CGK.TRI_3, 1, 2, 3], [0, 9, 4]),
+            ([CGK.TRI_3, 1, 2, 3], [0, -4, 4]),
+            ([CGK.TRI_3, 1, 2, 3, CGK.NODE, 1], [0, 3, 6]),
+        ],
+    )
+    def test_get_elements_invalid_mixed_section(
+        self, sample_with_sections, connectivity, offsets
+    ):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        _add_mixed(zone_node, [5, 5], connectivity, offsets)
+        with pytest.raises(ValueError, match="'mixed' has an invalid"):
+            sample_with_sections.get_elements("Zone", "Fluid")
+
+    def test_get_elements_empty_mixed_section(self, sample_with_sections):
+        expected = list(sample_with_sections.get_elements("Zone", "Fluid"))
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        _add_mixed(zone_node, [5, 4], np.empty(0, dtype=int))
+        assert list(sample_with_sections.get_elements("Zone", "Fluid")) == expected
+
+    @pytest.mark.parametrize(("etype", "size"), [("NODE", 1), ("BAR_5", 5)])
+    def test_get_elements_of_unusual_size(self, sample_with_sections, etype, size):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        nodes = np.arange(1, size + 1)
+        CGL.newElements(zone_node, "section", etype, np.array([5, 5]), nodes)
+        elements = sample_with_sections.get_elements("Zone", "Fluid")
+        assert elements[etype].tolist() == [list(range(size))]
+
+    @pytest.mark.parametrize("etype", ["NGON_n", "NFACE_n"])
+    def test_get_elements_refuses_polyhedral_sections(
+        self, sample_with_sections, etype
+    ):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        CGL.newElements(
+            zone_node,
+            "poly",
+            etype,
+            np.array([5, 5]),
+            np.arange(1, 4),
+            np.array([0, 3]),
+        )
+        with pytest.raises(ValueError, match=f"'poly' has element type {etype}"):
+            sample_with_sections.get_elements("Zone", "Fluid")
+        assert f"'poly' has element type {etype}" in sample_with_sections.summarize()
 
     # -------------------------------------------------------------------------#
     def test_get_field_names(self, sample: Sample):

@@ -27,10 +27,8 @@ from datasets.splits import NamedSplit
 from huggingface_hub import hf_hub_download, snapshot_download
 
 from plaid.storage.common.bridge import flatten_path, unflatten_path
-from plaid.storage.common.reader import (
-    load_infos_from_hub,
-    prepare_local_folder_for_download,
-)
+from plaid.storage.common.reader import load_infos_from_hub
+from plaid.storage.common.writer import prepare_folder
 from plaid.utils.cgns_helper import update_features_for_CGNS_compatibility
 
 logger = logging.getLogger(__name__)
@@ -135,7 +133,7 @@ def _zarr_patterns(
     repo_id: str,
     split_ids: dict[str, Iterable[int]] | None = None,
     features: list[str] | None = None,
-):  # pragma: no cover
+):
     """Generates allow and ignore patterns for Zarr dataset downloading.
 
     Args:
@@ -298,7 +296,7 @@ def download_datasetdict_from_hub(
     split_ids: dict[str, Iterable[int]] | None = None,
     features: list[str] | None = None,
     overwrite: bool = False,
-) -> Path:  # pragma: no cover
+) -> Path:
     """Downloads dataset from Hugging Face Hub to local directory.
 
     Args:
@@ -306,27 +304,25 @@ def download_datasetdict_from_hub(
         local_dir (Union[str, Path]): Local directory to download to.
         split_ids (Optional[dict[str, Iterable[int]]]): Optional split IDs for selective download.
         features (Optional[list[str]]): Optional features for selective download.
-        overwrite (bool): Whether to overwrite existing directory.
+        overwrite (bool): If True, replaces an existing local directory once the download is
+            complete: both need disk space meanwhile. A failed download leaves the
+            existing one untouched.
 
     Returns:
         str: Path to the local directory where the dataset has been downloaded.
     """
-    output_folder = prepare_local_folder_for_download(
-        local_dir,
-        overwrite=overwrite,
-    )
-
     allow_patterns, ignore_patterns = _zarr_patterns(repo_id, split_ids, features)
 
-    return Path(
+    output_folder = Path(local_dir).expanduser()
+    with prepare_folder(output_folder, overwrite) as folder:
         snapshot_download(
             repo_id=repo_id,
             repo_type="dataset",
             allow_patterns=allow_patterns,
             ignore_patterns=ignore_patterns,
-            local_dir=output_folder,
-        ),
-    )
+            local_dir=folder,
+        )
+    return output_folder
 
 
 def init_datasetdict_streaming_from_hub(

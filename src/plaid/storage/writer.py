@@ -12,14 +12,12 @@ Key features:
 """
 
 import logging
-import shutil
-import tempfile
-from collections.abc import Callable, Generator, Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Generator, Mapping
 from pathlib import Path
 from typing import Any
 
 from plaid.storage.common.writer import (
+    prepare_folder,
     push_infos_to_hub,
     push_local_metadata_to_hub,
     push_local_problem_definitions_to_hub,
@@ -91,60 +89,6 @@ def _build_gen_kwargs(
         gen_kwargs[split_name] = {"shards_ids": _split_list(list(split_ids), n_shards)}
 
     return gen_kwargs
-
-
-@contextmanager
-def _prepare_folder(output_folder: Path, overwrite: bool) -> Iterator[Path]:
-    """Provide the folder to write a dataset into, replacing an existing one on success.
-
-    An existing dataset is only replaced once the new one is complete: the latter is
-    first written in a temporary sibling folder, removed on failure.
-
-    Args:
-        output_folder: Path to the output directory. A link to a directory is followed.
-        overwrite: If True, an existing directory is replaced.
-
-    Yields:
-        Path: ``output_folder``, or the temporary folder if there is data to replace.
-
-    Raises:
-        FileExistsError: If ``output_folder`` exists and is not a directory.
-        ValueError: If it is not empty and ``overwrite`` is False.
-    """
-    if not output_folder.is_dir():
-        if output_folder.exists() or output_folder.is_symlink():
-            raise FileExistsError(f"{output_folder} exists and is not a directory")
-        yield output_folder
-        return
-    if not any(output_folder.iterdir()):
-        yield output_folder
-        return
-    if not overwrite:
-        raise ValueError(
-            f"directory {output_folder} already exists and is not empty. Set `overwrite` to True if needed."
-        )
-
-    target = output_folder.resolve()
-    with tempfile.TemporaryDirectory(
-        prefix=f".{target.name}-", dir=target.parent
-    ) as tmp:
-        staged = Path(tmp) / "dataset"
-        yield staged
-        # Outside of ``tmp``, so that its cleanup can never remove the old dataset.
-        backup = Path(f"{tmp}-old")
-        try:
-            target.rename(backup)
-            staged.rename(target)
-        except BaseException:
-            if backup.exists() and not target.exists():
-                logger.error(f"Cannot write {target}, restoring it from {backup}.")
-                backup.rename(target)
-            raise
-    logger.warning(f"Existing {output_folder} directory has been reset.")
-    try:
-        shutil.rmtree(backup)
-    except OSError as error:
-        logger.warning(f"Cannot remove the old dataset {backup}: {error}")
 
 
 def save_to_disk(
@@ -284,7 +228,7 @@ def save_to_disk(
             for split_name, split_ids in ids.items()
         }
 
-    with _prepare_folder(Path(output_folder), overwrite) as folder:
+    with prepare_folder(Path(output_folder), overwrite) as folder:
         # CGNS stores each sample as a complete CGNS tree. It does not need the
         # constant/variable split used by columnar backends, so avoid the expensive
         # preprocessing pass that flattens every generated tree and detects constant
@@ -357,17 +301,22 @@ def push_to_hub(
     dataset_long_description: str | None = None,
     illustration_urls: list[str] | None = None,
     arxiv_paper_urls: list[str] | None = None,
-) -> None:  # pragma: no cover
+) -> None:
     """Push a local PLAID dataset to Hugging Face Hub.
 
     This function uploads a previously saved dataset from local disk to Hugging Face Hub,
     including data, metadata, infos, and problem definitions. It automatically detects the
     backend used for saving and configures the dataset card.
 
+    With the ``'cgns'`` and ``'zarr'`` backends, large datasets are uploaded in several
+    commits, and calling this function again resumes an interrupted upload.
+
     Args:
         repo_id: Hugging Face repository ID (e.g., 'username/dataset-name').
         local_dir: Local directory containing the saved dataset.
-        num_workers: Number of workers for parallel upload.
+        num_workers: Number of processes for the upload with the ``'hf_datasets'``
+            backend. No effect with the ``'cgns'`` and ``'zarr'`` ones, for which
+            ``huggingface_hub`` manages the parallelism.
         viewer: If True, enables dataset viewer on Hub.
         pretty_name: Optional pretty name for the dataset.
         dataset_long_description: Optional detailed description.

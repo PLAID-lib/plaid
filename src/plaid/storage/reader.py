@@ -30,6 +30,7 @@ from plaid.storage.common.reader import (
     load_problem_definitions_from_hub,
 )
 from plaid.storage.common.writer import (
+    prepare_folder,
     save_infos_to_disk,
     save_metadata_to_disk,
     save_problem_definitions_to_disk,
@@ -305,7 +306,7 @@ def download_from_hub(
     split_ids: dict[str, Iterable[int]] | None = None,
     features: list[str] | None = None,
     overwrite: bool = False,
-):  # pragma: no cover
+):
     """Download a PLAID dataset from Hugging Face Hub to local disk.
 
     This function downloads a dataset from Hugging Face Hub, including data, metadata,
@@ -318,7 +319,9 @@ def download_from_hub(
         features: Optional list of features to download, used by the ``zarr`` backend.
             The nodes and times needed to rebuild samples are added. Pass the same
             list to :meth:`Converter.to_plaid` to read the samples.
-        overwrite: If True, overwrites existing local directory.
+        overwrite: If True, replaces an existing local directory once the download is
+            complete: both need disk space meanwhile. A failed download leaves the
+            existing one untouched.
     """
     infos = load_infos_from_hub(repo_id)
     pb_defs = load_problem_definitions_from_hub(repo_id)
@@ -329,28 +332,14 @@ def download_from_hub(
         raise ValueError("Could not determine backend from info.")
 
     backend_spec = get_backend(backend)
-    output_dir = backend_spec.download_from_hub(
-        repo_id,
-        local_dir,
-        split_ids,
-        features,
-        overwrite,
-    )
+    with prepare_folder(Path(local_dir).expanduser(), overwrite) as folder:
+        backend_spec.download_from_hub(repo_id, folder, split_ids, features)
 
-    if backend != "cgns":
-        flat_cst, variable_schema, constant_schema, cgns_types = load_metadata_from_hub(
-            repo_id
-        )
-        save_metadata_to_disk(
-            output_dir,
-            flat_cst,
-            variable_schema,
-            constant_schema,
-            cgns_types,
-        )
-    save_infos_to_disk(output_dir, infos)
-    if pb_defs is not None:
-        save_problem_definitions_to_disk(output_dir, pb_defs)
+        if backend != "cgns":
+            save_metadata_to_disk(folder, *load_metadata_from_hub(repo_id))
+        save_infos_to_disk(folder, infos)
+        if pb_defs is not None:
+            save_problem_definitions_to_disk(folder, pb_defs)
 
 
 def init_streaming_from_hub(

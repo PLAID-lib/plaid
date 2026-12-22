@@ -11,12 +11,11 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from huggingface_hub import HfApi
-
 from ...containers.sample import Sample
 from ..callbacks import SampleCallback, SampleCallbackContext
 from ..common.writer import (
     configure_dataset_card,  # noqa: F401
+    push_local_datasetdict_to_hub,  # noqa: F401
     write_split,
 )
 
@@ -85,24 +84,3 @@ def generate_datasetdict_to_disk(
             verbose=verbose,
             worker_initializer=worker_initializer,
         )
-
-
-def push_local_datasetdict_to_hub(
-    repo_id: str, local_dir: str | Path, num_workers: int = 1
-) -> None:  # pragma: no cover
-    """Pushes a local dataset directory to Hugging Face Hub.
-
-    Args:
-        repo_id: The repository ID.
-        local_dir: Local directory path.
-        num_workers: Number of upload workers.
-    """
-    api = HfApi()
-    api.upload_large_folder(
-        folder_path=local_dir,
-        repo_id=repo_id,
-        repo_type="dataset",
-        num_workers=num_workers,
-        ignore_patterns=["*.tmp"],
-        allow_patterns=["data/*"],
-    )

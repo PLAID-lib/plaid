@@ -18,7 +18,6 @@ from typing import Any
 
 import numpy as np
 import zarr
-from huggingface_hub import HfApi
 
 from plaid.storage.common.bridge import encode_strings, flatten_path
 from plaid.storage.common.preprocessor import (
@@ -27,6 +26,7 @@ from plaid.storage.common.preprocessor import (
 )
 from plaid.storage.common.writer import (
     configure_dataset_card,  # noqa: F401
+    push_local_datasetdict_to_hub,  # noqa: F401
     write_split,
 )
 
@@ -197,35 +197,3 @@ def generate_datasetdict_to_disk(
             verbose=verbose,
             worker_initializer=worker_initializer,
         )
-
-
-def push_local_datasetdict_to_hub(
-    repo_id: str, local_dir: str | Path, num_workers: int = 1
-) -> None:  # pragma: no cover
-    """Pushes a local dataset directory to Hugging Face Hub.
-
-    This function uploads the contents of a local directory to a specified
-    Hugging Face repository as a dataset. It uses the HfApi to handle large
-    folder uploads with configurable parallelism.
-
-    Args:
-        repo_id (str): The Hugging Face repository ID where the dataset will be uploaded
-            (e.g., "username/dataset_name").
-        local_dir (str or Path): Path to the local directory containing the dataset files
-            to upload.
-        num_workers (int, optional): Number of worker threads to use for uploading.
-            Defaults to 1.
-
-    Returns:
-        None: This function does not return a value; it uploads the dataset directly
-            to Hugging Face Hub.
-    """
-    api = HfApi()
-    api.upload_large_folder(
-        folder_path=local_dir,
-        repo_id=repo_id,
-        repo_type="dataset",
-        num_workers=num_workers,
-        ignore_patterns=["*.tmp"],
-        allow_patterns=["data/*"],
-    )

@@ -74,6 +74,19 @@ def test_check_dataset_missing_infos(tmp_path: Path, dataset_name: str) -> None:
     assert any(msg.code == "MISSING_PATH" for msg in report.messages)
 
 
+def test_check_dataset_problem_definitions_is_a_file(tmp_path: Path) -> None:
+    """A file named ``problem_definitions`` should be reported as an error."""
+    dataset_path = _copy_reference_dataset(tmp_path)
+    shutil.rmtree(dataset_path / "problem_definitions")
+    (dataset_path / "problem_definitions").write_text("not a directory")
+
+    report = check_dataset(dataset_path)
+
+    assert [msg.code for msg in report.messages if msg.severity == "error"] == [
+        "PB_DEF_READ_ERROR"
+    ]
+
+
 @pytest.mark.parametrize("dataset_name", _REFERENCE_DATASETS)
 def test_check_dataset_missing_required_layout_after_valid_infos(
     tmp_path: Path, dataset_name: str

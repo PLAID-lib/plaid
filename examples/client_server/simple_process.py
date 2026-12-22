@@ -62,7 +62,8 @@ print(infos)
 # sample: Sample = converterdict["test"].to_plaid(datasetdict["test"], 1)
 
 # from the server
-sample: Sample = plaidserver.samples(sample_ids=[0], split=pb["training_split"][0])[0]
+split = next(iter(pb["train_split"]))
+sample: Sample = plaidserver.samples(sample_ids=[0], split=split)[0]
 input_features = [x for x in pb["input_features"] if x.startswith("Global")]
 output_features = [x for x in pb["output_features"] if x.startswith("Base")]
 print(sample)
@@ -99,7 +100,7 @@ minmax["Global/p5"] = (50050.0, 99950.0)
 def cost_function(x: Any) -> float:
     # 1) here we recover the current optimisation point and map it to the sample.
     for f, v in zip([active_input_feature], x):
-        sample.update_feature_by_path(f, v)
+        sample.update_feature_by_path(f, np.array([v], dtype=float))
 
     # 2) let the server process the sample
     response: Sample = plaidserver.process(sample)

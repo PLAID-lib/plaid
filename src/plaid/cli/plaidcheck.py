@@ -836,6 +836,14 @@ def check_dataset(
                 str(exc),
             )
             return report
+        if pb_defs is None:
+            report.add(
+                "error",
+                "PB_DEF_READ_ERROR",
+                "problem_definitions",
+                "problem_definitions must be a directory",
+            )
+            return report
 
         all_features = set(variable_schema.keys())
         for split_cst in flat_cst.values():

@@ -192,7 +192,7 @@ if client.check_connection():
     problem_definition = client.problem_definition()
     sample = client.samples(
         sample_ids=[0],
-        split=problem_definition["training_split"][0],
+        split=next(iter(problem_definition["train_split"])),
     )[0]
 ```
 

@@ -22,10 +22,8 @@ import datasets
 from datasets import load_dataset, load_from_disk
 from huggingface_hub import snapshot_download
 
-from plaid.storage.common.reader import (
-    load_infos_from_hub,
-    prepare_local_folder_for_download,
-)
+from plaid.storage.common.reader import load_infos_from_hub
+from plaid.storage.common.writer import prepare_folder
 
 logger = logging.getLogger(__name__)
 
@@ -64,7 +62,7 @@ def _split_download(
     repo_id: str,
     tmp_dir: str,
     output_folder: Path,
-) -> None:  # pragma: no cover
+) -> None:
     infos = load_infos_from_hub(repo_id=repo_id)
     split_names = list(infos.num_samples.keys())
     base = Path(tmp_dir) / "data"
@@ -91,17 +89,19 @@ def download_datasetdict_from_hub(
         local_dir (Union[str, Path]): Local directory to download to.
         split_ids (Optional[dict[str, Iterable[int]]]): Unused parameter for split selection.
         features (Optional[list[str]]): Unused parameter for feature selection.
-        overwrite (bool): Whether to overwrite existing directory.
+        overwrite (bool): If True, replaces an existing local directory once the download is
+            complete: both need disk space meanwhile. A failed download leaves the
+            existing one untouched.
 
     Returns:
         str: Path to the downloaded dataset.
     """
-    output_folder = prepare_local_folder_for_download(
-        local_dir,
-        overwrite=overwrite,
-    )
+    output_folder = Path(local_dir).expanduser()
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with (
+        prepare_folder(output_folder, overwrite) as folder,
+        tempfile.TemporaryDirectory() as tmp_dir,
+    ):
         snapshot_download(
             repo_id=repo_id,
             repo_type="dataset",
@@ -111,7 +111,7 @@ def download_datasetdict_from_hub(
         _split_download(
             repo_id=repo_id,
             tmp_dir=tmp_dir,
-            output_folder=output_folder,
+            output_folder=folder,
         )
 
     return output_folder

@@ -6,24 +6,32 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import call, create_autospec
 
 import fsspec
 import numpy as np
 import pytest
 import zarr
+from datasets import load_from_disk
+from huggingface_hub import HfApi
 
+import plaid.storage.cgns.reader as cgns_reader
 import plaid.storage.cgns.writer as cgns_writer
+import plaid.storage.common.reader as common_reader
+import plaid.storage.common.writer as common_writer
+import plaid.storage.hf_datasets.reader as hf_datasets_reader
 import plaid.storage.reader as storage_reader
 import plaid.storage.zarr.reader as zarr_reader
 import plaid.storage.zarr.writer as zarr_writer
 from plaid.containers.sample import Sample
 from plaid.problem_definition import ProblemDefinition
-from plaid.storage import init_from_disk, save_to_disk
+from plaid.storage import init_from_disk, push_to_hub, save_to_disk
 from plaid.storage.common.bridge import flat_dict_to_sample_dict, to_sample_dict
 from plaid.storage.common.preprocessor import preprocess
 from plaid.storage.common.writer import save_constants_to_disk
 from plaid.storage.hf_datasets import HFBackend
 from plaid.storage.hf_datasets.writer import _compute_num_shards
+from plaid.storage.registry import get_backend
 from plaid.storage.writer import _SampleFuncGenerator
 from plaid.storage.zarr.writer import generate_datasetdict_to_disk
 from plaid.utils.cgns_helper import compare_cgns_trees
@@ -638,22 +646,33 @@ def test_overwrite_replaces_dataset(tmp_path, backend, link):
     _save_and_load(path, {"old": [_mesh_sample(0)] * 3}, backend)
     datasets, converters = init_from_disk(path)
 
-    # The dataset being replaced can be the source of the new one.
-    save_to_disk(
-        path,
-        lambda i: converters["old"].to_plaid(datasets["old"], i),
-        {"new": [0, 1]},
-        backend=backend,
-        overwrite=True,
-        pb_defs={
-            "pb": ProblemDefinition(
-                input_features=["Global/index"],
-                output_features=["Base/Zone/VertexFields/p"],
-                train_split={"new": [0]},
-                test_split={"new": [1]},
-            )
-        },
-    )
+    def overwrite():
+        # The dataset being replaced can be the source of the new one.
+        save_to_disk(
+            path,
+            lambda i: converters["old"].to_plaid(datasets["old"], i),
+            {"new": [0, 1]},
+            backend=backend,
+            overwrite=True,
+            pb_defs={
+                "pb": ProblemDefinition(
+                    input_features=["Global/index"],
+                    output_features=["Base/Zone/VertexFields/p"],
+                    train_split={"new": [0]},
+                    test_split={"new": [1]},
+                )
+            },
+        )
+
+    if sys.platform == "win32" and backend != "cgns":
+        # Windows cannot rename the open files of a loaded dataset.
+        with pytest.raises(PermissionError):
+            overwrite()
+        assert list(init_from_disk(path)[0]) == ["old"]
+        (kept,) = real.parent.glob("*-new")
+        assert list(init_from_disk(kept)[0]) == ["new"]
+        return
+    overwrite()
 
     assert path.is_symlink() == link
     assert [p.name for p in real.parent.iterdir()] == [real.name]
@@ -696,7 +715,10 @@ def test_failed_swap_keeps_old_dataset(tmp_path, monkeypatch, caplog, n_failures
     with pytest.raises(OSError, match="cannot rename"):
         save_to_disk(path, _mesh_sample, {"new": [1]}, backend="cgns", overwrite=True)
 
-    (kept,) = tmp_path.iterdir()
+    (new,) = tmp_path.glob("*-new")
+    assert list(init_from_disk(new)[0]) == ["new"]
+    assert str(new) in caplog.text
+    (kept,) = set(tmp_path.iterdir()) - {new}
     assert _snapshot(kept) == before
     if n_failures == 1:
         assert kept == path
@@ -744,7 +766,7 @@ def test_sample_callback_when_overwriting(tmp_path):
 
 @pytest.fixture
 def fake_hub(tmp_path, monkeypatch):
-    """Serve the zarr dataset saved in ``tmp_path / "hub"`` as a Hub repository."""
+    """Serve the dataset saved in ``tmp_path / "hub"`` as a Hub repository."""
     hub = tmp_path / "hub"
 
     def hf_hub_download(repo_id, filename, repo_type):  # noqa: ARG001
@@ -777,10 +799,9 @@ def fake_hub(tmp_path, monkeypatch):
                 shutil.copy(file, target)
         return str(local_dir)
 
-    from plaid.storage.common import reader as common_reader  # noqa: PLC0415
-
     for module in (common_reader, zarr_reader):
         monkeypatch.setattr(module, "hf_hub_download", hf_hub_download)
+    for module in (common_reader, zarr_reader, cgns_reader, hf_datasets_reader):
         monkeypatch.setattr(module, "snapshot_download", snapshot_download)
     get_mapper = fsspec.get_mapper
     monkeypatch.setattr(
@@ -864,6 +885,106 @@ def test_zarr_streaming_heterogeneous(fake_hub):
     missing = zarr_reader.sample_generator("org/ds", "train", [9], ["Global/index"])
     with pytest.raises(FileNotFoundError):
         next(missing)
+
+
+def _fill_hub(hub, samples, backend):
+    pb_defs = {
+        "pb": ProblemDefinition(
+            input_features=["Global/index"],
+            output_features=["Base/Zone/VertexFields/p"],
+            train_split={"new": [0]},
+            test_split={"new": [1]},
+        )
+    }
+    ids = {"new": range(len(samples))}
+    save_to_disk(hub, samples.__getitem__, ids, backend=backend, pb_defs=pb_defs)
+    if backend == "hf_datasets":  # the Hub holds parquet files
+        dataset = load_from_disk(str(hub / "data"))["new"]
+        dataset.to_parquet(hub / "data" / "new-00000-of-00001.parquet")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("exists", [True, False])
+def test_download_with_overwrite(tmp_path, fake_hub, backend, exists):
+    samples = [_mesh_sample(0), _mesh_sample(1)]
+    _fill_hub(fake_hub, samples, backend)
+    path = tmp_path / "work" / "ds"
+    if exists:  # not loaded: Windows could not replace it
+        save_to_disk(path, _mesh_sample, {"old": [2, 3]}, backend=backend)
+
+    storage_reader.download_from_hub("org/ds", path, overwrite=True)
+
+    assert [p.name for p in path.parent.iterdir()] == ["ds"]
+    assert (path / "problem_definitions" / "pb.yaml").is_file()
+    datasets, converters = init_from_disk(path)
+    assert list(datasets) == ["new"]
+    _assert_same_samples(
+        [converters["new"].to_plaid(datasets["new"], i) for i in range(2)], samples
+    )
+
+    before = _snapshot(path)
+    with pytest.raises(ValueError, match="Set `overwrite`"):
+        storage_reader.download_from_hub("org/ds", path)
+    assert _snapshot(path) == before
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("failure", ["data", "infos"])
+def test_interrupted_download_keeps_dataset(
+    tmp_path, fake_hub, monkeypatch, backend, failure
+):
+    _fill_hub(fake_hub, [_mesh_sample(0), _mesh_sample(1)], backend)
+    path = tmp_path / "work" / "ds"
+    _save_and_load(path, {"old": [_mesh_sample(2), _mesh_sample(3)]}, backend)
+    before = _snapshot(path.parent)
+
+    def interrupted(*_, local_dir=None, **__):
+        if local_dir is not None:
+            (Path(local_dir) / "data").mkdir(parents=True)
+        raise KeyboardInterrupt
+
+    if failure == "data":
+        module = {
+            "cgns": cgns_reader,
+            "zarr": zarr_reader,
+            "hf_datasets": hf_datasets_reader,
+        }[backend]
+        monkeypatch.setattr(module, "snapshot_download", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            get_backend(backend).download_from_hub("org/ds", path, overwrite=True)
+        assert _snapshot(path.parent) == before
+    else:
+        monkeypatch.setattr(storage_reader, "save_infos_to_disk", interrupted)
+
+    with pytest.raises(KeyboardInterrupt):
+        storage_reader.download_from_hub("org/ds", path, overwrite=True)
+    assert _snapshot(path.parent) == before
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_push_to_hub_uses_existing_hub_methods(tmp_path, monkeypatch, backend):
+    path = tmp_path / "ds"
+    _save_and_load(path, {"train": [_mesh_sample(0), _mesh_sample(1)]}, backend)
+    # Unknown methods and arguments raise, as with the installed huggingface_hub.
+    api = create_autospec(HfApi, instance=True)
+    monkeypatch.setattr(common_writer, "HfApi", lambda: api)
+    card = create_autospec(common_writer.DatasetCard)
+    monkeypatch.setattr(common_writer, "DatasetCard", card)
+
+    push_to_hub("org/ds", path, num_workers=2)
+
+    # ``upload_folder`` requires an existing repository.
+    assert api.mock_calls[0] == call.create_repo(
+        "org/ds", repo_type="dataset", exist_ok=True
+    )
+    assert api.mock_calls[1] == call.upload_folder(
+        folder_path=path,
+        repo_id="org/ds",
+        repo_type="dataset",
+        allow_patterns=["data/*"],
+        ignore_patterns=["*.tmp"],
+    )
+    card.return_value.push_to_hub.assert_called_once_with("org/ds")
 
 
 class _CountedConstructor:

@@ -15,6 +15,7 @@ dependencies:
   - zarr
 #---# SciML
   - datasets
+  - huggingface_hub>=2.7,<3
   - numpy
 #---# data validation
   - beartype

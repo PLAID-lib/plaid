@@ -23,10 +23,8 @@ from datasets.splits import NamedSplit
 from huggingface_hub import snapshot_download
 
 from ...containers.sample import Sample
-from ..common.reader import (
-    load_infos_from_hub,
-    prepare_local_folder_for_download,
-)
+from ..common.reader import load_infos_from_hub
+from ..common.writer import prepare_folder
 
 logger = logging.getLogger(__name__)
 
@@ -195,7 +193,7 @@ def download_datasetdict_from_hub(
     split_ids: dict[str, Iterable[int]] | None = None,
     features: list[str] | None = None,  # noqa: ARG001
     overwrite: bool = False,
-) -> Path:  # pragma: no cover
+) -> Path:
     """Download a CGNS dataset from Hugging Face Hub to local disk.
 
     This function downloads selected parts or the entire CGNS dataset from a Hugging Face
@@ -207,16 +205,13 @@ def download_datasetdict_from_hub(
         split_ids: Optional dictionary mapping split names to iterables of sample IDs to download.
             If None, downloads all splits and samples.
         features: Optional list of features to download (currently unused).
-        overwrite: If True, removes existing local directory before downloading.
+        overwrite: If True, replaces an existing local directory once the download is
+            complete: both need disk space meanwhile. A failed download leaves the
+            existing one untouched.
 
     Returns:
         str: Path to the local directory where the dataset has been downloaded.
     """
-    output_folder = prepare_local_folder_for_download(
-        local_dir,
-        overwrite=overwrite,
-    )
-
     if split_ids is not None:
         allow_patterns = []
         for split, ids in split_ids.items():
@@ -224,14 +219,15 @@ def download_datasetdict_from_hub(
     else:
         allow_patterns = ["data/*"]
 
-    return Path(
+    output_folder = Path(local_dir).expanduser()
+    with prepare_folder(output_folder, overwrite) as folder:
         snapshot_download(
             repo_id=repo_id,
             repo_type="dataset",
             allow_patterns=allow_patterns,
-            local_dir=output_folder,
-        ),
-    )
+            local_dir=folder,
+        )
+    return output_folder
 
 
 def init_datasetdict_streaming_from_hub(

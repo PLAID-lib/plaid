@@ -10,8 +10,10 @@ import io
 import json
 import logging
 import multiprocessing as mp
+import shutil
 import tempfile
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
@@ -115,6 +117,69 @@ def write_split(
 # ------------------------------------------------------
 # Write to disk
 # ------------------------------------------------------
+
+
+@contextmanager
+def prepare_folder(output_folder: Path, overwrite: bool) -> Iterator[Path]:
+    """Provide the folder to write a dataset into, replacing an existing one on success.
+
+    An existing dataset is only replaced once the new one is complete: the latter is
+    first written in a temporary sibling folder, removed on failure. If only the final
+    replacement fails, both datasets are kept.
+
+    Args:
+        output_folder: Path to the output directory. A link to a directory is followed.
+        overwrite: If True, an existing directory is replaced.
+
+    Yields:
+        Path: ``output_folder``, or the temporary folder if there is data to replace.
+
+    Raises:
+        FileExistsError: If ``output_folder`` exists and is not a directory.
+        ValueError: If it is not empty and ``overwrite`` is False.
+    """
+    if not output_folder.is_dir():
+        if output_folder.exists() or output_folder.is_symlink():
+            raise FileExistsError(f"{output_folder} exists and is not a directory")
+        yield output_folder
+        return
+    if not any(output_folder.iterdir()):
+        yield output_folder
+        return
+    if not overwrite:
+        raise ValueError(
+            f"directory {output_folder} already exists and is not empty. Set `overwrite` to True if needed."
+        )
+
+    target = output_folder.resolve()
+    with tempfile.TemporaryDirectory(
+        prefix=f".{target.name}-", dir=target.parent
+    ) as tmp:
+        staged = Path(tmp) / "dataset"
+        yield staged
+        # Outside of ``tmp``, so that its cleanup can never remove the old dataset.
+        backup = Path(f"{tmp}-old")
+        try:
+            target.rename(backup)
+            staged.rename(target)
+        except BaseException:
+            try:
+                if backup.exists() and not target.exists():
+                    logger.error(f"Cannot write {target}, restoring it from {backup}.")
+                    backup.rename(target)
+            finally:
+                if staged.exists():  # writing it may have taken hours
+                    kept = staged.rename(f"{tmp}-new")
+                    logger.error(
+                        f"Cannot replace {target}, the new dataset is kept in {kept}. "
+                        "Windows cannot replace a dataset that is still loaded."
+                    )
+            raise
+    logger.warning(f"Existing {output_folder} directory has been reset.")
+    try:
+        shutil.rmtree(backup)
+    except OSError as error:
+        logger.warning(f"Cannot remove the old dataset {backup}: {error}")
 
 
 def save_infos_to_disk(path: str | Path, infos: Infos) -> None:
@@ -294,6 +359,33 @@ def save_metadata_to_disk(
 # ------------------------------------------------------
 # Push to hub
 # ------------------------------------------------------
+
+
+def push_local_datasetdict_to_hub(
+    repo_id: str,
+    local_dir: str | Path,
+    num_workers: int = 1,  # noqa: ARG001
+) -> None:
+    """Push the data of a local zarr or CGNS dataset to Hugging Face Hub.
+
+    The repository is created if needed. Large folders are uploaded in several commits,
+    and calling this function again resumes an interrupted upload.
+
+    Args:
+        repo_id: The repository ID.
+        local_dir: Local directory path.
+        num_workers: No effect, ``huggingface_hub`` manages the parallelism. Kept for
+            compatibility and for the backends that use it.
+    """
+    api = HfApi()
+    api.create_repo(repo_id, repo_type="dataset", exist_ok=True)
+    api.upload_folder(
+        folder_path=local_dir,
+        repo_id=repo_id,
+        repo_type="dataset",
+        ignore_patterns=["*.tmp"],
+        allow_patterns=["data/*"],
+    )
 
 
 def push_infos_to_hub(

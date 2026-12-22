@@ -5,6 +5,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
+import CGNS.PAT.cgnskeywords as CGK
 import CGNS.PAT.cgnsutils as CGU
 import numpy as np
 
@@ -19,6 +20,16 @@ retrocompatibility = {
     "SurfaceData": "FaceCenter",
 }
 path_to_location.update(retrocompatibility)
+
+# Nodes per element, by CGNS element type; 0 for types without a fixed size.
+# Read from the names: CGK.ElementTypeNPE is wrong for the last types, e.g. BAR_5.
+_ELEMENT_SIZES = np.array(
+    [
+        1 if name == CGK.NODE_s else int(size) if size.isdigit() else 0
+        for name in CGK.ElementType_l
+        for size in [name.split("_")[-1]]
+    ]
+)
 
 
 def _check_names(names: str | list[str | None] | None):
@@ -130,6 +141,66 @@ def _read_grid_location(pyTree: list) -> str:
         if child[3] == "GridLocation_t":
             return CGU.getValueAsString(child)
     return "Vertex"
+
+
+def _split_mixed_section(
+    elem_node: list,
+) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Split a ``MIXED`` section by element type.
+
+    Args:
+        elem_node (list): CGNS node of type Elements_t and element type ``MIXED``
+
+    Raises:
+        ValueError: If the connectivity is not a valid ``MIXED`` connectivity.
+
+    Returns:
+        dict[int, tuple[np.ndarray, np.ndarray]]: for each element type, in order of
+        appearance, the 0-based positions of its elements in the section and their
+        1-based connectivity, of shape (num_elements, num_nodes_per_element)
+    """
+    connectivity = CGU.getValueByPath(elem_node, CGK.ElementConnectivity_s)
+    if connectivity is None or connectivity.size == 0:
+        return {}
+    connectivity = connectivity.ravel()
+    error = ValueError(
+        f"MIXED section {elem_node[0]!r} has an invalid ElementConnectivity or "
+        "ElementStartOffset."
+    )
+
+    offsets = CGU.getValueByPath(elem_node, CGK.ElementStartOffset_s)
+    if offsets is None:
+        starts = [0]
+        while starts[-1] < connectivity.size:
+            elem_type = connectivity[starts[-1]]
+            if not 0 <= elem_type < len(_ELEMENT_SIZES):
+                raise error
+            starts.append(starts[-1] + 1 + int(_ELEMENT_SIZES[elem_type]))
+        offsets = np.array(starts)
+    offsets = offsets.ravel()
+    starts = offsets[:-1]
+
+    if offsets[0] != 0 or offsets[-1] != connectivity.size or np.any(starts < 0):
+        raise error
+    if np.any(starts >= connectivity.size):
+        raise error
+    types = connectivity[starts]
+    if np.any((types < 0) | (types >= len(_ELEMENT_SIZES))):
+        raise error
+    sizes = _ELEMENT_SIZES[types]
+    if np.any(sizes == 0) or np.any(np.diff(offsets) != sizes + 1):
+        raise error
+
+    unique_types, first = np.unique(types, return_index=True)
+    sections = {}
+    for elem_type in unique_types[np.argsort(first)].tolist():
+        positions = np.flatnonzero(types == elem_type)
+        columns = np.arange(1, int(_ELEMENT_SIZES[elem_type]) + 1)
+        sections[elem_type] = (
+            positions,
+            connectivity[starts[positions][:, None] + columns],
+        )
+    return sections
 
 
 def get_sample_ids(savedir: str | Path) -> list[int]:

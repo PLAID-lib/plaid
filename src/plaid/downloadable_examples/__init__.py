@@ -1,6 +1,7 @@
 """Examples for PLAID objects."""
 
 import multiprocessing as mp
+from multiprocessing.queues import Queue
 
 from plaid.downloadable_examples.config import _HF_REPOS
 from plaid.storage import init_streaming_from_hub
@@ -12,7 +13,7 @@ AVAILABLE_EXAMPLES = list(_HF_REPOS.keys())
 __all__ = ["samples", "AVAILABLE_EXAMPLES"]
 
 
-def _load_first_sample(repo_id: str, queue: mp.Queue) -> None:
+def _load_first_sample(repo_id: str, queue: Queue) -> None:
     """Load one sample in a worker to avoid HF streaming shutdown hangs."""
     datasetdict, converterdict = init_streaming_from_hub(repo_id)
     split = next(iter(converterdict))
