@@ -8,6 +8,7 @@ import logging
 import math
 import os
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -436,6 +437,18 @@ def _show_scalar_bar_for_field(
         ISO_CONTOUR_LEVELS + 1 if iso_contour else _DEFAULT_SCALAR_BAR_LABELS
     )
     scalar_bar.SetVisibility(True)
+
+
+def _update_view(server: Any, ctrl: Any) -> None:
+    """Push the current VTK frame once the trame protocol is ready.
+
+    ``build_server`` populates the initial state before ``Server.start`` creates
+    the wslink protocol. Trame 4 raises ``ValueError`` when a remote-view update
+    is requested during that window, whereas the view already schedules its own
+    update on ``on_server_ready``.
+    """
+    if server.protocol:
+        ctrl.view_update()
 
 
 def _hide_scalar_bar(scalar_bar) -> None:

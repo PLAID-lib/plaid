@@ -146,6 +146,7 @@ def test_sample_change_preserves_closest_time(
         PlaidDatasetService,
     )
     from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
+    from plaid.viewer.trame_app import time_axis  # noqa: PLC0415
     from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
 
     get_server = app.get_server
@@ -197,11 +198,12 @@ def test_sample_change_preserves_closest_time(
         server_module, "_reader_bases_and_fields", lambda _reader: ([], [], [])
     )
     monkeypatch.setattr(server_module, "_apply_base_selection", lambda *_args: None)
-    monkeypatch.setattr(
-        server_module,
-        "_advance_reader_time",
-        lambda _reader, time: reader_times.append(time),
-    )
+    for module in (server_module, time_axis):
+        monkeypatch.setattr(
+            module,
+            "_advance_reader_time",
+            lambda _reader, time: reader_times.append(time),
+        )
 
     class TimedService(PlaidDatasetService):
         """Expose distinct time axes for local samples."""

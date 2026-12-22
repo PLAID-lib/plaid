@@ -40,10 +40,8 @@
   "src/plaid/utils/cgns_vtk.py:reportOptionalSubscript": 1,
   "src/plaid/viewer/services/plaid_dataset_service.py:reportArgumentType": 8,
   "src/plaid/viewer/services/plaid_dataset_service.py:reportAttributeAccessIssue": 1,
-  "src/plaid/viewer/trame_app/server.py:reportArgumentType": 29,
+  "src/plaid/viewer/trame_app/server.py:reportArgumentType": 11,
   "src/plaid/viewer/trame_app/server.py:reportGeneralTypeIssues": 1,
-  "src/plaid/viewer/trame_app/server.py:reportIndexIssue": 1,
-  "src/plaid/viewer/trame_app/server.py:reportOperatorIssue": 1,
   "src/plaid/viewer/trame_app/server.py:reportOptionalMemberAccess": 2,
   "src/plaid/viewer/trame_app/vtk_pipeline.py:reportArgumentType": 1
 }
