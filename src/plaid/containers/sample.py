@@ -222,7 +222,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def get_feature_paths_by_type(self, type: str) -> list[str]:
         """Get the list of all CGNS paths of features of a given type (eg 'field', 'global', 'coordinate', etc...)."""
-        flat_tree, _ = CGH.flatten_cgns_tree(self.get_tree())
+        tree = self.get_tree()
+        if tree is None:
+            return []
+        flat_tree, _ = CGH.flatten_cgns_tree(tree)
         out = []
         for path in flat_tree:
             feature_details = get_feature_details_from_path(path)
@@ -255,8 +258,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             - This is a thin wrapper around CGNS.PAT.cgnsutils.getValueByPath and Sample.get_tree(time). Callers should handle a returned None when the path or value does not exist.
             - For field-like features, prefer using Sample.get_field which applies additional validation and selection logic.
         """
-        time = self.resolve_time(time)
-        return CGU.getValueByPath(self.get_tree(time), path)
+        # `resolve_time` refuses np.float32
+        tree = self.get_tree(None if time is None else float(time))
+        return None if tree is None else CGU.getValueByPath(tree, path)
 
     def del_feature_by_path(self, path: str, time: float | None = None) -> CGNSTree:
         """Delete a feature/node by CGNS-style path from the sample mesh tree.
@@ -277,19 +281,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             - This method resolves the requested time and deletes the node at
               ``path`` when present.
         """
-        time = self.resolve_time(time)
-        #        return CGU.getValueByPath(self.get_tree(time), path)
-
-        updated_tree = None
-        node = CGU.getNodeByPath(self.get_tree(time), path)
-        if node is not None:
-            updated_tree = CGU.nodeDelete(self.get_tree(time), node)
-
-        # If the function reaches here, the field was not found
-        if updated_tree is None:  # pragma: no cover
+        tree = self.get_tree(time)
+        node = None if tree is None else CGU.getNodeByPath(tree, path)
+        if tree is None or node is None:
             raise KeyError(f"There is no field with name {path} in the specified zone.")
 
-        return updated_tree
+        return CGU.nodeDelete(tree, node)
 
     # -------------------------------------------------------------------------#
     def save_to_dir(
@@ -777,7 +774,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             data = {}
             for time, tree in meshes.items():
                 data[time] = _copy_structure(tree)
-                for _, base_node in CGU.getNodesFromTypeSet(data[time], "CGNSBase_t"):
+                for _, base_node in CGU.getNodesFromTypeSet(data[time], ["CGNSBase_t"]):
                     _set_time_values(base_node, time)
             self.data = data
         else:
@@ -865,7 +862,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             # récursif des nœuds
             local_bases = self.get_base_names(time=time)
             inserted_bases = []
-            for _, node in CGU.getNodesFromTypeSet(tree, "CGNSBase_t"):
+            for _, node in CGU.getNodesFromTypeSet(tree, ["CGNSBase_t"]):
                 if node[__NAME__] in local_bases:
                     logger.warning(
                         f"base <{node[__NAME__]}> already exists in self._tree --> ignored"
@@ -882,7 +879,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 self.data = {}
             self.data[time] = tree
             inserted_bases = [
-                node for _, node in CGU.getNodesFromTypeSet(tree, "CGNSBase_t")
+                node for _, node in CGU.getNodesFromTypeSet(tree, ["CGNSBase_t"])
             ]
 
         for base_node in inserted_bases:
@@ -1224,7 +1221,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         # get_base will look for default base and time
         base_node = self.get_base(base, time)
         if base_node is not None:
-            z_paths = CGU.getPathsByTypeSet(base_node, "CGNSZone_t")
+            z_paths = CGU.getPathsByTypeSet(base_node, ["Zone_t"])
             for pth in z_paths:
                 s_pth = pth.split("/")
                 assert len(s_pth) == 2
@@ -1322,7 +1319,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         zone: str | None = None,
         base: str | None = None,
         time: float | None = None,
-    ) -> dict[str, Array]:
+    ) -> dict[str, np.ndarray]:
         """Get the nodal tags for a specified base and zone at a given time.
 
         Args:
@@ -1331,7 +1328,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             time (float, optional): The time at which element connectivity data is requested. If a specific time is not provided, the method will display the tree structure for the default time step.
 
         Returns:
-            dict[str, Array]: A dictionary where keys are nodal tags names and values are NumPy arrays containing the corresponding tag indices.
+            dict[str, np.ndarray]: A dictionary where keys are nodal tags names and values are NumPy arrays containing the corresponding tag indices.
             The NumPy arrays have shape (num_nodal_tags) and index the rows of `get_nodes`.
         """
         # get_zone will look for default base, zone and time
@@ -1381,7 +1378,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         zone: str | None = None,
         base: str | None = None,
         time: float | None = None,
-    ) -> dict[str, Array]:
+    ) -> dict[str, np.ndarray]:
         """Get the element tags for a specified base and zone at a given time.
 
         Args:
@@ -1393,7 +1390,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 Defaults to None.
 
         Returns:
-            dict[str, Array]: A dictionary where keys are element tag names and
+            dict[str, np.ndarray]: A dictionary where keys are element tag names and
                 values are NumPy arrays containing the corresponding element
                 indices (0-based). The cells of a structured zone are numbered in the
                 same order as its nodes.
@@ -1544,7 +1541,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         self,
         name: str,
         time: float | None = None,
-    ) -> Array:
+    ) -> ScalarOrArrayOrStr:
         """Delete a global array by name at a specified time.
 
         Args:
@@ -1555,7 +1552,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             KeyError: If the global array does not exist at the specified time.
 
         Returns:
-            Array: The value of the deleted global array.
+            ScalarOrArrayOrStr: The value of the deleted global array, as returned by `get_global`.
         """
         val = self.get_global(name, time)
         if val is None:
@@ -1600,7 +1597,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         base: str | None = None,
         time: float | None = None,
         name: str | None = None,
-    ) -> Array | None:
+    ) -> np.ndarray | None:
         """Get grid node coordinates from a specified base, zone, and time.
 
         Args:
@@ -1613,7 +1610,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             TypeError: Raised if multiple <GridCoordinates> nodes are found. Only one is expected.
 
         Returns:
-            Optional[Array]: A NumPy array containing the grid node coordinates.
+            Optional[np.ndarray]: A NumPy array containing the grid node coordinates.
             If no matching zone or grid coordinates are found, None is returned.
         """
         # get_zone will look for default base, zone and time
@@ -1698,7 +1695,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         zone: str | None = None,
         base: str | None = None,
         time: float | None = None,
-    ) -> dict[str, Array]:
+    ) -> dict[str, np.ndarray]:
         """Retrieve element connectivity data for a specified zone, base, and time.
 
         Args:
@@ -1711,7 +1708,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             time (float, optional): The time at which element connectivity data is requested. If a specific time is not provided, the method will display the tree structure for the default time step.
 
         Returns:
-            dict[str, Array]: A dictionary where keys are element type names and values are NumPy arrays representing the element connectivity data.
+            dict[str, np.ndarray]: A dictionary where keys are element type names and values are NumPy arrays representing the element connectivity data.
             The NumPy arrays have shape (num_elements, num_nodes_per_element), and element indices are 0-based.
             Sections of the same type are concatenated, in the order of their ``ElementRange``.
             The elements of a ``MIXED`` section are distributed by type.

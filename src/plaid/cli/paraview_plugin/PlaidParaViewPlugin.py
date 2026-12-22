@@ -9,7 +9,7 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib import error, request
 
 import numpy as np
@@ -384,7 +384,7 @@ class PlaidClientBase(PlaidDataSetBase):
 
     def _request_json(
         self, endpoint: str, payload: Optional[dict[str, object]] = None
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
 
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
 
@@ -632,7 +632,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
     def _request_json(
         self, endpoint: str, payload: Optional[dict[str, object]] = None
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
         """Send a JSON request to the process server.
 
         Args:

@@ -26,7 +26,7 @@ def get_base_names(
     """
     base_paths = []
     if tree is not None:
-        b_paths = CGU.getPathsByTypeSet(tree, "CGNSBase_t")
+        b_paths = CGU.getPathsByTypeSet(tree, ["CGNSBase_t"])
         for pth in b_paths:
             s_pth = pth.split("/")
             assert len(s_pth) == 2
@@ -54,7 +54,7 @@ def get_element_names(tree: CGNSTree, full_path: bool = False) -> list[str]:
     """
     element_paths = []
     if tree is not None:
-        e_paths = CGU.getPathsByTypeSet(tree, "Elements_t")
+        e_paths = CGU.getPathsByTypeSet(tree, ["Elements_t"])
         for pth in e_paths:
             if full_path:
                 element_paths.append(pth)
@@ -398,7 +398,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
           ...
     """
     summary = []
-    base_paths = CGU.getPathsByTypeSet(pyTree, "CGNSBase_t")
+    base_paths = CGU.getPathsByTypeSet(pyTree, ["CGNSBase_t"])
     nb_base = len(base_paths)
     nb_zones = 0
     nb_nodes = 0
@@ -411,7 +411,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
         base_node = CGU.getNodeByPath(pyTree, base_path)
         base_name = base_node[0]
 
-        zone_paths = CGU.getPathsByTypeSet(base_node, "Zone_t")
+        zone_paths = CGU.getPathsByTypeSet(base_node, ["Zone_t"])
         nb_zones += len(zone_paths)
 
         # Zones
@@ -425,7 +425,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
             nb_elements += np.prod(zone_sizes[:, 1])
 
             # Flow Solutions (Fields)
-            sol_paths = CGU.getPathsByTypeSet(zone_node, "FlowSolution_t")
+            sol_paths = CGU.getPathsByTypeSet(zone_node, ["FlowSolution_t"])
             if sol_paths:
                 for sol_path in sol_paths:
                     sol_node = CGU.getNodeByPath(zone_node, sol_path)
@@ -565,8 +565,7 @@ def unflatten_cgns_tree(
         nodes[path] = [path.split("/")[-1], value, [], cgns_type]
 
     # Re-link nodes into tree structure
-    tree = nodes_to_tree(nodes)
-    return tree
+    return nodes_to_tree(nodes) or ["CGNSTree", None, [], "CGNSTree_t"]
 
 
 def update_features_for_CGNS_compatibility(

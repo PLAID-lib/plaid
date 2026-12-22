@@ -32,11 +32,11 @@ _ELEMENT_SIZES = np.array(
 )
 
 
-def _check_names(names: str | list[str | None] | None):
+def _check_names(names: str | Sequence[str | None] | None):
     """Check that names do not contain invalid character ``/``.
 
     Args:
-        names (Union[str, list[Optional[str]], None]): The names to check.
+        names (Union[str, Sequence[Optional[str]], None]): The names to check.
 
     Raises:
         ValueError: If any name contains the invalid character ``/``.

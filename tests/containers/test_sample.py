@@ -1094,6 +1094,27 @@ class Test_Sample:
         with pytest.raises(KeyError):
             sample.del_global("non_existent_scalar")
 
+    @pytest.mark.parametrize(
+        "value",
+        [
+            1,
+            1.5,
+            True,
+            "a",
+            "abc",
+            np.float32(1),
+            np.array("a"),
+            np.array([True]),
+            np.array([1.0, 2.0]),
+        ],
+        ids=repr,
+    )
+    def test_del_global_returns_the_value(self, sample, value):
+        sample.add_global("name", value)
+        expected = sample.get_global("name")
+        assert np.array_equal(sample.del_global("name"), expected)
+        assert sample.get_global("name") is None
+
     def test_del_global(self, sample_with_scalar):
         assert len(sample_with_scalar.get_global_names()) == 1
 
@@ -1950,6 +1971,20 @@ class Test_Sample:
         sample_with_tree_and_scalar.get_feature_by_path(
             "Base_2_2/Zone/Elements_TRI_3/ElementConnectivity", 0.0
         )
+
+    @pytest.mark.parametrize(
+        "time", [None, 0, 0.0, np.float32(0), np.float64(0)], ids=repr
+    )
+    def test_get_feature_by_path_time_types(self, sample_with_tree, time):
+        path = "Base_2_2/Zone/GridCoordinates/CoordinateX"
+        value = sample_with_tree.get_feature_by_path(path, time)
+        assert np.array_equal(value, sample_with_tree.get_nodes()[:, 0])
+
+    def test_feature_paths_of_empty_sample(self, sample):
+        assert sample.get_feature_paths_by_type("field") == []
+        assert sample.get_feature_by_path("Base_2_2/Zone") is None
+        with pytest.raises(KeyError):
+            sample.del_feature_by_path("Base_2_2/Zone")
 
     def test_get_feature_from_identifier(self, sample_with_tree_and_scalar):
         assert (

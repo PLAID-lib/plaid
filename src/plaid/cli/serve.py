@@ -55,6 +55,7 @@ class ServeContextProtocol(Protocol):
 
     def resolve_dataset_uri(self, request: dict[str, object]) -> str:
         """Resolve a dataset URI from a request payload."""
+        ...
 
     def get_sample_objects(
         self,
@@ -63,6 +64,7 @@ class ServeContextProtocol(Protocol):
         sample_ids: list[int],
     ) -> list[Sample]:
         """Return samples selected by the request."""
+        ...
 
 
 @runtime_checkable
@@ -576,7 +578,7 @@ def _stop_process(process: Any) -> None:
 
 def _run_server_until_process_exits(
     server: ServerLifecycleProtocol,
-    process: object,
+    process: Any,
 ) -> None:
     """Run the HTTP server until an external process exits.
 

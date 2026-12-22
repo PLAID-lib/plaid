@@ -395,7 +395,7 @@ class PlaidDatasetService:
         if not target.is_dir():
             raise ValueError(f"Not a directory: {target}")
         self._ensure_within_browse_roots(target)
-        entries: list[dict[str, object]] = []
+        entries: list[dict[str, Any]] = []
         for entry in sorted(target.iterdir()):
             if not entry.is_dir():
                 continue

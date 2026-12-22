@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 from subprocess import Popen
 from types import SimpleNamespace
-from typing import Optional
+from typing import Any, Optional
 from urllib import error, request
 
 import pytest
@@ -276,6 +276,7 @@ def test_process_request_json_returns_response_and_propagates_errors(
         if isinstance(node, ast.FunctionDef) and node.name == "_request_json"
     )
     namespace = {
+        "Any": Any,
         "Optional": Optional,
         "json": json,
         "request": request,

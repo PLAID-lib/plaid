@@ -1,6 +1,6 @@
 """Protocol definition for storage backend modules."""
 
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
@@ -27,7 +27,7 @@ class BackendModule(Protocol):
     name: str
 
     @staticmethod
-    def init_from_disk(path: str | Path) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> dict[str, Any]:
         """Load a dataset dictionary from local storage."""
         ...
 

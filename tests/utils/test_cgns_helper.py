@@ -42,6 +42,17 @@ class Test_cgns_helper:
         print(base_names_unique)
         assert base_names_unique == ["Base_2_2"]
 
+    def test_get_names_ignore_nodes_without_type(self):
+        base = ["Base", None, [["Section", None, [], ""]], "CGNSBase_t"]
+        tree = ["CGNSTree", None, [base, ["Other", None, [], ""]], "CGNSTree_t"]
+        assert cgns_helper.get_base_names(tree) == ["Base"]
+        assert cgns_helper.get_element_names(tree) == []
+
+    def test_unflatten_empty_tree(self):
+        tree = ["CGNSTree", None, [], "CGNSTree_t"]
+        flat, cgns_types = cgns_helper.flatten_cgns_tree(tree)
+        assert cgns_helper.unflatten_cgns_tree(flat, cgns_types) == tree
+
     def test_get_time_values(self, samples):
         tree = samples[0].get_tree()
         time_value = cgns_helper.get_time_values(tree)

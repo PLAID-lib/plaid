@@ -22,6 +22,8 @@ from typing import Any
 import fsspec
 import yaml
 import zarr
+import zarr.errors
+import zarr.storage
 from datasets import IterableDataset
 from datasets.splits import NamedSplit
 from huggingface_hub import hf_hub_download, snapshot_download
@@ -277,7 +279,7 @@ def init_datasetdict_from_disk(
     )
     return {
         sn: ZarrDataset(
-            zarr.open(zarr.storage.LocalStore(local_path / sn), mode="r"),
+            zarr.open_group(zarr.storage.LocalStore(local_path / sn), mode="r"),
             path,
             features,
         )

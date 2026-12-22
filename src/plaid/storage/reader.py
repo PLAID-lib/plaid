@@ -267,6 +267,7 @@ def init_from_disk(
     infos = load_infos_from_disk(local_dir)
 
     backend = infos.storage_backend
+    assert backend is not None  # required in persisted infos
     num_samples = infos.num_samples
 
     datasetdict = get_backend(backend).init_from_disk(path=local_dir)
@@ -306,7 +307,7 @@ def download_from_hub(
     split_ids: dict[str, Iterable[int]] | None = None,
     features: list[str] | None = None,
     overwrite: bool = False,
-):
+) -> None:
     """Download a PLAID dataset from Hugging Face Hub to local disk.
 
     This function downloads a dataset from Hugging Face Hub, including data, metadata,
@@ -367,6 +368,7 @@ def init_streaming_from_hub(
     infos = load_infos_from_hub(repo_id)
 
     backend = infos.storage_backend
+    assert backend is not None  # required in persisted infos
     num_samples = infos.num_samples
 
     backend_spec = get_backend(backend)

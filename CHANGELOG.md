@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (CI) pass PR titles and release tags through environment variables, pin the publishing actions to commit SHAs, use the locked dependencies, and cancel superseded runs.
 - (tests) run the test suite in parallel with `pytest-xdist` in CI and in the pytest hook, which runs at pre-push instead of pre-commit. Existing clones must sync the development environment and run `pre-commit install` again.
 - (typing) ship `py.typed`, so that type checkers use the annotations of plaid.
+- (typing) `Sample.get_nodes`, `get_elements`, `get_nodal_tags` and `get_element_tags` are annotated with `np.ndarray`.
 - (CI) the lint workflow runs pyright and blocks new errors, and ruff also checks the `B`, `UP` and `SIM` rules.
 
 ### Fixed
@@ -57,6 +58,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `get_element_tags` returns the cell `ZoneSubRegion_t` tags, and family tags account for `MIXED` sections.
 - (sample) `add_global` no longer stores `None` when an existing global is replaced by a boolean or by an array of a dtype that pyCGNS does not know. Boolean scalars are stored as integers, and zero-dimensional arrays can be read back.
 - (sample) `get_nodal_tags` names `ZoneSubRegion_t` tags after their own node and supports zones without BC or `GridLocation`. `PointRange` is read in its `(1, 2)` form and includes both ends in 2D; tags of structured zones follow the node order of `get_nodes`.
+- (sample) `del_global` no longer raises after deleting a one-character string, or a string or boolean array of size 1.
+- (sample) `get_feature_by_path` accepts `np.float32` times, and the feature-path methods handle an empty `Sample`.
+- (cgns_helper) nodes with an empty type are no longer taken for bases or elements, and `unflatten_cgns_tree` accepts an empty tree.
 - (sample) `get_global_names` returns unique names and no longer hides names containing `Time`; `get_tree(only_mesh=True)` and `get_feature_paths_by_type` accept any base name; `get_nodes` supports grids without `CoordinateY`; loading ignores files other than `mesh_*.cgns` in `meshes/`.
 - (sample) `Sample.add_field` writes to a single solution node instead of every node at the same location, and uses the full node and cell counts of structured zones, as `summarize_cgns_tree` does. Solutions without `GridLocation` are handled as `Vertex`.
 - (sample) `Sample.update_feature_by_path` no longer changes the caller's array or creates an empty tree.

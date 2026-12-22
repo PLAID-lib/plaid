@@ -1,6 +1,6 @@
 """Package for CGNS storage."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -24,7 +24,7 @@ class CgnsBackend:
     name = "cgns"
 
     @staticmethod
-    def init_from_disk(path: str | Path) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> dict[str, Any]:
         return init_datasetdict_from_disk(path=path)
 
     @staticmethod
