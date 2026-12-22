@@ -187,8 +187,9 @@ def test_stream_next_moves_forward_until_exhausted(server, calls, navigation) ->
     assert (state.is_streaming, state.stream_position) == (True, -1)
 
     calls.clear()
-    ctrl.stream_next()
-    ctrl.stream_next()
+    for _ in range(2):
+        ctrl.stream_next()
+        state.flush()
     assert (state.stream_position, state.sample_index) == (1, 1)
     assert (state.sample_count, state.sample_id) == (2, "cursor")
     assert calls == ["refresh_view", "refresh_view"]
@@ -203,6 +204,30 @@ def test_stream_next_moves_forward_until_exhausted(server, calls, navigation) ->
     assert state.status == "Failed to reset stream cursor: boom"
 
 
+def test_selecting_a_stream_loads_nothing_before_next(
+    server, calls, navigation
+) -> None:
+    state, ctrl = server.state, server.controller
+    state.update({"dataset_id": "ds", "split": "Train"})
+    navigation.refresh_samples()
+    state.sample_index = 2
+    state.flush()
+
+    calls.clear()
+    state.dataset_id = "org/s"
+    navigation.refresh_samples()
+    state.flush()
+    assert (state.stream_position, state.sample_index) == (-1, 0)
+    assert navigation.service.remaining == 2
+
+    # Each click loads its sample once, also when ``sample_id`` changes.
+    for _ in range(2):
+        calls.clear()
+        ctrl.stream_next()
+        state.flush()
+        assert calls == ["refresh_view"]
+
+
 def test_stream_index_cannot_go_back_or_past_the_end(server, calls, navigation) -> None:
     state = server.state
     state.update({"dataset_id": "org/s", "split": "train"})
@@ -214,7 +239,7 @@ def test_stream_index_cannot_go_back_or_past_the_end(server, calls, navigation) 
     state.flush()
     assert (state.stream_position, state.sample_count) == (1, 3)
     assert state.sample_max_index == 2
-    assert "refresh_view" in calls
+    assert calls == ["refresh_view"]
 
     state.sample_index = 0
     state.flush()
@@ -373,17 +398,13 @@ def features(server, calls):
         set_features=calls.record("set_features"),
         is_streaming=lambda dataset_id: dataset_id == "org/s",
     )
-    suppress, force = {"pending": False}, {"pending": False}
-    refresh = register_features(
-        server, service, suppress, force, calls.record("refresh_samples")
-    )
+    force = {"pending": False}
+    refresh = register_features(server, service, force, calls.record("refresh_samples"))
     server.state.dataset_id = "ds"
     refresh()
     server.state.flush()
     force["pending"] = False
-    return types.SimpleNamespace(
-        service=service, suppress=suppress, force=force, refresh=refresh
-    )
+    return types.SimpleNamespace(service=service, force=force, refresh=refresh)
 
 
 def test_new_dataset_starts_with_an_empty_filter(server, calls, features) -> None:
@@ -392,7 +413,6 @@ def test_new_dataset_starts_with_an_empty_filter(server, calls, features) -> Non
     assert state.base_options == ["Base_2_2", "Base_3_3"]
     assert (state.active_base, state.show_globals) == (None, False)
     assert (state.available_features, state.has_features) == ([], True)
-    assert features.suppress == {"pending": False}
 
     features.service.list_available_bases = features.service.set_features = _fail
     features.refresh()
@@ -427,13 +447,15 @@ def test_base_and_globals_toggles_build_the_filter(server, calls, features) -> N
     ]
 
 
-def test_suppressed_filter_changes_are_ignored(server, calls, features) -> None:
-    """The guard is the dictionary of the sample loader, not a copy."""
+def test_new_dataset_resets_the_base_without_reloading(server, calls, features) -> None:
+    state = server.state
+    state.active_base = "Base_2_2"
+    state.flush()
     calls.clear()
-    features.suppress["pending"] = True
-    server.state.active_base = "Base_2_2"
-    server.state.flush()
-    assert calls == []
+    features.refresh()
+    state.flush()
+    assert (state.active_base, state.available_features) == (None, [])
+    assert calls == [("set_features", "ds", [])]
 
 
 def test_field_buttons_apply_the_filter(server, calls, features) -> None:
@@ -487,7 +509,8 @@ def test_split_change_resets_the_filter_except_for_streams(
     state.split = "test"
     state.flush()
     assert (state.active_base, state.selected_features) == (None, [])
-    assert calls[:2] == [("set_features", "ds", []), "refresh_samples"]
+    assert state.available_features == []
+    assert calls == [("set_features", "ds", []), "refresh_samples"]
 
     for dataset_id in ("org/s", None):
         calls.clear()

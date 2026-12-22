@@ -874,6 +874,7 @@ def test_streaming_base_options_survive_initialisation_and_split_switch(
     assert server.state.base_options == ["Base_2_2"]
     assert server.state.sample_id is None
     assert server.state.stream_position == -1
+    assert server.state.stream_exhausted is False
 
     server.state.split = "other"
     server.state.flush()

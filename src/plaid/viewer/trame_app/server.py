@@ -130,14 +130,6 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     # filter, so without this force-refresh the renderer would keep
     # showing the pre-filter CGNS file).
     force_artifact_refresh: dict[str, bool] = {"pending": False}
-    # Re-entrancy guard for the (active_base, show_globals) state
-    # listener. ``_refresh_sample_view_impl`` re-syncs
-    # ``state.active_base`` from the freshly loaded CGNS (e.g. it
-    # restores the previous selection when the new sample exposes the
-    # same base), and ``_refresh_available_features`` resets it to
-    # ``None`` on every dataset switch. Both writes would otherwise
-    # re-fire ``_on_user_filter`` and trigger an infinite reload loop.
-    suppress_user_filter: dict[str, bool] = {"pending": False}
     # Pre-computed globals descriptors for the active sample, keyed by
     # time value. Built once per selection by ``_refresh_sample_view_impl``
     # so the playback loop in ``_apply_time_step_impl`` can refresh the
@@ -617,11 +609,8 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
             # Preserve the user's base selection across samples when the
             # same base still exists; otherwise fall back to the first
             # renderable base.
-            # Re-syncing ``state.active_base`` from the freshly-loaded
-            # CGNS would otherwise re-fire the ``_on_user_filter``
-            # listener and trigger another sample reload (the user did
-            # not change their pick). Suppress the listener for the
-            # duration of the assignment.
+            # Dropping a base that the new sample lacks fires
+            # ``_on_user_filter``, which empties the filter to match.
             # Preserve the user's pick verbatim. We deliberately do NOT
             # auto-fallback to ``visual_bases[0]`` when ``previous`` is
             # ``None`` or absent from the freshly loaded CGNS: doing so
@@ -634,12 +623,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
             # "Globals only" intent.
             previous = state.active_base
             new_active = previous if previous in visual_bases else None
-            if new_active != previous:
-                suppress_user_filter["pending"] = True
-                try:
-                    state.active_base = new_active
-                finally:
-                    suppress_user_filter["pending"] = False
+            state.active_base = new_active
             if state.active_base is not None:
                 _apply_base_selection(pipeline.reader, [state.active_base])
             _refresh_field_options()
@@ -798,7 +782,6 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     refresh_available_features = register_features(
         server,
         dataset_service,
-        suppress_user_filter,
         force_artifact_refresh,
         refresh_samples,
     )

@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- (dataset-viewer) selecting a stream no longer consumes its first sample before "Next", and changing split or dataset with a base selected no longer reloads the samples twice.
 - (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
 - (sample) fix `Sample.save_to_dir` transposing C-ordered multi-dimensional arrays (including `Zone_t` of samples read from zarr) when saving to CGNS. Files already written from such arrays stay transposed and must be regenerated.
 - (sample) `Sample.save_to_dir(memory_safe=True)` raises `subprocess.CalledProcessError` when the writing subprocess fails, instead of silently producing no file.

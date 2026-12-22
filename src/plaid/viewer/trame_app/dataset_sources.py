@@ -232,10 +232,7 @@ def register_dataset_sources(
         if not config.allow_root_change:
             return
         start = (state.datasets_root_text or "").strip() or None
-        try:
-            _load_browse_view(start)
-        except Exception:  # noqa: BLE001
-            _load_browse_view(None)
+        _load_browse_view(start)
         state.browse_dialog = True
 
     @ctrl.set("browse_cd")

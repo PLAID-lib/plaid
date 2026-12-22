@@ -15,7 +15,6 @@ logger = logging.getLogger(__name__)
 def register_features(
     server: Any,
     dataset_service: PlaidDatasetService,
-    suppress_user_filter: dict[str, bool],
     force_artifact_refresh: dict[str, bool],
     refresh_samples: Callable[[], None],
 ) -> Callable[[], None]:
@@ -26,8 +25,6 @@ def register_features(
     Args:
         server: Trame server, before it starts.
         dataset_service: Lists the features and stores the active filter.
-        suppress_user_filter: Guard shared with the sample loader: its
-            ``pending`` flag mutes the base and Globals listener.
         force_artifact_refresh: Flag shared with the sample loader: its
             ``pending`` flag makes the next load rebuild the artifact.
         refresh_samples: Reloads the samples of the active split.
@@ -104,16 +101,13 @@ def register_features(
         # Reset both controls to "off" so a freshly selected dataset
         # never triggers an implicit load. The empty filter pushed
         # below makes ``_refresh_sample_view_impl`` short-circuit and
-        # display the placeholder hint until the user opts in. The
-        # suppression guard prevents these writes from re-firing
-        # ``_on_user_filter`` (which would push another empty filter
-        # in a tight loop).
-        suppress_user_filter["pending"] = True
-        try:
+        # display the placeholder hint until the user opts in.
+        # ``_on_user_filter`` is muted: it would push another empty
+        # filter and reload the samples a second time.
+        with state.suppress_change_listeners("active_base", "show_globals"):
             state.active_base = None
             state.show_globals = False
-        finally:
-            suppress_user_filter["pending"] = False
+        state.available_features = []
         # Default policy on dataset (re)selection: start with an EMPTY
         # filter, not "no filter". An empty filter means
         # ``_refresh_sample_view_impl`` short-circuits with the
@@ -288,15 +282,12 @@ def register_features(
         # Without this, ``state.active_base`` would still point at the
         # previous split's pick (which may not even exist in the new
         # split) and silently re-trigger ``_apply_user_filter`` with a
-        # stale base name. ``suppress_user_filter`` prevents that
-        # listener from racing with the explicit ``_apply_features``
-        # call below.
-        suppress_user_filter["pending"] = True
-        try:
+        # stale base name. That listener is muted because
+        # ``_apply_features`` below already reloads the samples.
+        with state.suppress_change_listeners("active_base", "show_globals"):
             state.active_base = None
             state.show_globals = False
-        finally:
-            suppress_user_filter["pending"] = False
+        state.available_features = []
         state.selected_features = []
         _apply_features()
 
@@ -421,8 +412,6 @@ def register_features(
 
     @state.change("active_base", "show_globals")
     def _on_user_filter(**_: object) -> None:
-        if suppress_user_filter["pending"]:
-            return
         _apply_user_filter()
 
     return _refresh_available_features

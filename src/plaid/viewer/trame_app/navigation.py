@@ -156,6 +156,15 @@ def register_navigation(
         if same_id and new_sample_id is not None:
             refresh_sample_view()
 
+    def _show_stream_sample() -> None:
+        """Display the sample under the stream cursor, once."""
+        # The ``sample_id`` listener refreshes the view after the first fetch
+        # only: later samples have the same id.
+        same_id = state.sample_id == STREAM_CURSOR_ID
+        state.sample_id = STREAM_CURSOR_ID
+        if same_id:
+            refresh_sample_view()
+
     @state.change("sample_index")
     def _on_sample_index(**_: object) -> None:
         try:
@@ -172,10 +181,12 @@ def register_navigation(
                 return
             split = state.split if state.split != "__default__" else None
             position = int(state.stream_position)
-            if idx <= position:
+            if idx <= max(0, position):
                 # Already-visited step: a streaming iterator cannot be
                 # rewound, so the view keeps the most recently fetched
-                # sample. We simply update the slider label.
+                # sample. We simply update the slider label. Index 0 before
+                # any fetch is the reset of ``_refresh_samples``, not a
+                # request: only "Next" fetches the first sample.
                 state.sample_index = max(0, position)
                 return
             # Advance the cursor step-by-step until it matches ``idx``
@@ -195,11 +206,7 @@ def register_navigation(
             # fetch the next sample on the next right-arrow press.
             state.sample_count = int(state.stream_position) + 2
             state.sample_max_index = int(state.stream_position) + 1
-            state.sample_id = "cursor"
-            # ``sample_id`` did not actually change ("cursor" both times),
-            # so the ``@state.change("sample_id")`` listener is skipped.
-            # Force a refresh explicitly.
-            refresh_sample_view()
+            _show_stream_sample()
             return
         ids = list(state.sample_ids or [])
         if not ids:
@@ -251,12 +258,8 @@ def register_navigation(
         state.sample_count = new_position + 1
         state.sample_max_index = new_position
         state.sample_index = new_position
-        state.sample_id = STREAM_CURSOR_ID
-        # ``sample_id`` did not actually change (both times the sentinel
-        # ``STREAM_CURSOR_ID``), so the ``@state.change("sample_id")``
-        # listener is skipped. Refresh the view directly instead. The
-        # status bar text is set inside ``_refresh_sample_view_impl`` as
+        # The status bar text is set inside ``_refresh_sample_view_impl`` as
         # a 0-based step label for streaming mode.
-        refresh_sample_view()
+        _show_stream_sample()
 
     return _refresh_splits, _refresh_samples
