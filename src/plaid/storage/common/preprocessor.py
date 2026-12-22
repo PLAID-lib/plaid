@@ -159,8 +159,8 @@ def build_sample_dict(
                 times_acc.append([time, -1, -1])
                 continue
 
-            # Deduplicate identical arrays
-            key = _hash_value(value_np)
+            # Deduplicate identical arrays, which needs several times
+            key = _hash_value(value_np) if len(sample_flat_trees) > 1 else None
             if key in known_values:
                 start, end = known_values[key]  # pragma: no cover
             else:
@@ -235,13 +235,14 @@ def _hash_value(value: Any) -> str:
         value: The value to hash (np.ndarray or basic types).
 
     Returns:
-        str: The MD5 hash of the value, including the dtype and shape of arrays.
+        str: The SHA-256 hash of the value, including the dtype and shape of arrays.
     """
     if isinstance(value, np.ndarray):
-        contiguous_value = np.ascontiguousarray(value)
-        header = f"{value.dtype.str}{value.shape}".encode("ascii")
-        return hashlib.md5(header + contiguous_value.tobytes(order="C")).hexdigest()
-    return hashlib.md5(str(value).encode("utf-8")).hexdigest()
+        # SHA-256 is faster than MD5 on most processors.
+        digest = hashlib.sha256(f"{value.dtype.str}{value.shape}".encode("ascii"))
+        digest.update(np.ascontiguousarray(value))  # without copying the bytes
+        return digest.hexdigest()
+    return hashlib.sha256(str(value).encode("utf-8")).hexdigest()
 
 
 def process_shard(
