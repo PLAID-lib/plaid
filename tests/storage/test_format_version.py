@@ -203,6 +203,7 @@ def test_version_survives_push_and_download(tmp_path, monkeypatch):
         if path_in_repo == "infos.yaml":
             uploaded[path_in_repo] = path_or_fileobj.read()
 
+    monkeypatch.setattr(HfApi, "list_repo_files", lambda *_, **__: [])
     monkeypatch.setattr(HfApi, "upload_file", upload_file)
     monkeypatch.setattr(HfApi, "upload_folder", lambda *_, **__: None)
     backend = SimpleNamespace(

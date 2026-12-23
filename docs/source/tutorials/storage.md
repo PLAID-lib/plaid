@@ -183,6 +183,17 @@ print(f"duration push to hub N_PROC={N_PROC} is {time.time()-start} s")
 # Note: for maximal compatibility, you may need to call `save_to_disk` and `push_to_hub` under an `if __name__ == "__main__":` guard.
 ```
 
+!!! warning "Pushing a smaller dataset to the same repository"
+    By default, `push_to_hub` keeps the samples of the repository that the local dataset
+    no longer has, and lists them in a warning: they are then downloaded with the
+    dataset, and `init_from_disk` refuses the copy if a whole split was removed.
+    `push_to_hub(..., delete_stale=True)` deletes them, including the splits
+    that were removed. Do not use it with a partial copy of the dataset: it is refused
+    when samples or features are missing.
+
+    With the **hf_datasets** backend, the shards of the pushed splits are always
+    replaced, and removing a split of the repository requires `delete_stale=True`.
+
 ## How to read data from disk/hub
 
 ```python

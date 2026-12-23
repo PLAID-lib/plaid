@@ -375,9 +375,6 @@ def init_streaming_from_hub(
         tuple: A tuple containing (datasetdict, converterdict) where datasetdict maps
             split names to streaming dataset objects and converterdict maps split names to Converter objects.
     """
-    flat_cst, variable_schema, constant_schema, cgns_types = load_metadata_from_hub(
-        repo_id
-    )
     infos = load_infos_from_hub(repo_id)
 
     backend = infos.storage_backend
@@ -388,6 +385,17 @@ def init_streaming_from_hub(
     datasetdict = backend_spec.init_datasetdict_streaming_from_hub(
         repo_id, split_ids, features
     )
+
+    if backend == "cgns":
+        # As in ``init_from_disk``: no metadata is published for this backend.
+        flat_cst = {str(s): {} for s in datasetdict}
+        variable_schema = {}
+        constant_schema = {str(s): {} for s in datasetdict}
+        cgns_types = {}
+    else:
+        flat_cst, variable_schema, constant_schema, cgns_types = load_metadata_from_hub(
+            repo_id
+        )
 
     converterdict = {}
     for split in datasetdict:

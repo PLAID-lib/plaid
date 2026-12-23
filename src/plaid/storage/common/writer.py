@@ -6,12 +6,14 @@ serialization of infos, problem definitions, and dataset tree structures, and th
 card of the backends that write one folder per sample.
 """
 
+import glob
 import io
 import json
 import logging
+import re
 import shutil
 import tempfile
-from collections.abc import Callable, Generator, Iterator
+from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import as_completed
 from contextlib import contextmanager, suppress
 from itertools import accumulate
@@ -20,13 +22,19 @@ from typing import Any
 
 import numpy as np
 import yaml
-from huggingface_hub import DatasetCard, HfApi
+from huggingface_hub import (
+    CommitOperationAdd,
+    CommitOperationDelete,
+    DatasetCard,
+    HfApi,
+)
+from huggingface_hub.errors import RepositoryNotFoundError
 from tqdm import tqdm
 
 from ...containers.sample import Sample
 from ...infos import Infos
 from ...problem_definition import ProblemDefinition
-from .bridge import encode_strings
+from .bridge import encode_strings, flatten_path
 from .preprocessor import worker_pool
 
 logger = logging.getLogger(__name__)
@@ -424,9 +432,102 @@ def push_local_datasetdict_to_hub(
     )
 
 
+def find_stale_files_on_hub(
+    repo_id: str, local_dir: str | Path, infos: Infos, delete_stale: bool
+) -> list[str]:
+    """List the files of samples on the Hub that a local dataset no longer has.
+
+    Only the files that the zarr and CGNS backends write are listed, in all splits:
+    ``data/<split>/sample_<index>/**`` and ``data/<split>/zarr.json``. With the
+    hf_datasets backend, ``datasets`` replaces the content of ``data/`` by itself: the
+    list is empty, and a push that would delete something else is refused.
+
+    Args:
+        repo_id: The repository ID, which may not exist yet.
+        local_dir: Local directory of the dataset to push.
+        infos: Infos of the dataset to push.
+        delete_stale: Whether the stale files will be deleted. If not, they are only
+            reported by a warning.
+
+    Returns:
+        Paths of the stale files in the repository.
+
+    Raises:
+        ValueError: If the local dataset is incomplete and ``delete_stale`` is True, or
+            if ``datasets`` would delete files that it must not.
+    """
+    try:
+        remote = HfApi().list_repo_files(repo_id, repo_type="dataset")
+    except RepositoryNotFoundError:
+        return []
+    remote = [name for name in remote if name.startswith("data/")]
+
+    if infos.storage_backend == "hf_datasets":
+        shard = re.compile(r"data/([^/]+)-\d{5}-of-\d{5}[^/]*\.parquet")
+        lost = [
+            name
+            for name in remote
+            if not (match := shard.fullmatch(name))
+            or not (delete_stale or match[1] in infos.num_samples)
+        ]
+        if lost:
+            raise ValueError(
+                f"Pushing with the 'hf_datasets' backend would delete {len(lost)} files "
+                f"of '{repo_id}' that are not in the splits to push: {lost[:10]}. Pass "
+                "delete_stale=True to delete the removed splits, and move the files that "
+                "are not parquet shards out of 'data/'."
+            )
+        return []
+
+    sample_file = re.compile(r"data/[^/]+/(zarr\.json|sample_\d{9,}/.+)")
+    local_dir = Path(local_dir)
+    stale = [
+        name
+        for name in remote
+        if sample_file.fullmatch(name) and not (local_dir / name).is_file()
+    ]
+    if stale and delete_stale:
+        _check_complete(local_dir, infos, stale)
+    elif stale:
+        folders = sorted({"/".join(name.split("/")[:3]) for name in stale})
+        logger.warning(
+            f"'{repo_id}' keeps {len(stale)} stale files that are not in {local_dir}, "
+            f"in {len(folders)} places: {', '.join(folders[:10])}"
+            f"{', ...' if len(folders) > 10 else ''}. They will be downloaded with the "
+            "dataset. Pass delete_stale=True to delete them."
+        )
+    return stale if delete_stale else []
+
+
+def _check_complete(local_dir: Path, infos: Infos, stale: list[str]) -> None:
+    """Refuse a partial copy, whose missing samples or features would look stale."""
+    missing = [
+        f"data/{split}/sample_{index:09d}"
+        for split, n_samples in infos.num_samples.items()
+        for index in range(n_samples)
+        if not (local_dir / f"data/{split}/sample_{index:09d}").is_dir()
+    ]
+    if infos.storage_backend == "zarr":
+        with open(local_dir / "variable_schema.yaml", encoding="utf-8") as f:
+            keys = {flatten_path(path) for path in yaml.safe_load(f)}
+        # A feature of the schema is stored in one sample at least.
+        missing += [
+            key
+            for key in sorted(
+                keys & {part for s in stale for part in s.split("/")[3:4]}
+            )
+            if not any(local_dir.glob(f"data/*/sample_*/{glob.escape(key)}"))
+        ]
+    if missing:
+        raise ValueError(
+            f"{local_dir} is incomplete, delete_stale=True would delete data that is "
+            f"not stale. Missing: {missing[:10]}"
+        )
+
+
 def push_infos_to_hub(
-    repo_id: str, infos: Infos
-) -> None:  # pragma: no cover (not tested in unit tests)
+    repo_id: str, infos: Infos, stale_files: Sequence[str] = ()
+) -> None:
     """Upload dataset infos.yaml to a Hugging Face dataset repository.
 
     Serializes the provided ``infos`` to YAML using :class:`Infos` and uploads
@@ -435,6 +536,8 @@ def push_infos_to_hub(
     Args:
         repo_id (str): Hugging Face dataset repository identifier (e.g. "user/repo").
         infos (Infos): Dataset infos to upload.
+        stale_files (Sequence[str]): Files of the repository to delete in the same
+            commit, so that the declared number of samples always has its samples.
 
     Raises:
         ValueError: If ``infos`` is an empty mapping.
@@ -446,6 +549,17 @@ def push_infos_to_hub(
         infos.save_to_file(tmp_path)
         with open(tmp_path, "rb") as f:
             yaml_buffer = io.BytesIO(f.read())
+    if stale_files:
+        api.create_commit(
+            repo_id,
+            operations=[
+                CommitOperationAdd("infos.yaml", yaml_buffer),
+                *(CommitOperationDelete(name, is_folder=False) for name in stale_files),
+            ],
+            repo_type="dataset",
+            commit_message="Upload infos.yaml and delete stale samples",
+        )
+        return
     api.upload_file(
         path_or_fileobj=yaml_buffer,
         path_in_repo="infos.yaml",

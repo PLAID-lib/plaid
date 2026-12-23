@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from plaid.storage.common.writer import (
+    find_stale_files_on_hub,
     prepare_folder,
     push_infos_to_hub,
     push_local_metadata_to_hub,
@@ -315,6 +316,7 @@ def push_to_hub(
     dataset_long_description: str | None = None,
     illustration_urls: list[str] | None = None,
     arxiv_paper_urls: list[str] | None = None,
+    delete_stale: bool = False,
 ) -> None:
     """Push a local PLAID dataset to Hugging Face Hub.
 
@@ -336,6 +338,17 @@ def push_to_hub(
         dataset_long_description: Optional detailed description.
         illustration_urls: Optional list of illustration URLs.
         arxiv_paper_urls: Optional list of arXiv paper URLs.
+        delete_stale: If True, deletes from the repository the samples that
+            ``local_dir`` does not have, including those of removed splits. If False,
+            they are kept with a warning. Only sample files under ``data/`` are deleted,
+            after the upload of the new ones. The ``'hf_datasets'`` backend
+            always replaces the shards of the pushed splits, and needs this option to
+            push a dataset without a split of the repository.
+
+    Raises:
+        ValueError: If ``local_dir`` is a partial copy of its dataset and
+            ``delete_stale`` is True, or if the ``'hf_datasets'`` backend would delete
+            something else than shards to replace. Nothing is uploaded in these cases.
     """
     infos = load_infos_from_disk(local_dir)
 
@@ -344,6 +357,8 @@ def push_to_hub(
         raise ValueError("Missing 'storage_backend' in persisted infos")
 
     backend_spec = get_backend(backend)
+    # Before the upload, to change nothing on the Hub when it raises.
+    stale_files = find_stale_files_on_hub(repo_id, local_dir, infos, delete_stale)
     backend_spec.push_local_to_hub(repo_id, local_dir, num_workers=num_workers)
     backend_spec.configure_dataset_card(
         repo_id,
@@ -360,6 +375,6 @@ def push_to_hub(
     if backend != "cgns":
         push_local_metadata_to_hub(repo_id, local_dir)
 
-    push_infos_to_hub(repo_id, infos)
+    push_infos_to_hub(repo_id, infos, stale_files)
 
     push_local_problem_definitions_to_hub(repo_id, local_dir)

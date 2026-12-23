@@ -989,17 +989,18 @@ def test_push_to_hub_uses_existing_hub_methods(tmp_path, monkeypatch, backend):
     _save_and_load(path, {"train": [_mesh_sample(0), _mesh_sample(1)]}, backend)
     # Unknown methods and arguments raise, as with the installed huggingface_hub.
     api = create_autospec(HfApi, instance=True)
+    api.list_repo_files.return_value = []
     monkeypatch.setattr(common_writer, "HfApi", lambda: api)
     card = create_autospec(common_writer.DatasetCard)
     monkeypatch.setattr(common_writer, "DatasetCard", card)
 
     push_to_hub("org/ds", path, num_workers=2)
 
+    api.list_repo_files.assert_called_once_with("org/ds", repo_type="dataset")
+    uploads = [c for c in api.mock_calls if c[0].startswith(("create", "upload"))]
     # ``upload_folder`` requires an existing repository.
-    assert api.mock_calls[0] == call.create_repo(
-        "org/ds", repo_type="dataset", exist_ok=True
-    )
-    assert api.mock_calls[1] == call.upload_folder(
+    assert uploads[0] == call.create_repo("org/ds", repo_type="dataset", exist_ok=True)
+    assert uploads[1] == call.upload_folder(
         folder_path=path,
         repo_id="org/ds",
         repo_type="dataset",
