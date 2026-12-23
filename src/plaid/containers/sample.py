@@ -316,6 +316,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         if path.is_dir():
             if overwrite:
+                path = path.resolve()  # replace the target of a link, not the link
                 with tempfile.TemporaryDirectory(
                     prefix=f".{path.name}_", dir=path.parent
                 ) as tmpdir:

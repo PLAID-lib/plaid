@@ -11,8 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - (plaid-serve) **behaviour change:** the server listens on `127.0.0.1` by default; pass `--host 0.0.0.0` to accept remote clients. Exactly one of `--dataset` (the only dataset served) and the new `--root` (directory in which requests can select a dataset) is now required.
 - (plaid-serve) request bodies are limited to 1 MiB, and invalid requests, such as unknown sample IDs or a missing problem definition, return HTTP 400.
-- (plaid-serve) a `/samples` request accepts at most 100 distinct `sample_ids`; send several requests to get more samples.
-- (plaid-serve) the server answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`.
+- (plaid-serve) a `/samples` request accepts at most 100 distinct `sample_ids`; `PlaidClient.samples` sends several requests when needed.
+- (plaid-serve) the server answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
 - (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
 - (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
 - (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) invalid arguments raise `ValueError` or `TypeError` instead of `AssertionError`, also with `python -O`.
 - (storage) `save_to_disk` and `download_from_hub` write `infos.yaml` last, so a `sample_callback` can no longer read it. `init_from_disk` names the splits that `infos.yaml` does not declare in its `KeyError`.
 - (storage) with `num_proc > 1`, a `ValueError` raised while preprocessing samples is no longer wrapped in a `RuntimeError`.
+- (storage) parallel writes use `concurrent.futures.ProcessPoolExecutor`, which limits `num_proc` to 61 on Windows.
 - (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
 - (storage) `huggingface_hub>=2.7,<3` is now a declared dependency. `num_workers` has no effect in `push_to_hub` with the `cgns` and `zarr` backends. `plaid.storage.common.reader.prepare_local_folder_for_download` is removed.
 - (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
@@ -56,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `save_to_disk` and `download_from_hub` with `overwrite=True` replace the existing dataset only once the new one is complete; both need disk space meanwhile. If the replacement itself fails, both are kept: Windows cannot replace a dataset that is still loaded.
 - (storage) a dataset whose first writing or download was interrupted raises a clear `FileNotFoundError` when loaded, instead of passing for a smaller complete dataset. Datasets interrupted with older versions are not detected: check them with `plaid-check`.
 - (storage) `save_to_disk` removes what it wrote when a first write fails, so that a retry does not need `overwrite=True`.
+- (storage) `save_to_disk` with `num_proc > 1` no longer waits forever when a worker process dies (crash in a library, lack of memory) or when `worker_initializer` fails: it raises a `RuntimeError`, removes an incomplete new dataset and keeps an existing one.
 - (storage) `save_to_disk` with the `zarr` and `hf_datasets` backends raises a `ValueError` naming the node instead of silently altering a text: NUL character before its end, array of several strings, or constant multi-character bytes. Trailing NUL padding is still removed.
 - (storage) accented (UTF-8) text values stored as `S1` arrays round-trip with the `zarr` and `hf_datasets` backends.
 - (storage) `Converter.sample_to_plaid` keeps the stored dtypes with `hf_datasets`.

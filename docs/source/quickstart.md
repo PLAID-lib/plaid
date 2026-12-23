@@ -65,7 +65,8 @@ After such a crash:
   dataset has no `infos.yaml`, so `init_from_disk` refuses it. A dataset that was
   being overwritten is still intact.
 - **Dataset written with `num_proc > 1`:** only a worker process crashes, and
-  `save_to_disk` can then wait forever. Stop it, then run it again as above.
+  `save_to_disk` raises a `RuntimeError`. An incomplete new dataset is removed. Run it
+  again as above.
 - **Sample:** call `save_to_dir` again with `overwrite=True`. Do not use what a new
   sample directory contains: it may load without error but miss time steps. A
   sample that was being overwritten is still intact.

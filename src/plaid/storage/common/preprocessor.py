@@ -8,9 +8,12 @@ parallel processing of sample shards.
 import hashlib
 import logging
 import multiprocessing as mp
-from collections.abc import Callable, Generator, Iterable, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
+from contextlib import contextmanager
 from queue import Empty
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from tqdm import tqdm
@@ -23,6 +26,48 @@ logger = logging.getLogger(__name__)
 
 # Nodes of these types are dropped when read without a value nor times.
 DATA_ARRAY_TYPES = ("DataArray_t", "IndexArray_t")
+
+# What decides if a dataset needs a ``format_version``, see ``uses_new_format``.
+Trait = Literal[
+    "no_value", "several_texts", "non_ascii", "several_nd_blocks", "empty", "missing"
+]
+
+
+@contextmanager
+def worker_pool(
+    num_proc: int, worker_initializer: Callable[[], None] | None = None
+) -> Iterator[ProcessPoolExecutor]:
+    """Provide worker processes, stopped at once if an exception is raised.
+
+    ``multiprocessing.Pool`` is not used since it waits forever for a dead worker.
+
+    Args:
+        num_proc: Number of processes.
+        worker_initializer: Optional callable executed once when each worker starts.
+
+    Yields:
+        ProcessPoolExecutor: The pool to submit jobs to.
+
+    Raises:
+        RuntimeError: If a worker process died.
+    """
+    try:
+        with ProcessPoolExecutor(num_proc, initializer=worker_initializer) as pool:
+            try:
+                yield pool
+            except BaseException:
+                # Otherwise, leaving the pool waits for the running and queued jobs.
+                # ``terminate_workers`` does it from Python 3.14 on.
+                for process in list((pool._processes or {}).values()):
+                    process.terminate()
+                raise
+    except BrokenProcessPool as error:
+        raise RuntimeError(
+            "A worker process died, so the parallel run was stopped and its output is "
+            "incomplete. Likely causes: a crash in a compiled library, a process killed "
+            "for lack of memory, or an error in `worker_initializer` (then logged "
+            "above). Run it again, with a smaller `num_proc` if memory is short."
+        ) from error
 
 
 def infer_dtype(value: Any) -> dict[str, int | str]:
@@ -269,11 +314,11 @@ def select_stored_features(
     return selected
 
 
-def _get_traits(value: np.ndarray | None, times: np.ndarray | None) -> set[str]:
+def _get_traits(value: np.ndarray | None, times: np.ndarray | None) -> set[Trait]:
     """List what plaid 1.1.0 may not read in a feature of :func:`build_sample_dict`."""
     if times is None:
         return {"no_value"}
-    traits = {"no_value"} if np.any(times[1::3] == -1) else set()
+    traits: set[Trait] = {"no_value"} if np.any(times[1::3] == -1) else set()
     if value is None:
         return traits
     size = value.size
@@ -293,7 +338,7 @@ def _get_traits(value: np.ndarray | None, times: np.ndarray | None) -> set[str]:
 
 def uses_new_format(
     backend: str,
-    traits: dict[str, set[str]],
+    traits: dict[str, set[Trait]],
     variable_schema: dict[str, Any],
     flat_cst: dict[str, dict[str, Any]],
 ) -> bool:
@@ -366,7 +411,7 @@ def process_shard(
     dict[str, str],
     dict[str, Any],
     dict[str, dict[str, str | bool | int | set]],
-    dict[str, set[str]],
+    dict[str, set[Trait]],
     int,
 ]:
     """Process a single shard of sample ids and collect per-shard metadata.
@@ -398,7 +443,7 @@ def process_shard(
             - split_constant_leaves (dict[str, dict]): Per-path metadata for constant detection. Each entry
               is a dict with keys "hashes" (set[str]), "count" (int) and "value", which is
               None for a path that varies in the shard or if ``keep_values`` is False.
-            - traits (dict[str, set[str]]): Traits of each feature, see ``_get_traits``.
+            - traits (dict[str, set[Trait]]): Traits of each feature, see ``_get_traits``.
             - n_samples_processed (int): Number of samples processed in this shard.
 
     Raises:
@@ -408,7 +453,7 @@ def process_shard(
     split_all_paths = set()
     shard_global_cgns_types = {}
     shard_global_feature_types = {}
-    shard_traits = {}
+    shard_traits: dict[str, set[Trait]] = {}
 
     if shard_ids is not None:
         generator = generator_fn([shard_ids])  # pragma: no cover
@@ -513,7 +558,7 @@ def preprocess_splits(
     dict[str, str],
     dict[str, Any],
     dict[str, int],
-    dict[str, set[str]],
+    dict[str, set[Trait]],
 ]:
     """Pre-process dataset splits: inspect samples to infer features, constants and CGNS metadata.
 
@@ -553,12 +598,13 @@ def preprocess_splits(
                 Aggregated inferred Hugging Face feature types for each variable path.
             - split_n_samples (dict[str, int]):
                 For each split, the total number of samples processed.
-            - global_traits (dict[str, set[str]]):
+            - global_traits (dict[str, set[Trait]]):
                 Traits of each feature, see ``_get_traits``, and "missing" if some samples
                 do not have it.
 
     Raises:
         ValueError: If inconsistent feature types or CGNS types are detected across shards/splits.
+        RuntimeError: If a worker process died or raised another exception.
     """
     global_cgns_types = {}
     global_feature_types = {}
@@ -566,7 +612,7 @@ def preprocess_splits(
     split_var_path = {}
     split_all_paths = {}
     split_n_samples = {}
-    global_traits = {}
+    global_traits: dict[str, set[Trait]] = {}
 
     gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators}
 
@@ -603,17 +649,15 @@ def preprocess_splits(
             shards_data = []
 
             try:
-                with mp.Pool(n_proc, initializer=worker_initializer) as pool:
+                with worker_pool(n_proc, worker_initializer) as pool:
                     results = [
-                        pool.apply_async(
+                        pool.submit(
                             _process_shard_debug,
-                            args=(
-                                generator_fn,
-                                progress_queue,
-                                n_proc,
-                                shard_ids,
-                                i == first,
-                            ),
+                            generator_fn,
+                            progress_queue,
+                            n_proc,
+                            shard_ids,
+                            i == first,
                         )
                         for i, shard_ids in enumerate(shards_ids_list)
                     ]
@@ -634,12 +678,11 @@ def preprocess_splits(
                             except Empty:
                                 # Check for any crashed workers
                                 for r in results:
-                                    if r.ready():
+                                    if r.done():
                                         try:
-                                            r.get(
-                                                timeout=0.1
-                                            )  # will raise worker exception if any
-                                        except ValueError:  # invalid sample
+                                            r.result()  # will raise worker exception if any
+                                        # invalid sample, or dead worker
+                                        except (ValueError, BrokenProcessPool):
                                             raise
                                         except Exception as e:
                                             raise RuntimeError(
@@ -648,7 +691,7 @@ def preprocess_splits(
 
                     # Collect all results
                     for r in results:
-                        shards_data.append(r.get())
+                        shards_data.append(r.result())
 
             finally:
                 manager.shutdown()
@@ -751,7 +794,7 @@ def preprocess(
     dict[str, dict[str, Any]],
     dict[str, int],
     dict[str, str],
-    dict[str, set[str]],
+    dict[str, set[Trait]],
 ]:
     """Preprocess generators to extract schemas and metadata.
 

@@ -125,6 +125,35 @@ def test_failed_first_write_is_removed(tmp_path, backend, existing, nested):
     assert _values(path) == {"train": [0.0, 1.0]}
 
 
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_failed_first_write_keeps_other_files(tmp_path, backend):
+    """A file added meanwhile is kept, only the incomplete dataset is removed."""
+    path = tmp_path / "ds"
+
+    def failing(_index):
+        path.mkdir(exist_ok=True)
+        (path / "notes.txt").write_text("kept")
+        raise ValueError("cannot build the sample")
+
+    with pytest.raises(ValueError, match="cannot build"):
+        save_to_disk(path, failing, {"train": [0, 1]}, backend=backend)
+    assert [p.name for p in path.iterdir()] == ["notes.txt"]
+
+
+# ``cgns`` creates its folder before the first sample, so another writer is refused.
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+def test_failed_first_write_keeps_dataset_of_another_writer(tmp_path, backend):
+    path = tmp_path / "ds"
+
+    def failing(_index):
+        save_to_disk(path, _sample, {"train": [0, 1]}, backend=backend)
+        raise ValueError("cannot build the sample")
+
+    with pytest.raises(ValueError, match="cannot build"):
+        save_to_disk(path, failing, {"train": [0, 1]}, backend=backend)
+    assert _values(path) == {"train": [0.0, 1.0]}
+
+
 def test_download_writes_infos_last(tmp_path, monkeypatch):
     path = tmp_path / "ds"
     infos = Infos(
@@ -218,6 +247,22 @@ def test_sample_overwrite_killed_between_renames(tmp_path):
 
     (kept,) = tmp_path.glob(".sample_*-old")
     assert Sample.load_from_dir(kept).get_global("value") == 1.0
+
+
+def test_sample_overwrite_follows_link(tmp_path):
+    target = tmp_path / "target"
+    _sample(1).save_to_dir(target)
+    link = tmp_path / "link"
+    try:
+        link.symlink_to(target, target_is_directory=True)
+    except OSError:
+        pytest.skip("links are not allowed")
+
+    _sample(2).save_to_dir(link, overwrite=True)
+
+    assert link.is_symlink()
+    assert Sample.load_from_dir(target).get_global("value") == 2
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["link", "target"]
 
 
 def test_sample_overwrite_gives_backup_if_restoring_fails(

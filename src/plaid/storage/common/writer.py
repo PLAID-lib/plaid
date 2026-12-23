@@ -9,10 +9,10 @@ card of the backends that write one folder per sample.
 import io
 import json
 import logging
-import multiprocessing as mp
 import shutil
 import tempfile
 from collections.abc import Callable, Generator, Iterator
+from concurrent.futures import as_completed
 from contextlib import contextmanager, suppress
 from itertools import accumulate
 from pathlib import Path
@@ -27,6 +27,7 @@ from ...containers.sample import Sample
 from ...infos import Infos
 from ...problem_definition import ProblemDefinition
 from .bridge import encode_strings
+from .preprocessor import worker_pool
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ def write_split(
 
     Raises:
         ValueError: If ``num_proc > 1`` without batches.
+        RuntimeError: If a worker process died.
     """
     if num_proc > 1 and not batch_ids_list:
         raise ValueError(
@@ -101,12 +103,10 @@ def write_split(
                 )
             ]
 
-            # If your platform/library stack is sensitive to fork, use spawn:
-            # ctx = mp.get_context("spawn")
-            # with ctx.Pool(processes=num_proc) as pool:
-            with mp.Pool(processes=num_proc, initializer=worker_initializer) as pool:
-                for written in pool.imap_unordered(_write_batch, jobs, chunksize=1):
-                    pbar.update(written)
+            with worker_pool(num_proc, worker_initializer) as pool:
+                futures = [pool.submit(_write_batch, job) for job in jobs]
+                for future in as_completed(futures):
+                    pbar.update(future.result())
         else:
             samples = gen_func(batch_ids_list) if batch_ids_list else gen_func()
             for index, sample in enumerate(samples):
@@ -182,9 +182,21 @@ def prepare_folder(output_folder: Path, overwrite: bool) -> Iterator[Path]:
         logger.warning(f"Cannot remove the old dataset {backup}: {error}")
 
 
+# What ``save_to_disk`` writes before ``infos.yaml``.
+_WRITTEN_NAMES = (
+    "cgns_types.yaml",
+    "constants",
+    "data",
+    "problem_definitions",
+    "variable_schema.yaml",
+)
+
+
 @contextmanager
 def remove_on_failure(folder: Path) -> Iterator[None]:
-    """Remove what was written in ``folder`` if an exception is raised.
+    """Remove the incomplete dataset written in ``folder`` if an exception is raised.
+
+    Other files are kept, as well as a dataset completed meanwhile by another writer.
 
     Args:
         folder: Missing or empty directory. It is kept if it exists, as well as its parents.
@@ -193,12 +205,12 @@ def remove_on_failure(folder: Path) -> Iterator[None]:
     try:
         yield
     except BaseException:
-        if folder.is_dir():
-            for path in folder.iterdir():
-                if path.is_dir() and not path.is_symlink():
+        if not (folder / "infos.yaml").exists():
+            for path in (folder / name for name in _WRITTEN_NAMES):
+                if path.is_dir():
                     shutil.rmtree(path, ignore_errors=True)
                 else:
-                    with suppress(OSError):
+                    with suppress(OSError):  # missing
                         path.unlink()
         for path in created:
             with suppress(OSError):  # missing, or used by something else
