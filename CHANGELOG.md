@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-serve) request bodies are limited to 1 MiB, and invalid requests, such as unknown sample IDs or a missing problem definition, return HTTP 400.
 - (plaid-serve) a `/samples` request accepts at most 100 distinct `sample_ids`; `PlaidClient.samples` sends several requests when needed.
 - (plaid-serve) the server answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
+- (plaid-serve) `plaid-serve --ParaViewRun` returns the exit code of ParaView.
 - (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
 - (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
 - (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
@@ -50,6 +51,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - (dataset-viewer) selecting a stream no longer consumes its first sample before "Next", and changing split or dataset with a base selected no longer reloads the samples twice.
 - (dataset-viewer) fix the extraction and CSV export of Globals with non-ASCII text.
+- (dataset-viewer) the camera is framed again when the dataset changes, and 3D meshes are no longer cut.
+- (dataset-viewer) the colour legend uses enough digits to tell its labels apart.
+- (dataset-viewer) log messages and errors are written to the console again.
 - (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
 - (sample) fix `Sample.save_to_dir` transposing C-ordered multi-dimensional arrays (including `Zone_t` of samples read from zarr) when saving to CGNS. Files already written from such arrays stay transposed and must be regenerated.
 - (sample) `Sample.save_to_dir(memory_safe=True)` raises `subprocess.CalledProcessError` when the writing subprocess fails, instead of silently producing no file.
@@ -104,7 +108,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-check) no longer crashes on fields held by several solution nodes.
 - (plaid-check) report an error when `problem_definitions` is a file instead of crashing.
 - (plaid-serve) stopping the server, with Ctrl-C or SIGTERM, always stops the ParaView it launched and removes temporary files.
+- (plaid-serve/dataset-viewer) `plaid-serve --ParaViewRun` and "Open in ParaView" work from a Windows drive under WSL.
 - (ParaView plugin) refresh the timesteps when the selected sample or split changes, and show matrix globals of the experimental VTK Sample reader in the right orientation.
+- (ParaView plugin) the sample shown is always the one selected, also after loading a state file or changing split, host or port. An invalid selection gives an error instead of another sample.
+- (ParaView plugin) the Explorer opens on the first sample, does not contact the default port before the chosen one, and reports an unreachable server in one line.
 - (ParaView plugin) report a missing `paraview` or `plaid` with a clear `ImportError` instead of a `NameError`.
 - (dataset-viewer) changing the datasets root refreshes features, samples, Globals and the 3D view when both roots contain a dataset with the same name; removing a Hub dataset clears all its cached metadata; invalid preferences files no longer prevent startup.
 - (docs) fix the conda development setup commands and add `plaid.cli.tools` and `plaid.viewer.paraview_session` to the API reference navigation.

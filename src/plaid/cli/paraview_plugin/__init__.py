@@ -95,7 +95,8 @@ def run_paraview_with_plugin_client_server(
     my_env["PLAID_PORT"] = str(port)
 
     current_pv_path = os.environ.get("PARAVIEW_EXEC", paraview_exec)
-    if current_pv_path.startswith("/mnt/"):
+    windows_exec = os.name != "nt" and current_pv_path.lower().endswith(".exe")
+    if windows_exec or current_pv_path.startswith("/mnt/"):
         my_env["WSLENV"] = (
             my_env.get("WSLENV", "") + ":" if my_env.get("WSLENV") else ""
         ) + "PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_PORT:SCRIPT_PATH"
@@ -142,6 +143,9 @@ Render()
     try:
         with open(file_path, "w", encoding="utf-8") as f:
             f.write(script)
+        if windows_exec:
+            # Windows would look for a Linux path on the drive of the working directory.
+            file_path = convert_wsl_to_win(file_path)
         my_env["SCRIPT_PATH"] = file_path
         process = subprocess.Popen(
             [current_pv_path, "--script", file_path],

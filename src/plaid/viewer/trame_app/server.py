@@ -84,6 +84,7 @@ from plaid.viewer.trame_app.vtk_pipeline import (  # noqa: F401
     _reroute_c_stderr,
     _resolve_color_limit,
     _resolve_field_selection,
+    _scalar_bar_label_format,
     _show_scalar_bar_for_field,
     _silence_stderr,
     _update_view,
@@ -638,7 +639,10 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                 )
             else:
                 state.status = f"Loaded sample {ref.encode()}"
-            _apply_pipeline(reset_camera=not pipeline.camera_initialized)
+            # Samples and times of a dataset share the camera, datasets do not.
+            dataset = (dataset_service.datasets_root, state.dataset_id)
+            _apply_pipeline(reset_camera=pipeline.camera_dataset != dataset)
+            pipeline.camera_dataset = dataset
         except Exception as exc:  # noqa: BLE001
             # "Missing features" errors bubble up from the PLAID converter
             # when a feature path selected by the user does not exist in

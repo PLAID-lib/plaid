@@ -655,19 +655,25 @@ def _stop_process(process: Any) -> None:
 def _run_server_until_process_exits(
     server: ServerLifecycleProtocol,
     process: Any,
-) -> None:
+) -> int:
     """Run the HTTP server until an external process exits.
 
     Args:
         server: HTTP server to run in a background thread.
         process: External process whose lifetime controls the server.
+
+    Returns:
+        Exit code of the process, or 0 after a keyboard interrupt.
     """
+    return_code = 0
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
     server_thread.start()
 
     try:
         log.info("Waiting for ParaView to stop")
-        process.wait()
+        return_code = process.wait()
+        if return_code:
+            log.error("ParaView exited with code %s", return_code)
     except KeyboardInterrupt:
         log.info("Stopping ParaView after keyboard interrupt")
         _stop_process(process)
@@ -680,6 +686,7 @@ def _run_server_until_process_exits(
         server.shutdown()
         server.server_close()
         server_thread.join(timeout=5)
+    return return_code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -721,7 +728,7 @@ def main(argv: list[str] | None = None) -> int:
             server.server_close()
             raise
         log.info("Running PLAID data API for ParaView")
-        _run_server_until_process_exits(server, process)
+        return _run_server_until_process_exits(server, process)
 
     return 0
 

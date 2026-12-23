@@ -6,6 +6,7 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -274,11 +275,14 @@ def test_scalar_bar_helpers() -> None:
         def SetNumberOfLabels(self, count: int) -> None:  # noqa: N802
             self.labels = count
 
+        def SetLabelFormat(self, label_format: str) -> None:  # noqa: N802
+            self.label_format = label_format
+
         def SetVisibility(self, visible: bool) -> None:  # noqa: N802, FBT001
             self.visible = visible
 
     scalar_bar = ScalarBar()
-    lut = object()
+    lut = types.SimpleNamespace(GetTableRange=lambda: (0.0, 1.0))
 
     srv._show_scalar_bar_for_field(scalar_bar, lut, "pressure", "point")
     assert scalar_bar.lut is lut
@@ -292,6 +296,38 @@ def test_scalar_bar_helpers() -> None:
 
     srv._hide_scalar_bar(scalar_bar)
     assert scalar_bar.visible is False
+
+
+@pytest.mark.parametrize(
+    ("lo", "hi", "first", "last"),
+    [
+        (0.0, 1.0, "0.00", "1.00"),
+        (1015.0, 1016.0, "1015.0", "1016.0"),
+        (-1016.0, -1015.0, "-1016.0", "-1015.0"),
+        (1.0, 1.0000001, "1.00000000", "1.00000010"),
+        (1e-9, 2e-9, "1.00e-09", "2.00e-09"),
+        (1e12, 2e12, "1.00e+12", "2.00e+12"),
+    ],
+)
+@pytest.mark.parametrize("iso_contour", [False, True])
+def test_scalar_bar_labels_differ(lo, hi, first, last, iso_contour) -> None:
+    """Each label has its own text, without more digits than needed."""
+    vtk = pytest.importorskip("vtk")
+    scalar_bar = vtk.vtkScalarBarActor()
+    lut = srv._build_lut("viridis", lo, hi)
+    srv._show_scalar_bar_for_field(scalar_bar, lut, "p", "point", iso_contour)
+    values = np.linspace(lo, hi, scalar_bar.GetNumberOfLabels())
+    labels = [scalar_bar.GetLabelFormat().format(value).strip() for value in values]
+    assert len(set(labels)) == len(labels)
+    assert float(labels[0]) == float(first)
+    assert float(labels[-1]) == float(last)
+    assert max(map(len, labels)) <= max(len(first), len(last)) + 1
+
+
+@pytest.mark.parametrize("bounds", [(5.0, 5.0), (float("-inf"), float("inf"))])
+def test_scalar_bar_labels_without_a_usable_range(bounds) -> None:
+    """Constant and infinite ranges keep the default precision."""
+    assert srv._scalar_bar_label_format(*bounds, 5).format(5.0).strip() == "5.00"
 
 
 def test_load_reader_plain_and_build_lut(

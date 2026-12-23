@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import shutil
 import sys
 import types
+from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
 
@@ -99,7 +101,6 @@ def test_pipeline_load_keeps_camera_until_explicit_reset(
 
     pipeline = server_module._VtkPipeline.__new__(server_module._VtkPipeline)
     pipeline.renderer = vtk.vtkRenderer()
-    pipeline.camera_initialized = True
     camera = pipeline.renderer.GetActiveCamera()
     camera.SetPosition(4, 5, 6)
     camera.SetFocalPoint(1, 2, 3)
@@ -166,12 +167,12 @@ def test_sample_change_preserves_closest_time(
             """Return an empty mesh."""
 
     class Pipeline:
-        """Keep the camera's initialization state across sample loads."""
+        """Count the camera resets across sample loads."""
 
         def __init__(self) -> None:
             self.render_window = None
             self.reader = None
-            self.camera_initialized = False
+            self.camera_dataset = None
             self.mapper = types.SimpleNamespace(
                 RemoveAllInputConnections=lambda _port: None,
                 ScalarVisibilityOff=lambda: None,
@@ -189,7 +190,6 @@ def test_sample_change_preserves_closest_time(
         def reset_camera(self) -> None:
             """Record explicit or initial camera resets."""
             self.reset_count += 1
-            self.camera_initialized = True
 
     pipeline = Pipeline()
     reader_times: list[float] = []
@@ -216,8 +216,11 @@ def test_sample_change_preserves_closest_time(
             """Return the time axis for the selected sample."""
             return [0.0, 2.0, 4.0] if ref.sample_id == "0" else next_times
 
-    root = Path(__file__).resolve().parents[1] / "containers"
-    service = TimedService(ViewerConfig(datasets_root=root))
+    source = Path(__file__).resolve().parents[1] / "containers" / "dataset_cgns"
+    root, other_root = tmp_path / "root", tmp_path / "other"
+    for copy in (root / "a", root / "dataset_cgns", other_root / "a"):
+        shutil.copytree(source, copy)
+    service = TimedService(ViewerConfig(datasets_root=root, browse_roots=(tmp_path,)))
     server = build_server(service, ParaviewArtifactService(service, tmp_path))
     server.state.ready()
     server.state.active_base = "Base_2_3"
@@ -236,6 +239,72 @@ def test_sample_change_preserves_closest_time(
     assert server.state.current_time == expected_time
     if expected_time is not None:
         assert reader_times[-1] == expected_time
+
+    def reset_count_after_load(change: Callable[[], None]) -> int:
+        """Apply ``change``, pick a base and return the number of resets."""
+        change()
+        server.state.flush()
+        server.state.active_base = "Base_2_3"
+        server.state.flush()
+        assert server.state.status.startswith("Loaded sample")
+        return pipeline.reset_count
+
+    def select(dataset_id: str) -> None:
+        server.state.dataset_id = dataset_id
+
+    def change_root() -> None:
+        server.state.datasets_root_text = str(other_root)
+        server.controller.apply_datasets_root()
+
+    # Another dataset can have another size: the camera must frame it again,
+    # also when a new root has a dataset of the same name.
+    first = server.state.dataset_id
+    assert reset_count_after_load(lambda: select("dataset_cgns")) == 2
+    assert reset_count_after_load(lambda: select(first)) == 3
+    assert reset_count_after_load(change_root) == 4
+    assert server.state.dataset_id == first
+
+
+def test_pipeline_update_keeps_the_whole_mesh_in_view() -> None:
+    """A deeper mesh is not cut when the camera stays in place."""
+    import vtk  # noqa: PLC0415
+
+    from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
+
+    pipeline = server_module._VtkPipeline.__new__(server_module._VtkPipeline)
+    pipeline.renderer = vtk.vtkRenderer()
+    pipeline.mapper = vtk.vtkCompositePolyDataMapper()
+    pipeline.actor = vtk.vtkActor()
+    pipeline.actor.SetMapper(pipeline.mapper)
+    pipeline.renderer.AddActor(pipeline.actor)
+    pipeline.scalar_bar = vtk.vtkScalarBarActor()
+
+    def show(depth: float) -> None:
+        """Show a box of the given depth, from ``z = 0`` towards the camera."""
+        box = vtk.vtkCubeSource()
+        box.SetBounds(0, 1, 0, 1, 0, depth)
+        box.Update()
+        blocks = vtk.vtkMultiBlockDataSet()
+        blocks.SetBlock(0, box.GetOutput())
+        pipeline.reader = vtk.vtkTrivialProducer()
+        pipeline.reader.SetOutput(blocks)
+        pipeline.update(
+            field=None,
+            association="point",
+            cmap="viridis",
+            show_edges=False,
+            color_range=(0.0, 1.0),
+        )
+
+    show(0.0)
+    pipeline.reset_camera()
+    camera = pipeline.renderer.GetActiveCamera()
+    position = camera.GetPosition()
+    show(1.0)
+    assert camera.GetPosition() == position
+    near, far = camera.GetClippingRange()
+    assert near <= position[2] - 1.0
+    assert far >= position[2]
 
 
 @pytest.mark.parametrize("allow_root_change", [True, False])

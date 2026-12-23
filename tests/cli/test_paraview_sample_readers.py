@@ -7,6 +7,7 @@ import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from urllib import error
 
 import numpy as np
 import pytest
@@ -575,3 +576,122 @@ def test_dataset_timesteps_follow_sample_and_split(load_plugin, class_name):
     assert source.GetTimestepValues() == [3.0, 4.0]
     source.SetSelectedSplit(None)
     assert source.GetTimestepValues() == [0]
+
+
+@pytest.mark.parametrize("class_name", ["PlaidExplorer", "PlaidDataSetReader"])
+def test_dataset_sample_is_the_requested_one(load_plugin, monkeypatch, class_name):
+    """The data follow the panel in any setting order, or an error is raised."""
+    plugin = load_plugin()
+    num_samples = {"train": 3, "test": 2}
+    monkeypatch.setitem(
+        plugin,
+        "init_from_disk",
+        lambda _path: (
+            {split: split for split in num_samples},
+            {
+                split: SimpleNamespace(
+                    to_plaid=lambda split, index: SimpleNamespace(
+                        data={0.0: (split, index)}
+                    )
+                )
+                for split in num_samples
+            },
+        ),
+    )
+    monkeypatch.setitem(plugin, "cgns_tree_from_json_payload", tuple)
+
+    class Source(plugin[class_name]):
+        """Replace the server and the disk, not the selection logic."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": num_samples}
+
+        def _request_json(self, _endpoint, payload):
+            """Return the requested sample as the server does."""
+            tree = (payload["split"], payload["sample_ids"][0])
+            return {"samples": [{"trees": [{"time": 0.0, "tree": tree}]}]}
+
+    # A state file sets the sample before the split.
+    source = Source()
+    source.SetSampleId(2)
+    source.SetSelectedSplit("train")
+    assert source.GetSampleData() == {0.0: ("train", 2)}
+
+    source.SetSelectedSplit("test")
+    with pytest.raises(
+        plugin["PlaidSourceError"], match="Split 'test' has 2 samples: .* sample 2"
+    ):
+        source.GetSampleData()
+    source.SetSelectedSplit("train")
+    assert source.GetSampleData() == {0.0: ("train", 2)}
+    source.SetSampleId(-1)
+    with pytest.raises(plugin["PlaidSourceError"], match="sample -1"):
+        source.GetSampleData()
+
+    # ParaView does not send the split again after a change of dataset.
+    source.SetSampleId(1)
+    source.SetSelectedSplit("test")
+    if class_name == "PlaidExplorer":
+        source.SetPortNB(9000)
+    else:
+        source.SetFileName("other")
+    assert source.GetSampleData() == {0.0: ("test", 1)}
+    del num_samples["test"]
+    source._CleanCache()
+    with pytest.raises(
+        plugin["PlaidSourceError"], match=r"no split 'test'.*\['train'\]"
+    ):
+        source.GetSampleData()
+
+
+def test_dataset_sources_open_on_the_first_sample():
+    """ParaView takes the middle of an integer range unless told otherwise."""
+    path = get_ParaView_plugin_path() / "PlaidParaViewPlugin.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("<IntRangeDomain ") == 3
+    assert text.count('<IntRangeDomain name="range" default_mode="min">') == 3
+
+
+def test_explorer_setters_do_not_contact_the_server(load_plugin, monkeypatch):
+    """A script sets the properties before the address of the server is known."""
+    plugin = load_plugin()
+    urls = []
+    monkeypatch.setattr(plugin["request"], "urlopen", urls.append)
+    source = plugin["PlaidExplorer"]()
+    source.SetSampleId(0)
+    source.SetSelectedSplit("train")
+    source.SetHost("localhost")
+    source.SetPortNB(9000)
+    assert urls == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [error.URLError(ConnectionRefusedError("refused")), TimeoutError("refused")],
+)
+def test_explorer_reports_an_unreachable_server_in_one_line(
+    load_plugin, monkeypatch, capfd, failure
+):
+    """The user reads the address and the cause, not a Python traceback."""
+    plugin = load_plugin()
+
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(plugin["request"], "urlopen", fail)
+    source = plugin["PlaidExplorer"]()
+    source.SetPortNB(9000)
+    source.SetSelectedSplit("train")
+    assert source.GetAvailableSplits() == []
+    assert source.GetSampleIdRange() == (0, 0)
+    assert source.GetSomeTable() == ["Split Name", "Nb Samples"]
+    assert source.GetTimestepValues() == [0]
+    capfd.readouterr()
+
+    source.Update()
+    output = "".join(capfd.readouterr())
+    assert "http://127.0.0.1:9000 failed: refused" in output
+    assert "Traceback" not in output
+    # The failure is not hidden from ParaView.
+    assert "returned failure for request" in output

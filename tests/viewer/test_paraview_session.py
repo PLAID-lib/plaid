@@ -138,6 +138,22 @@ def test_session_closes_after_paraview_exits(
         session.close()
 
 
+def test_session_logs_a_failed_paraview(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A ParaView that stops with an error leaves a trace in the viewer log."""
+    process = Popen([sys.executable, "-c", "raise SystemExit(3)"])
+    process.wait(timeout=30)
+    monkeypatch.setattr(
+        paraview_session,
+        "run_paraview_with_plugin_client_server",
+        lambda port, options: process,  # noqa: ARG005 - launcher keywords
+    )
+    session = paraview_session.open_dataset_in_paraview(tmp_path)
+    session._wait_for_paraview()
+    assert "ParaView exited with code 3" in caplog.text
+
+
 def test_server_skips_occupied_port(monkeypatch: pytest.MonkeyPatch) -> None:
     """Use the next candidate when a real socket occupies the first port."""
     with socket.socket() as occupied, socket.socket() as available:

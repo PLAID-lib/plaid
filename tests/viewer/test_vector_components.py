@@ -88,6 +88,7 @@ def test_mapper_component_and_magnitude(association, field, source, component):
     pipeline.reader = producer
     pipeline.mapper = vtk.vtkCompositePolyDataMapper()
     pipeline.actor = vtk.vtkActor()
+    pipeline.renderer = vtk.vtkRenderer()
     pipeline.scalar_bar = vtk.vtkScalarBarActor()
     options = dict(
         association=association,

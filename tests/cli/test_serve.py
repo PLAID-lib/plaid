@@ -895,7 +895,8 @@ def test_get_problem_definition_returns_only_available_definition(monkeypatch):
     assert ServeContext.get_problem_definition("dataset") == {"name": "only"}
 
 
-def test_run_server_until_process_exits_starts_and_stops_server():
+@pytest.mark.parametrize("return_code", [0, 3])
+def test_run_server_until_process_exits_starts_and_stops_server(caplog, return_code):
     """The lifecycle helper should shut the server down after ParaView exits."""
     calls = []
     server = SimpleNamespace(
@@ -903,9 +904,10 @@ def test_run_server_until_process_exits_starts_and_stops_server():
         shutdown=lambda: calls.append("shutdown"),
         server_close=lambda: calls.append("server_close"),
     )
-    process = SimpleNamespace(wait=lambda: calls.append("wait"))
+    process = SimpleNamespace(wait=lambda: calls.append("wait") or return_code)
 
-    serve._run_server_until_process_exits(server, process)
+    assert serve._run_server_until_process_exits(server, process) == return_code
+    assert ("ParaView exited with code 3" in caplog.text) is (return_code == 3)
 
     # serve_forever runs in a background thread: its position relative to the
     # other calls depends on thread scheduling, so only the lifecycle order of
@@ -934,7 +936,7 @@ def test_run_server_until_process_exits_terminates_on_keyboard_interrupt():
         terminate=lambda: calls.append("terminate"),
     )
 
-    serve._run_server_until_process_exits(server, process)
+    assert serve._run_server_until_process_exits(server, process) == 0
 
     assert "terminate" in calls
     assert ("wait", 5) in calls
@@ -1031,7 +1033,8 @@ def test_main_requires_one_dataset_source(argv):
         serve.main(argv)
 
 
-def test_main_runs_until_paraview_process_exits(monkeypatch):
+@pytest.mark.parametrize("return_code", [0, 3])
+def test_main_runs_until_paraview_process_exits(monkeypatch, return_code):
     """ParaView mode should launch the plugin and use process-bound serving."""
     calls = []
     process = object()
@@ -1045,14 +1048,17 @@ def test_main_runs_until_paraview_process_exits(monkeypatch):
     monkeypatch.setattr(
         serve,
         "_run_server_until_process_exits",
-        lambda server, pv_process: calls.append(("run_until_exit", server, pv_process)),
+        lambda server, pv_process: (
+            calls.append(("run_until_exit", server, pv_process)) or return_code
+        ),
     )
     monkeypatch.setattr(
         "plaid.cli.paraview_plugin.run_paraview_with_plugin_client_server",
         lambda port: calls.append(("launch", port)) or process,
     )
 
-    assert serve.main(["--port", "8123", "--dataset", "data", "--ParaViewRun"]) == 0
+    argv = ["--port", "8123", "--dataset", "data", "--ParaViewRun"]
+    assert serve.main(argv) == return_code
     assert calls[0] == ("init", ("127.0.0.1", 8123), "data")
     assert calls[1] == ("launch", 8123)
     assert calls[2][0] == "run_until_exit"

@@ -423,6 +423,25 @@ def _resolve_color_limit(
     return field_value
 
 
+def _scalar_bar_label_format(lo: float, hi: float, labels: int) -> str:
+    """Return a label format with enough digits to tell the labels apart.
+
+    Args:
+        lo: Lowest label.
+        hi: Highest label.
+        labels: Number of evenly spaced labels.
+
+    Returns:
+        The default format of VTK, with more than 3 significant digits if needed.
+    """
+    digits = 3
+    step = (hi - lo) / (labels - 1)
+    if 0 < step < math.inf:
+        largest = max(abs(lo), abs(hi))
+        digits = max(digits, math.floor(math.log10(largest / step)) + 2)
+    return f"{{:<#6.{digits}g}}"
+
+
 def _show_scalar_bar_for_field(
     scalar_bar, lut, field_name: str, association: str, iso_contour: bool = False
 ) -> None:
@@ -430,9 +449,10 @@ def _show_scalar_bar_for_field(
     scalar_bar.SetLookupTable(lut)
     scalar_bar.SetTitle(f"{field_name} ({association})")
     # One label per band boundary, so each value marks a colour change.
-    scalar_bar.SetNumberOfLabels(
-        ISO_CONTOUR_LEVELS + 1 if iso_contour else _DEFAULT_SCALAR_BAR_LABELS
-    )
+    labels = ISO_CONTOUR_LEVELS + 1 if iso_contour else _DEFAULT_SCALAR_BAR_LABELS
+    scalar_bar.SetNumberOfLabels(labels)
+    lo, hi = lut.GetTableRange()
+    scalar_bar.SetLabelFormat(_scalar_bar_label_format(lo, hi, labels))
     scalar_bar.SetVisibility(True)
 
 
@@ -529,7 +549,8 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
         self.renderer.AddViewProp(self.scalar_bar)
 
         self._current_dataset = None
-        self.camera_initialized = False
+        # Datasets root and id of the mesh that the camera was last framed on.
+        self.camera_dataset: tuple[object, object] | None = None
 
     def load(self, cgns_path: Path) -> None:
         """Load a new CGNS/series file without moving the current camera."""
@@ -592,6 +613,8 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
 
         self.actor.GetProperty().SetEdgeVisibility(bool(show_edges))
         self.actor.GetProperty().SetLineWidth(1.0)
+        # The camera stays in place: without this, a deeper mesh would be cut.
+        self.renderer.ResetCameraClippingRange()
 
     def reset_camera(self) -> None:
         """Reset the camera to the default view orientation and framing.
@@ -609,7 +632,6 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
         camera.SetViewUp(0.0, 1.0, 0.0)
         camera.SetViewAngle(30.0)
         self.renderer.ResetCamera()
-        self.camera_initialized = True
 
 
 def _build_lut(cmap: str, lo: float, hi: float, n_colors: int = CONTINUOUS_COLORS):

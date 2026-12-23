@@ -106,6 +106,15 @@ def find_closest_numpy(arr, target):
     return arr[idx]
 
 
+class PlaidSourceError(Exception):
+    """Error shown to the user as one line, without a Python traceback."""
+
+
+def report_error(exc):
+    """Show an error in the output messages of ParaView."""
+    vtk.vtkOutputWindow.GetInstance().DisplayErrorText(f"PLAID: {exc}\n")
+
+
 class PlaidDataSetBase(VTKPythonAlgorithmBase):
     """Base class for Plaid dataset readers and clients, providing common properties and caching logic."""
 
@@ -135,9 +144,37 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         self._info_cache = None
         self._problem_definition_cache = None
         self._timestep_values_cache = None
-        self._selected_split = ""
         self._sample_cache = None
         self.Modified()
+
+    def _GetPanelInfos(self):
+        """Return the dataset information, or no split if the server fails."""
+        try:
+            return self.GetInfos()
+        except PlaidSourceError as exc:
+            report_error(exc)
+            return {"num_samples": {}}
+
+    def _CheckSelection(self):
+        """Raise an error if the dataset does not have the selected sample.
+
+        The panel cannot be updated from here: reading another sample instead would
+        show data that do not match it.
+        """
+        if not self._selected_split:
+            return
+        num_samples = self.GetInfos()["num_samples"]
+        if self._selected_split not in num_samples:
+            raise PlaidSourceError(
+                f"The dataset has no split {self._selected_split!r}: "
+                f"select one of {list(num_samples)}"
+            )
+        size = int(num_samples[self._selected_split])
+        if not 0 <= self.sample_id < size:
+            raise PlaidSourceError(
+                f"Split {self._selected_split!r} has {size} samples: "
+                f"there is no sample {self.sample_id}"
+            )
 
     @smproperty.stringvector(
         name="SelectSplit",
@@ -159,10 +196,6 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
             self._timestep_values_cache = None
             self._sample_cache = None
             self.Modified()
-            if isinstance(self._selected_split, str):
-                max_sample_id = self.GetSampleIdRange()[1]
-                self.sample_id = max(0, min(self.sample_id, max_sample_id))
-                self.Modified()
 
     @smproperty.intvector(
         name="SampleIdRangeInfo",
@@ -172,7 +205,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetSampleIdRange(self):
         """Return [min, max] bounds for the SampleId slider."""
-        infos = self.GetInfos()
+        infos = self._GetPanelInfos()
         if infos is None or self._selected_split not in infos["num_samples"]:
             return (0, 0)
         num_samples = int(infos["num_samples"][self._selected_split])
@@ -182,7 +215,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     @smproperty.stringvector(name="AvailableSplitsInfo", information_only="1")
     def GetAvailableSplits(self):
         """Return a list of available data splits (e.g., 'training', 'validation', 'test') for the current dataset."""
-        info = self.GetInfos()
+        info = self._GetPanelInfos()
         if self._selected_split is None and len(info["num_samples"].keys()):
             self.SetSelectedSplit(list(info["num_samples"])[0])
         print_debug(f"GetAvailableSplits {list(info['num_samples'].keys())}")
@@ -197,7 +230,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetSomeTable(self):
         """Return a table of information about the dataset, such as the number of samples in each split."""
-        info = self.GetInfos()
+        info = self._GetPanelInfos()
         print_debug(
             f"GetSomeTable {['Split Name', 'Nb Samples'] + [[str(k), str(v)] for k, v in info['num_samples'].items()]}"
         )
@@ -212,7 +245,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         immediate_update="1",
     )
     @smdomain.xml(
-        """<IntRangeDomain name="range" >
+        """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -220,10 +253,9 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         """
     )
     def SetSampleId(self, value):
-        """Set the current sample ID to view, with bounds checking against the available sample range."""
+        """Set the current sample ID to view."""
+        # Not checked here: the split can be set after the sample.
         value = int(value)
-        max_value = self.GetSampleIdRange()[1]
-        value = max(0, min(value, max_value))
         if self.sample_id != value:
             self.sample_id = value
             self._timestep_values_cache = None
@@ -263,7 +295,11 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
             # requested_time = float(values[0]) if values else 0.0
             requested_time = 0.0
 
-        sample_data = self.GetSampleData()
+        try:
+            sample_data = self.GetSampleData()
+        except PlaidSourceError as exc:
+            report_error(exc)
+            return 0
 
         if sample_data == "None":
             return 1
@@ -285,15 +321,17 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetTimestepValues(self):
         """Return a list of available time steps for the currently selected sample and split, with caching."""
-        if (
-            (self._timestep_values_cache is None)
-            and (self._selected_split != "" and self._selected_split is not None)
-            and self.sample_id > -1
+        if (self._timestep_values_cache is None) and (
+            self._selected_split != "" and self._selected_split is not None
         ):
             print_debug(f"{self._timestep_values_cache=}")
             print_debug(f"{self._selected_split=}{type(self._selected_split)}")
             print_debug(f"{self.sample_id=}{type(self.sample_id)}")
-            sample_data = self.GetSampleData()
+            try:
+                sample_data = self.GetSampleData()
+            except PlaidSourceError as exc:
+                report_error(exc)
+                return [0]
             self._timestep_values_cache = [float(t) for t in sample_data]
 
         if self._timestep_values_cache is None:
@@ -394,8 +432,14 @@ class PlaidClientBase(PlaidDataSetBase):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with request.urlopen(req, timeout=20) as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with request.urlopen(req, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except OSError as exc:
+            raise PlaidSourceError(
+                f"the request to http://{self.host_name}:{self.port_nb} failed: "
+                f"{getattr(exc, 'reason', exc)}"
+            ) from None
 
     def GetProblemDefinition(self):
         """Fetch the problem definition from the server, with caching."""
@@ -473,7 +517,7 @@ class PlaidExplorer(PlaidClientBase):
 
     @smproperty.intvector(name="SampleId", default_values="0", immediate_update="1")
     @smdomain.xml(
-        """<IntRangeDomain name="range" >
+        """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -481,7 +525,7 @@ class PlaidExplorer(PlaidClientBase):
         """
     )
     def SetSampleId(self, value):
-        """Set the current sample ID to view, with bounds checking against the available sample range."""
+        """Set the current sample ID to view."""
         print_debug(f"SetSampleId {value}")
         return super().SetSampleId(value)
 
@@ -518,6 +562,7 @@ class PlaidExplorer(PlaidClientBase):
     def GetSampleData(self):
         """Fetch sample data for the currently selected split and sample ID, with caching."""
         if self._sample_cache is None:
+            self._CheckSelection()
             endpoint = "/process" if self.useProcess else "/samples"
             payload = {
                 "sample_ids": [self.sample_id],
@@ -1251,7 +1296,6 @@ try:
             self.converterdict_cache = None
             self._info_cache = None
             self._problem_definition_cache = None
-            self._selected_split = ""
             self.Modified()
 
         @smproperty.stringvector(name="FileName")
@@ -1287,7 +1331,7 @@ try:
 
         @smproperty.intvector(name="SampleId", default_values="0", immediate_update="1")
         @smdomain.xml(
-            """<IntRangeDomain name="range" >
+            """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -1295,7 +1339,7 @@ try:
         """
         )
         def SetSampleId(self, value):
-            """Set the current sample ID to view, with bounds checking against the available sample range."""
+            """Set the current sample ID to view."""
             return super().SetSampleId(value)
 
         @smproperty.stringvector(
@@ -1335,6 +1379,7 @@ try:
         def GetSampleData(self) -> dict[float, list]:
             """Fetch sample data for the currently selected split and sample ID from disk, with caching."""
             if self._sample_cache is None:
+                self._CheckSelection()
                 if self.datasetdict_cache is None:
                     self.datasetdict_cache, self.converterdict_cache = init_from_disk(
                         self._filename

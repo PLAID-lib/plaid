@@ -57,7 +57,7 @@ use `--dataset` with them.
 | `--allowed-host NAME` | Machine name, without port, that clients use to reach the server. Repeat the option for several names. |
 | `--dataset PATH` | Local PLAID dataset directory to serve. Requests for any other dataset are refused. |
 | `--root PATH` | Directory containing the PLAID datasets that requests can select. Exactly one of `--dataset` and `--root` is required. |
-| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The ParaView executable is read from `PARAVIEW_EXEC`. |
+| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The exit code is the one of ParaView. The ParaView executable is read from `PARAVIEW_EXEC`. |
 
 When `--ParaViewRun` is used, the launcher passes a generated script to
 ParaView to create and display a **Plaid Explorer** source. The script is kept

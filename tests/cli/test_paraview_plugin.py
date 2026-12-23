@@ -17,6 +17,12 @@ import pytest
 from plaid.cli import paraview_plugin
 
 
+@pytest.fixture(autouse=True)
+def _no_paraview_exec(monkeypatch):
+    """Ignore the ParaView of the machine that runs the tests."""
+    monkeypatch.delenv("PARAVIEW_EXEC", raising=False)
+
+
 @pytest.fixture
 def local_process():
     """Yield a real local process and reap it after the launcher test."""
@@ -121,10 +127,21 @@ def test_run_paraview_with_plugin_sets_environment(
     assert os.environ["PARAVIEW_EXEC"] == "custom-paraview"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="WSL runs Linux Python")
+@pytest.mark.parametrize(
+    ("executable", "converted"),
+    [
+        ("/mnt/c/ParaView/bin/paraview.exe", True),
+        ("paraview.exe", True),
+        ("/mnt/data/ParaView/bin/paraview", False),
+    ],
+)
 def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
     monkeypatch,
     tmp_path,
     local_process,
+    executable,
+    converted,
 ):
     """WSL launches should propagate plugin variables to Windows ParaView."""
     calls = []
@@ -141,7 +158,10 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
             calls.append({"args": args, "env": env, "stdin": stdin}) or local_process
         ),
     )
-    monkeypatch.setenv("PARAVIEW_EXEC", "/mnt/c/ParaView/bin/paraview.exe")
+    monkeypatch.setattr(
+        paraview_plugin, "convert_wsl_to_win", lambda path: f"WIN{path}"
+    )
+    monkeypatch.setenv("PARAVIEW_EXEC", executable)
 
     monkeypatch.setenv("WSLENV", "EXISTING/u")
     paraview_plugin.run_paraview_with_plugin_client_server(port=8123)
@@ -150,6 +170,10 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
         "EXISTING/u:PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_PORT:SCRIPT_PATH"
     )
     assert calls[0]["env"]["PLAID_PORT"] == "8123"
+    # A Windows ParaView started from a Windows drive cannot find a Linux path.
+    script = calls[0]["args"][2]
+    assert script.startswith("WIN") is converted
+    assert calls[0]["env"]["SCRIPT_PATH"] == script
 
 
 def test_paraview_script_uses_custom_tree_name(monkeypatch, tmp_path, local_process):

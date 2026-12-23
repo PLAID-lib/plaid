@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -149,3 +151,27 @@ def test_main_wires_services_without_starting_real_runtime(
     assert ("hub", "bad/repo") in calls
     assert ("artifact-cache", tmp_path / "cache-root") in calls
     assert ("start", ("0.0.0.0", 9001, False)) in calls
+
+
+def test_main_keeps_the_log_when_c_libraries_are_silenced(tmp_path: Path) -> None:
+    """Errors of the handlers reach the console, messages of HDF5 do not."""
+    code = (
+        "import logging, os, types\n"
+        "from plaid.viewer import cli\n"
+        "from plaid.viewer.trame_app import server\n"
+        "def start(**_kwargs):\n"
+        "    logging.getLogger('plaid').error('handler failed')\n"
+        "    logging.getLogger('plaid').info('handler ran')\n"
+        "    logging.getLogger('trame_server').info('trame detail')\n"
+        "    os.write(2, b'from C')\n"
+        "server.build_server = lambda *_args: types.SimpleNamespace(start=start)\n"
+        f"cli.main(['--datasets-root', {str(tmp_path)!r}])\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert process.returncode == 0, process.stderr
+    assert "handler failed" in process.stderr
+    assert "handler ran" in process.stderr
+    assert "trame detail" not in process.stderr
+    assert "from C" not in process.stderr

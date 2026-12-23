@@ -48,7 +48,9 @@ class ParaViewSession:
     def _wait_for_paraview(self) -> None:
         """Release the HTTP server when the associated ParaView exits."""
         try:
-            self.process.wait()
+            return_code = self.process.wait()
+            if return_code:
+                logger.error("ParaView exited with code %s", return_code)
         except Exception:  # noqa: BLE001
             logger.exception("Failed to wait for ParaView")
         finally:

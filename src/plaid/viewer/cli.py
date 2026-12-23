@@ -99,9 +99,6 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = _build_parser().parse_args(argv)
-    logging.basicConfig(
-        level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
-    )
 
     # Permanently silence the process's file-descriptor 2 so the HDF5 /
     # CGNS C libraries (used by both VTK's ``vtkCGNSReader`` and PLAID's
@@ -114,6 +111,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     _reroute_c_stderr()
+    # After the redirection: a log handler keeps the ``sys.stderr`` it was created with.
+    logging.basicConfig(format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # Only for PLAID: trame logs thousands of lines at this level.
+    logging.getLogger("plaid").setLevel(logging.INFO)
 
     # When no explicit ``--datasets-root`` is passed, fall back to the
     # last local root the user selected in a previous session (persisted
