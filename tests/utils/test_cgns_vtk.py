@@ -2282,6 +2282,7 @@ def test_cgns_vtk_round_trip_preserves_globals(zones_per_base):
             _node("pressure", np.array([1.5])),
             _node("matrix", np.asfortranarray(np.arange(6).reshape(2, 3))),
             _node("label", np.array(list("two words"), dtype="|S1")),
+            _node("accent", np.frombuffer("\u00e9t\u00e9".encode(), dtype="|S1")),
         ],
         label="CGNSBase_t",
     )

@@ -147,6 +147,8 @@ def test_check_names():
         _check_names("a" * 33)
     with pytest.raises(ValueError):
         _check_names(["ok", "b" * 40])
+    with pytest.raises(ValueError, match="ASCII.*n\u00e9"):
+        _check_names(["ok", "n\u00e9"])
 
 
 def test_add_tree_invalid_name_length(sample: Sample, tree):
@@ -2301,3 +2303,135 @@ class Test_Sample:
 
     def test_check_completeness_with_tree_and_scalar(self, sample_with_tree_and_scalar):
         print(sample_with_tree_and_scalar.check_completeness())
+
+
+# %% Names outside ASCII
+
+
+@pytest.fixture()
+def small_sample() -> Sample:
+    sample = Sample()
+    sample.init_base(2, 2, "Base", time=0.0)
+    sample.init_zone(np.array([[2, 0, 0]]), zone="Zone", base="Base")
+    sample.add_field("f", np.zeros(2))
+    sample.add_global("g", 1.0)
+    return sample
+
+
+def _renamed_tree(sample: Sample, path: str) -> list:
+    """Copy the tree of a sample, with an accented name for the node at ``path``."""
+    tree = copy.deepcopy(sample.get_tree())
+    CGU.getNodeByPath(tree, path)[0] = "n\u00e9"
+    return tree
+
+
+def _add_tag(sample: Sample) -> None:
+    tree = copy.deepcopy(sample.get_tree())
+    zone_bc = CGL.newZoneBC(CGU.getNodeByPath(tree, "/Base/Zone"))
+    CGU.newNode("n\u00e9", None, [], CGK.BC_ts, zone_bc)
+    sample.add_tree(tree, time=1.0)
+
+
+@pytest.mark.parametrize(
+    "add",
+    [
+        lambda s: s.init_base(2, 2, "n\u00e9"),
+        lambda s: s.init_base(2, 2, "n\u00e9", time=1.0),
+        lambda s: s.init_zone(np.array([[2, 0, 0]]), zone="n\u00e9", base="Base"),
+        lambda s: s.add_field("n\u00e9", np.zeros(2)),
+        lambda s: s.add_global("n\u00e9", 1.0),
+        lambda s: s.add_global("n\u00e9", 1.0, time=1.0),
+        lambda s: s.set_default_base("n\u00e9", 0.0),
+        lambda s: s.set_default_zone_base("n\u00e9", "Base", 0.0),
+        lambda s: s.add_tree(_renamed_tree(s, "/Base"), time=0.0),
+        lambda s: s.add_tree(_renamed_tree(s, "/Base/Zone"), time=1.0, in_place=True),
+        lambda s: s.add_tree(_renamed_tree(s, "/Global/g"), time=1.0),
+        _add_tag,
+    ],
+    ids=[
+        "base",
+        "base_new_time",
+        "zone",
+        "field",
+        "global",
+        "global_new_time",
+        "default_base",
+        "default_zone_base",
+        "tree_base",
+        "tree_zone",
+        "tree_global",
+        "tag",
+    ],
+)
+def test_non_ascii_name_is_refused_and_sample_unchanged(small_sample, add):
+    data = copy.deepcopy(small_sample.data)
+    defaults = copy.copy(vars(small_sample.defaults))
+
+    with pytest.raises(ValueError, match="n\u00e9"):
+        add(small_sample)
+
+    assert str(small_sample.data) == str(data)
+    for name in ("time", "base", "zone"):
+        key = f"_default_active_{name}"
+        assert vars(small_sample.defaults)[key] == defaults[key]
+
+
+def test_set_trees_refuses_non_ascii_name(small_sample):
+    sample = Sample()
+    trees = {
+        0.0: small_sample.get_tree(),
+        1.0: _renamed_tree(small_sample, "/Base/Zone/VertexFields/f"),
+    }
+    with pytest.raises(ValueError, match="ASCII.*n\u00e9"):
+        sample.set_trees(trees)
+    assert not sample.data
+
+
+@pytest.mark.parametrize("memory_safe", [False, True])
+def test_non_ascii_name_of_existing_data(small_sample, tmp_path, memory_safe):
+    """Data read from a dataset stays usable, and can be saved once renamed."""
+    tree = _renamed_tree(small_sample, "/Base/Zone/VertexFields/f")
+    sample = Sample(data={0.0: tree})
+    assert sample.get_field_names() == ["n\u00e9"]
+    assert sample.get_field("n\u00e9").tolist() == [0.0, 0.0]
+
+    with pytest.raises(ValueError, match="ASCII.*n\u00e9.*[Rr]ename"):
+        sample.save_to_dir(tmp_path / "refused", memory_safe=memory_safe)
+
+    sample.add_field("f", sample.get_field("n\u00e9"))
+    sample.del_field("n\u00e9")
+    sample.save_to_dir(tmp_path / "renamed", memory_safe=memory_safe)
+    assert Sample.load_from_dir(tmp_path / "renamed").get_field_names() == ["f"]
+
+
+def test_load_cgns_file_with_non_ascii_name(small_sample, tmp_path):
+    """PyCGNS cannot read such files: the error names the file and the cause."""
+    h5py = pytest.importorskip("h5py")
+    small_sample.save_to_dir(tmp_path / "sample")
+    path = tmp_path / "sample" / "meshes" / "mesh_000000000.cgns"
+    with h5py.File(path, "a") as file:
+        fields = file["Base/Zone/VertexFields"]
+        fields.move("f", "n\u00e9")
+        fields["n\u00e9"].attrs["name"] = np.bytes_("n\u00e9".encode().ljust(32, b"\0"))
+
+    with pytest.raises(ValueError, match=r"mesh_000000000\.cgns.*ASCII.*[Rr]ename"):
+        Sample.load_from_dir(tmp_path / "sample")
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["\u00e9t\u00e9", np.array("\u00e9t\u00e9"), np.array(["\u00e9t\u00e9"])],
+    ids=["str", "0d_array", "1d_array"],
+)
+def test_accented_text_value_round_trip(small_sample, tmp_path, value):
+    small_sample.add_global("season", value)
+    small_sample.save_to_dir(tmp_path / "sample")
+    loaded = Sample.load_from_dir(tmp_path / "sample").get_global("season")
+    assert loaded.dtype == "S1"
+    assert loaded.tobytes().decode("utf-8") == "\u00e9t\u00e9"
+
+
+def test_add_global_accented_str_is_utf8(small_sample):
+    small_sample.add_global("season", "\u00e9t\u00e9")
+    value = small_sample.get_global("season")
+    assert value.tobytes().decode("utf-8") == "\u00e9t\u00e9"

@@ -58,9 +58,23 @@ class Test_cgns_helper:
         time_value = cgns_helper.get_time_values(tree)
         assert time_value == 0.0
 
-        empty_tree = []
-        with pytest.raises(IndexError):
-            cgns_helper.get_time_values(empty_tree)
+    @pytest.mark.parametrize("tree", [[], ["CGNSTree", None, [], "CGNSTree_t"]])
+    def test_get_time_values_without_base(self, tree):
+        with pytest.raises(ValueError, match="no base"):
+            cgns_helper.get_time_values(tree)
+
+    @pytest.mark.parametrize("missing", ["Time", "TimeValues", "value"])
+    def test_get_time_values_without_time(self, missing):
+        sample = Sample()
+        sample.init_base(2, 2, "A", time=0.0)
+        base = sample.init_base(2, 2, "B", time=0.0)
+        if missing == "value":
+            CGU.getNodeByPath(base, "Time/TimeValues")[1] = None
+        else:
+            path = "Time" if missing == "Time" else "Time/TimeValues"
+            CGU.nodeDelete(base, CGU.getNodeByPath(base, path))
+        with pytest.raises(ValueError, match=r"\['B'\].*Time/TimeValues"):
+            cgns_helper.get_time_values(sample.get_tree(time=0.0))
 
     def test_get_time_values_inconsistent(self):
         sample = Sample()

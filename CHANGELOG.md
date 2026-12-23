@@ -20,12 +20,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `Sample.save_to_dir` raises `TypeError` for dtypes that pyCGNS cannot store (e.g. bool, int16, uint8, float16) instead of dropping or corrupting them.
 - (sample) `Sample.add_field` raises `ValueError` when the name is already held by several solution nodes, or by one that covers only a part of the zone; delete it first with `Sample.del_field`. `Sample.update_feature_by_path` rejects multi-dimensional values of another shape.
 - (sample) the default zone no longer applies to other bases, and is cleared when the default base changes.
+- (sample) **breaking change:** names of bases, zones, fields, globals, tags and any other node with characters outside ASCII, such as accents, raise `ValueError` in `init_base`, `init_zone`, `add_field`, `add_global`, `add_tree` and `set_trees`, as CGNS requires. Fields and zones with such names used to work in memory, `zarr` and `hf_datasets`. Existing `zarr` and `hf_datasets` datasets with such names are still read as before; rename the nodes to save them with `cgns`.
+- (cgns_helper) `get_time_values` raises a `ValueError` that says what is missing when a tree has no base or a base has no time value, instead of `IndexError` or `TypeError`.
 - (sample) `Sample.save_to_dir` warns about zero-length arrays, which CGNS files cannot store: they are loaded as `None`.
 - (infos/problem_definition) `save_to_file` appends `.yaml` to any name that does not end with it, instead of replacing another suffix (`x.txt` gives `x.txt.yaml`); `from_path` can read an existing file with another suffix, such as `x.yml`.
 - (storage) `zarr` and `hf_datasets` refuse at write time names ending with `_times`, and features whose dtype or leading dimensions change between times; `zarr` also refuses two names that map to the same key (`a__b` and `a/b`). Time-varying strings and arrays with 3 or more dimensions use a new layout that older versions of plaid cannot read correctly.
 - (storage) `save_to_disk` accepts empty splits with the `cgns` backend for any `num_proc`, and raises a clear `ValueError` with the others. With `overwrite=True`, the path received by `sample_callback` is temporary.
 - (storage) `zarr` and `hf_datasets` mark nodes that are missing or have no value in some samples or times; older versions of plaid cannot read datasets that need these marks.
 - (storage) `infos.yaml` has a `format_version` when a `zarr` or `hf_datasets` dataset stores data that plaid 1.1.0 would misread: non-ASCII text, nodes without value or missing from some samples, 3D+ arrays or strings that vary with time, empty arrays in `zarr`. plaid 1.1.0 refuses these datasets with an error naming the field; the others have no such field. Datasets with a newer format version are refused with a request to upgrade plaid.
+- (storage) `push_to_hub(..., delete_stale=True)` deletes from the repository the samples and splits that the local dataset no longer has, in the commit that updates `infos.yaml`. It refuses a partial copy of the dataset. Without it, a warning lists them. With `hf_datasets`, a push that would delete the shards of a removed split, or files of `data/` that are not parquet shards, raises `ValueError`.
 - (storage) invalid arguments raise `ValueError` or `TypeError` instead of `AssertionError`, also with `python -O`.
 - (storage) `save_to_disk` and `download_from_hub` write `infos.yaml` last, so a `sample_callback` can no longer read it. `init_from_disk` names the splits that `infos.yaml` does not declare in its `KeyError`.
 - (storage) with `num_proc > 1`, a `ValueError` raised while preprocessing samples is no longer wrapped in a `RuntimeError`.
@@ -62,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) accented (UTF-8) text values stored as `S1` arrays round-trip with the `zarr` and `hf_datasets` backends.
 - (storage) `Converter.sample_to_plaid` keeps the stored dtypes with `hf_datasets`.
 - (storage) `push_to_hub` works again with the `cgns` and `zarr` backends: it used `HfApi.upload_large_folder`, which `huggingface_hub` 2.7 no longer has.
+- (storage) `init_streaming_from_hub` works with the `cgns` backend, instead of requesting metadata that is not published.
+- (downloadable_examples) a failed download raises at once with its cause, instead of `queue.Empty` after 120 s; a download that hangs raises `TimeoutError`.
 - (storage) `save_constants_to_disk` accepts a `str` path, as documented.
 - (storage/hf_datasets) `worker_initializer` is also called in the workers that generate the dataset; it must be picklable.
 - (storage/hf_datasets) `download_from_hub` no longer mixes splits whose names start with each other: `test` also received the samples of `test_ood`, without any error. **Local copies already downloaded with this backend may be wrong**: check them with `plaid-check` (`SPLIT_COUNT_MISMATCH`, `DUPLICATED_DATA`) and download them again if it reports these errors.
@@ -76,6 +81,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `add_global` no longer stores `None` when an existing global is replaced by a boolean or by an array of a dtype that pyCGNS does not know. Boolean scalars are stored as integers, and zero-dimensional arrays can be read back.
 - (sample) `get_nodal_tags` names `ZoneSubRegion_t` tags after their own node and supports zones without BC or `GridLocation`. `PointRange` is read in its `(1, 2)` form and includes both ends in 2D; tags of structured zones follow the node order of `get_nodes`.
 - (sample) `del_global` no longer raises after deleting a one-character string, or a string or boolean array of size 1.
+- (sample) `Sample.add_global` accepts strings with accents, stored in UTF-8, and `Sample.save_to_dir` accepts them in single-string arrays.
+- (sample) `Sample.save_to_dir` and `Sample.load_from_dir` raise a clear `ValueError` for names outside ASCII, instead of `SystemError`.
+- (sample) `set_default_base` and `set_default_zone_base` leave the defaults unchanged when they fail.
 - (sample) `get_feature_by_path` accepts `np.float32` times, and the feature-path methods handle an empty `Sample`.
 - (cgns_helper) nodes with an empty type are no longer taken for bases or elements, and `unflatten_cgns_tree` accepts an empty tree.
 - (sample) `get_global_names` returns unique names and no longer hides names containing `Time`; `get_tree(only_mesh=True)` and `get_feature_paths_by_type` accept any base name; `get_nodes` supports grids without `CoordinateY`; loading ignores files other than `mesh_*.cgns` in `meshes/`.
@@ -88,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (problem_definition) `add_input_features` and `add_output_features` refuse features that are already on the other side, and a refused call leaves the problem definition unchanged. A single string is refused for `input_features` and `output_features` instead of being split into letters.
 - (problem_definition) a refused assignment, such as an input feature that is already an output, leaves the object unchanged.
 - (cgns_vtk) CGNS/VTK round trips keep all cells of structured zones, globals of trees with several bases or zones, and string globals.
+- (cgns_vtk/cgns_json) text values with accents no longer make `VtkToCGNSTree` and `cgns_tree_from_json_payload` fail.
 - (cgns_vtk) structured zones with coordinates of shape `(ni, nj[, nk])` are exported to VTK with the right cells, and their fields and tags stay aligned. `PointRange` and multi-index `PointList` tags are exported on the right points and cells; `FaceCenter` and `EdgeCenter` tags of 2D and 3D structured zones are no longer exported as cell tags.
 - (cgns_helper) `compare_cgns_trees` and `compare_leaves` detect differences between scalar values and between arrays of different shapes.
 - (plaid-check) report an error (`MISSING_SPLIT`) when a non-empty split declared in `infos.yaml` is absent from disk, and name all the identical samples in duplicate warnings.

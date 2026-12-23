@@ -32,20 +32,38 @@ _ELEMENT_SIZES = np.array(
 )
 
 
+def _check_ascii(name: str) -> None:
+    """Check that a name only contains ASCII characters, as CGNS requires.
+
+    Args:
+        name (str): The name to check.
+
+    Raises:
+        ValueError: If the name contains other characters, such as accents.
+    """
+    if not name.isascii():
+        raise ValueError(
+            f"CGNS names can only contain ASCII characters, but got {name=}. Rename it, for example without accents (for a node already in a tree: `node[0] = new_name`)."
+        )
+
+
 def _check_names(names: str | Sequence[str | None] | None):
-    """Check that names do not contain invalid character ``/``.
+    """Check that names are valid CGNS names.
 
     Args:
         names (Union[str, Sequence[Optional[str]], None]): The names to check.
 
     Raises:
-        ValueError: If any name contains the invalid character ``/``.
+        ValueError: If any name contains ``/`` or characters outside ASCII, or is
+            longer than 32 characters.
     """
     if names is None:
         names = [None]
     if isinstance(names, str):
         names = [names]
     for name in names:
+        if name is not None:
+            _check_ascii(name)
         if (name is not None) and ("/" in name):
             raise ValueError(
                 f"feature_names containing `/` are not allowed, but {name=}, you should first replace any occurrence of `/` with something else, for example: `name.replace('/','__')`"

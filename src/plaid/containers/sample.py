@@ -29,6 +29,7 @@ from ..utils import cgns_helper as CGH
 from .managers.default_manager import DefaultManager
 from .utils import (
     _ELEMENT_SIZES,
+    _check_ascii,
     _check_names,
     _read_grid_location,
     _read_index,
@@ -72,6 +73,18 @@ def _copy_structure(node: CGNSNode, read_only: bool = False) -> CGNSNode:
         _copy_structure(child, read_only) for child in node[__CHILDREN__]
     ]
     return node
+
+
+def _iter_node_names(node: CGNSNode) -> list[str]:
+    """Get the names of a CGNS node and of all its descendants."""
+    names = []
+    if isinstance(node, list) and len(node) > 0:
+        if isinstance(node[0], str):
+            names.append(node[0])
+        if len(node) > 2 and isinstance(node[2], list):
+            for child in node[2]:
+                names.extend(_iter_node_names(child))
+    return names
 
 
 def _get_solution_nodes(zone_node: CGNSNode, location: str) -> list[CGNSNode]:
@@ -127,15 +140,17 @@ def _to_saveable_tree(node: CGNSNode) -> CGNSNode:
 
     Raises:
         TypeError: If the dtype of a value cannot be stored in a CGNS file.
+        ValueError: If a name contains characters outside ASCII.
 
     Returns:
         CGNSNode: The tree to give to ``CGM.save``.
     """
     name, value, children, cgns_type = node
+    _check_ascii(name)
     if value is not None:
         value = np.asfortranarray(value)
         if value.dtype.kind == "U" and value.size == 1:
-            value = CGU.setStringAsArray(value.item())
+            value = np.frombuffer(value.item().encode("utf-8"), dtype="S1")
         if value.dtype not in _CGNS_DTYPES:
             raise TypeError(
                 f"CGNS node {name!r} has dtype {value.dtype}, which cannot be saved. "
@@ -304,7 +319,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             memory_safe (bool): use pyCGNS save in a subprocess (requires an additional pickle of the sample) if True.
 
         Raises:
-            ValueError: If the directory is not empty and ``overwrite`` is False.
+            ValueError: If the directory is not empty and ``overwrite`` is False, or if
+                a name contains characters outside ASCII.
             TypeError: If an array has a dtype that CGNS files cannot store.
             subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
 
@@ -409,6 +425,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Raises:
             FileNotFoundError: Triggered if the provided directory does not exist.
             FileExistsError: Triggered if the provided path is a file instead of a directory.
+            ValueError: Triggered if a file has names outside ASCII, or no time value.
 
         Example:
             .. code-block:: python
@@ -433,8 +450,16 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             meshes_names = list(meshes_dir.glob("mesh_*.cgns"))
             nb_meshes = len(meshes_names)
             for i in range(nb_meshes):
-                with _CGNS_IO_LOCK:
-                    tree, _, _ = CGM.load(str(meshes_dir / f"mesh_{i:09d}.cgns"))
+                mesh_path = meshes_dir / f"mesh_{i:09d}.cgns"
+                try:
+                    with _CGNS_IO_LOCK:
+                        tree, _, _ = CGM.load(str(mesh_path))
+                except SystemError as error:
+                    if not isinstance(error.__cause__, UnicodeDecodeError):
+                        raise
+                    raise ValueError(
+                        f"{mesh_path} has a node whose name contains characters outside ASCII, which pyCGNS cannot read. Rename it in the file with an HDF5 or CGNS tool."
+                    ) from error
                 time = CGH.get_time_values(tree)
 
                 (self.data[time],) = (tree,)
@@ -785,10 +810,13 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         Raises:
             KeyError: If there is already a CGNS tree set.
+            ValueError: If a name contains characters outside ASCII.
         """
         if not self.data:
             data = {}
             for time, tree in meshes.items():
+                for name in _iter_node_names(tree):
+                    _check_ascii(name)
                 data[time] = _copy_structure(tree)
                 for _, base_node in CGU.getNodesFromTypeSet(data[time], ["CGNSBase_t"]):
                     _set_time_values(base_node, time)
@@ -848,23 +876,13 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 When ``True``, the provided structure may be used directly.
 
         Raises:
-            ValueError: If ``tree`` is an empty list.
+            ValueError: If ``tree`` is an empty list or contains an invalid CGNS name.
 
         Returns:
             CGNSTree: The resulting tree for the resolved ``time``.
         """
         if tree == []:
             raise ValueError("CGNS Tree should not be an empty list")
-
-        def _iter_node_names(node: CGNSNode) -> list[str]:
-            names = []
-            if isinstance(node, list) and len(node) > 0:
-                if isinstance(node[0], str):
-                    names.append(node[0])
-                if len(node) > 2 and isinstance(node[2], list):
-                    for child in node[2]:
-                        names.extend(_iter_node_names(child))
-            return names
 
         all_names = _iter_node_names(tree)
         if all_names and all_names[0] == "CGNSTree":
@@ -1527,6 +1545,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Note:
             If the "Global" base does not exist, it will be created.
             If an array with the same name exists, its value will be updated.
+            A string is stored as an array of its UTF-8 bytes, with dtype ``S1``:
+            `get_global(name).tobytes().decode()` gives it back.
             CGNS has no boolean type: a boolean scalar is stored as an integer. A
             boolean array is kept as is, but `save_to_dir` refuses it.
         """
@@ -1537,10 +1557,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         else:
             base_node = self.init_base(1, 1, "Global", time)
 
-        if isinstance(global_array, str):  # pragma: no cover
-            global_array = np.frombuffer(
-                global_array.encode("ascii"), dtype="S1", count=len(global_array)
-            )
+        if isinstance(global_array, str):
+            global_array = np.frombuffer(global_array.encode("utf-8"), dtype="S1")
         elif np.ndim(global_array) == 0 and np.asarray(global_array).dtype == bool:
             global_array = int(global_array)
         elif isinstance(global_array, np.ndarray) and global_array.ndim == 0:

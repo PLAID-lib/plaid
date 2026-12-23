@@ -142,11 +142,13 @@ class DefaultManager:
                 print(sample.get_physical_dim()) # Physical dim of the base "BaseB"
                 >>> 3
         """
+        previous_time = self._default_active_time
         if time is not None:
             self.set_default_time(time)
         if base in (self._default_active_base, None):
             return
         if not self._features.has_base(base, time):
+            self._default_active_time = previous_time
             raise ValueError(f"base {base} does not exist at time {time}")
         self._default_active_base = base
         self._default_active_zone = None  # it belongs to the previous base
@@ -203,10 +205,16 @@ class DefaultManager:
                 print(sample.get_zone_type()) # type of the zone "ZoneY" of base "BaseB" at 0.5
                 >>> Unstructured
         """
+        previous_time = self._default_active_time
+        previous_base = self._default_active_base
+        previous_zone = self._default_active_zone
         self.set_default_base(base, time)
         if zone in (self._default_active_zone, None):
             return
         if not self._features.has_zone(zone, base, time):
+            self._default_active_time = previous_time
+            self._default_active_base = previous_base
+            self._default_active_zone = previous_zone
             raise ValueError(
                 f"zone {zone} does not exist for the base {base} at time {time}"
             )

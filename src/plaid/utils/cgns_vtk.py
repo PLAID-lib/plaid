@@ -150,9 +150,11 @@ def _vtk_cell_to_cgns(cell_type: int, points: np.ndarray) -> tuple[int, np.ndarr
 def _vtk_numpy_array(array, numpy_support) -> np.ndarray:
     """Return a VTK data array as a NumPy array, including string arrays."""
     if array.IsA("vtkStringArray"):
-        return np.asarray(
-            [array.GetValue(index) for index in range(array.GetNumberOfValues())]
-        )
+        values = [array.GetValue(index) for index in range(array.GetNumberOfValues())]
+        # VTK returns bytes for values that are not valid UTF-8, such as one byte of "é".
+        if any(isinstance(value, bytes) for value in values):
+            values = [v if isinstance(v, bytes) else v.encode("utf-8") for v in values]
+        return np.asarray(values)
     return np.asarray(numpy_support.vtk_to_numpy(array))
 
 
@@ -195,6 +197,8 @@ def _vtk_attributes_to_nodes(
             if values.dtype != "U1" or not "".join(values).isascii():
                 continue
             values = values.astype("|S1")
+        elif values.dtype.kind == "S" and values.dtype != "S1":
+            continue
         nodes.append([name, values, [], "DataArray_t"])
     return nodes
 

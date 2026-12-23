@@ -75,13 +75,21 @@ def get_time_values(tree: CGNSTree) -> float:
         np.ndarray: An array of consistent time values.
 
     Raises:
-        ValueError: If the time values across bases are not consistent.
+        ValueError: If the tree has no base, if a base has no time value, or if the
+            time values across bases are not consistent.
     """
-    base_paths = get_base_names(tree, unique=True)  # TODO full_path=True ??
+    # TODO full_path=True ??
+    base_paths = get_base_names(tree, unique=True) if tree else []
+    if not base_paths:
+        raise ValueError("the CGNS tree has no base (CGNSBase_t), hence no time value")
     time_values = []
     for bp in base_paths:
         base_node = CGU.getNodeByPath(tree, bp)
         timedata = CGU.getValueByPath(base_node, "Time/TimeValues")
+        if timedata is None or len(timedata) == 0:
+            raise ValueError(
+                f"base {[bp]} of the CGNS tree has no time value: its node Time/TimeValues is missing or empty"
+            )
         if len(timedata) > 1:  # pragma: no cover
             raise RuntimeError("more than one time in this CGNSTree")
         time_values.append(timedata[0])
