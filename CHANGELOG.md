@@ -11,9 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - (plaid-serve) **behaviour change:** the server listens on `127.0.0.1` by default; pass `--host 0.0.0.0` to accept remote clients. Exactly one of `--dataset` (the only dataset served) and the new `--root` (directory in which requests can select a dataset) is now required.
 - (plaid-serve) request bodies are limited to 1 MiB, and invalid requests, such as unknown sample IDs or a missing problem definition, return HTTP 400.
+- (plaid-serve) a `/samples` request accepts at most 100 distinct `sample_ids`; send several requests to get more samples.
+- (plaid-serve) the server answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`.
 - (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
 - (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
 - (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
+- (storage) the values of `plaid.storage.registry.BACKENDS` are class names (strings) until a backend is first used, instead of classes; call `plaid.storage.get_backend(name)` to get a backend.
 - (sample) `Sample.save_to_dir` raises `TypeError` for dtypes that pyCGNS cannot store (e.g. bool, int16, uint8, float16) instead of dropping or corrupting them.
 - (sample) `Sample.add_field` raises `ValueError` when the name is already held by several solution nodes, or by one that covers only a part of the zone; delete it first with `Sample.del_field`. `Sample.update_feature_by_path` rejects multi-dimensional values of another shape.
 - (sample) the default zone no longer applies to other bases, and is cleared when the default base changes.
@@ -22,7 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `zarr` and `hf_datasets` refuse at write time names ending with `_times`, and features whose dtype or leading dimensions change between times; `zarr` also refuses two names that map to the same key (`a__b` and `a/b`). Time-varying strings and arrays with 3 or more dimensions use a new layout that older versions of plaid cannot read correctly.
 - (storage) `save_to_disk` accepts empty splits with the `cgns` backend for any `num_proc`, and raises a clear `ValueError` with the others. With `overwrite=True`, the path received by `sample_callback` is temporary.
 - (storage) `zarr` and `hf_datasets` mark nodes that are missing or have no value in some samples or times; older versions of plaid cannot read datasets that need these marks.
+- (storage) `infos.yaml` has a `format_version` when a `zarr` or `hf_datasets` dataset stores data that plaid 1.1.0 would misread: non-ASCII text, nodes without value or missing from some samples, 3D+ arrays or strings that vary with time, empty arrays in `zarr`. plaid 1.1.0 refuses these datasets with an error naming the field; the others have no such field. Datasets with a newer format version are refused with a request to upgrade plaid.
 - (storage) invalid arguments raise `ValueError` or `TypeError` instead of `AssertionError`, also with `python -O`.
+- (storage) `save_to_disk` and `download_from_hub` write `infos.yaml` last, so a `sample_callback` can no longer read it. `init_from_disk` names the splits that `infos.yaml` does not declare in its `KeyError`.
+- (storage) with `num_proc > 1`, a `ValueError` raised while preprocessing samples is no longer wrapped in a `RuntimeError`.
 - (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
 - (storage) `huggingface_hub>=2.7,<3` is now a declared dependency. `num_workers` has no effect in `push_to_hub` with the `cgns` and `zarr` backends. `plaid.storage.common.reader.prepare_local_folder_for_download` is removed.
 - (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
@@ -39,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - (dataset-viewer) selecting a stream no longer consumes its first sample before "Next", and changing split or dataset with a base selected no longer reloads the samples twice.
+- (dataset-viewer) fix the extraction and CSV export of Globals with non-ASCII text.
 - (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
 - (sample) fix `Sample.save_to_dir` transposing C-ordered multi-dimensional arrays (including `Zone_t` of samples read from zarr) when saving to CGNS. Files already written from such arrays stay transposed and must be regenerated.
 - (sample) `Sample.save_to_dir(memory_safe=True)` raises `subprocess.CalledProcessError` when the writing subprocess fails, instead of silently producing no file.
@@ -47,12 +54,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `indexers` are applied to each time instead of the concatenated times; negative indices work with `hf_datasets`.
 - (storage) samples with different features, bases or times are read back identically with `zarr` and `hf_datasets`, which also support zero-length arrays and datasets whose features are all constant.
 - (storage) `save_to_disk` and `download_from_hub` with `overwrite=True` replace the existing dataset only once the new one is complete; both need disk space meanwhile. If the replacement itself fails, both are kept: Windows cannot replace a dataset that is still loaded.
+- (storage) a dataset whose first writing or download was interrupted raises a clear `FileNotFoundError` when loaded, instead of passing for a smaller complete dataset. Datasets interrupted with older versions are not detected: check them with `plaid-check`.
+- (storage) `save_to_disk` removes what it wrote when a first write fails, so that a retry does not need `overwrite=True`.
+- (storage) `save_to_disk` with the `zarr` and `hf_datasets` backends raises a `ValueError` naming the node instead of silently altering a text: NUL character before its end, array of several strings, or constant multi-character bytes. Trailing NUL padding is still removed.
+- (storage) accented (UTF-8) text values stored as `S1` arrays round-trip with the `zarr` and `hf_datasets` backends.
 - (storage) `Converter.sample_to_plaid` keeps the stored dtypes with `hf_datasets`.
 - (storage) `push_to_hub` works again with the `cgns` and `zarr` backends: it used `HfApi.upload_large_folder`, which `huggingface_hub` 2.7 no longer has.
 - (storage) `save_constants_to_disk` accepts a `str` path, as documented.
 - (storage/hf_datasets) `worker_initializer` is also called in the workers that generate the dataset; it must be picklable.
+- (storage/hf_datasets) `download_from_hub` no longer mixes splits whose names start with each other: `test` also received the samples of `test_ood`, without any error. **Local copies already downloaded with this backend may be wrong**: check them with `plaid-check` (`SPLIT_COUNT_MISMATCH`, `DUPLICATED_DATA`) and download them again if it reports these errors.
+- (storage/hf_datasets) arrays of characters with 2 or more dimensions that vary between samples are refused with a clear message instead of a pyarrow error.
 - (storage/zarr) `download_from_hub(..., features=...)` works, also downloads the nodes and times needed to rebuild samples, and rejects unknown features. Streaming supports samples with missing features.
 - (storage/zarr) strings are read back as strings, and names containing `__` can be read back, including in existing datasets.
+- (storage/zarr) the error for a string with a NUL character names the feature.
 - (sample) `get_elements` concatenates sections of the same type, in `ElementRange` order, instead of keeping only the last one.
 - (sample) `get_elements` splits `MIXED` sections by element type and reads `NODE` and high-order types such as `BAR_5`. `NGON_n` and `NFACE_n` sections raise an error that names the section, which `Sample.summarize` reports.
 - (sample) `get_element_tags` includes the last element of family tags, supports freely named sections, uses the requested base and time, and no longer prints.
@@ -67,7 +81,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `Sample.update_feature_by_path` no longer changes the caller's array or creates an empty tree.
 - (sample) `Sample.set_trees` sets the time metadata of each tree, so no time step is lost after save and load; `Sample.del_tree` unsets the default time when that time step is deleted.
 - (sample) `Sample.init_base` returns the existing base instead of crashing; `Sample.init_zone` without a name creates a uniquely named zone instead of a duplicate.
-- (sample) `Sample.save_to_dir(overwrite=True)` keeps the previous sample if saving fails.
+- (sample) `Sample.save_to_dir(overwrite=True)` keeps the previous sample if saving fails or is interrupted. If the process is killed during the final replacement, it is left next to the sample, in a hidden directory ending with `-old`.
 - (infos/problem_definition) keep dots in file names: `pb_0.5` and `pb_0.7` are saved to and loaded from two distinct `.yaml` files.
 - (problem_definition) `add_input_features` and `add_output_features` refuse features that are already on the other side, and a refused call leaves the problem definition unchanged. A single string is refused for `input_features` and `output_features` instead of being split into letters.
 - (problem_definition) a refused assignment, such as an input feature that is already an output, leaves the object unchanged.

@@ -20,8 +20,8 @@ _crashes = Counter()
 def pytest_handlecrashitem(crashitem, report, sched):
     """Run a test again, twice at most, when it kills its pytest-xdist worker.
 
-    On Windows, CGNS.MAP.save of pyCGNS 6.3.5 crashes at times: it reads its context
-    after freeing it. Remove this hook once pyCGNS is fixed.
+    On Windows, CGNS.MAP.save of pyCGNS 6.3.5 crashes at times, likely because it reads
+    its context after freeing it. Remove this hook once pyCGNS is fixed.
     """
     _crashes[crashitem] += 1
     if sys.platform == "win32" and _crashes[crashitem] <= 2:

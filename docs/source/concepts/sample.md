@@ -103,12 +103,26 @@ also works with the self-contained plugin without PLAID installed in ParaView.
 See [Opening individual Samples in ParaView](serve.md#opening-individual-samples)
 for export examples and loading instructions.
 
-For large samples, `save_to_dir(..., memory_safe=True)` writes CGNS files through
-a subprocess to reduce pyCGNS memory-leak risks.
-
 Diagnostic helpers include:
 
 - `summarize()` for a detailed textual overview;
 - `check_completeness()` for a compact feature-completeness report.
+
+### Saving in a subprocess
+
+`sample.save_to_dir(path, memory_safe=True)` runs pyCGNS in a new Python process for
+each time step. Memory leaked by pyCGNS is released when that process ends, and a
+crash in it raises `subprocess.CalledProcessError` instead of stopping your program.
+You can then save again with `overwrite=True`: the failed call may have left an
+incomplete directory.
+
+Its limits:
+
+- it is slower: each time step starts a Python process;
+- each time step is first written to a temporary pickle file in the sample directory,
+  then loaded by the subprocess, which needs additional disk space and memory;
+- it does not retry after a crash;
+- it only applies to `Sample.save_to_dir`: `save_to_disk` has no such option, and
+  loading always runs in the current process.
 
 See also: [Examples & Tutorials](../examples_tutorials.md) for hands-on examples.

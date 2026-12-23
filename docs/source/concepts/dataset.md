@@ -50,6 +50,9 @@ save_to_disk(
 )
 ```
 
+On Windows, writing with the `cgns` backend occasionally crashes, see the
+[known issue](../quickstart.md#known-issue-on-windows).
+
 ## Load from disk
 
 Use `init_from_disk`:
