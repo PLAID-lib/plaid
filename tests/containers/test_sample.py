@@ -2404,6 +2404,23 @@ def test_non_ascii_name_of_existing_data(small_sample, tmp_path, memory_safe):
     assert Sample.load_from_dir(tmp_path / "renamed").get_field_names() == ["f"]
 
 
+@pytest.mark.parametrize("memory_safe", [False, True])
+def test_long_name_is_refused_instead_of_lost(small_sample, tmp_path, memory_safe):
+    """PyCGNS silently drops the nodes whose name has more than 32 characters."""
+    tree = small_sample.get_tree()
+    name = "x" * 33
+    CGU.getNodeByPath(tree, "/Base/Zone/VertexFields/f")[0] = name
+
+    with pytest.raises(ValueError, match=f"32 characters.*{name}"):
+        Sample().set_trees({0.0: tree})
+
+    # As read from an existing ``zarr`` or ``hf_datasets`` dataset
+    sample = Sample(data={0.0: tree})
+    assert sample.get_field(name).tolist() == [0.0, 0.0]
+    with pytest.raises(ValueError, match=f"32 characters.*{name}"):
+        sample.save_to_dir(tmp_path / "refused", memory_safe=memory_safe)
+
+
 def test_load_cgns_file_with_non_ascii_name(small_sample, tmp_path):
     """PyCGNS cannot read such files: the error names the file and the cause."""
     h5py = pytest.importorskip("h5py")

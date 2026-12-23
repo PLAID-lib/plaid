@@ -29,7 +29,6 @@ from ..utils import cgns_helper as CGH
 from .managers.default_manager import DefaultManager
 from .utils import (
     _ELEMENT_SIZES,
-    _check_ascii,
     _check_names,
     _read_grid_location,
     _read_index,
@@ -140,13 +139,13 @@ def _to_saveable_tree(node: CGNSNode) -> CGNSNode:
 
     Raises:
         TypeError: If the dtype of a value cannot be stored in a CGNS file.
-        ValueError: If a name contains characters outside ASCII.
+        ValueError: If a name is not a valid CGNS name.
 
     Returns:
         CGNSNode: The tree to give to ``CGM.save``.
     """
     name, value, children, cgns_type = node
-    _check_ascii(name)
+    _check_names(name)
     if value is not None:
         value = np.asfortranarray(value)
         if value.dtype.kind == "U" and value.size == 1:
@@ -320,7 +319,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         Raises:
             ValueError: If the directory is not empty and ``overwrite`` is False, or if
-                a name contains characters outside ASCII.
+                a name is not a valid CGNS name.
             TypeError: If an array has a dtype that CGNS files cannot store.
             subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
 
@@ -810,13 +809,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         Raises:
             KeyError: If there is already a CGNS tree set.
-            ValueError: If a name contains characters outside ASCII.
+            ValueError: If a name is not a valid CGNS name.
         """
         if not self.data:
             data = {}
             for time, tree in meshes.items():
-                for name in _iter_node_names(tree):
-                    _check_ascii(name)
+                _check_names(_iter_node_names(tree))
                 data[time] = _copy_structure(tree)
                 for _, base_node in CGU.getNodesFromTypeSet(data[time], ["CGNSBase_t"]):
                     _set_time_values(base_node, time)

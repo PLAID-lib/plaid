@@ -83,6 +83,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `del_global` no longer raises after deleting a one-character string, or a string or boolean array of size 1.
 - (sample) `Sample.add_global` accepts strings with accents, stored in UTF-8, and `Sample.save_to_dir` accepts them in single-string arrays.
 - (sample) `Sample.save_to_dir` and `Sample.load_from_dir` raise a clear `ValueError` for names outside ASCII, instead of `SystemError`.
+- (sample) `Sample.save_to_dir` raises `ValueError` for names of more than 32 characters, whose nodes were silently lost; `Sample.set_trees` refuses them, and names containing `/`, as `add_tree` does.
 - (sample) `set_default_base` and `set_default_zone_base` leave the defaults unchanged when they fail.
 - (sample) `get_feature_by_path` accepts `np.float32` times, and the feature-path methods handle an empty `Sample`.
 - (cgns_helper) nodes with an empty type are no longer taken for bases or elements, and `unflatten_cgns_tree` accepts an empty tree.
