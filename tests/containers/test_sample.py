@@ -2404,6 +2404,17 @@ def test_non_ascii_name_of_existing_data(small_sample, tmp_path, memory_safe):
     assert Sample.load_from_dir(tmp_path / "renamed").get_field_names() == ["f"]
 
 
+def test_load_keeps_other_pycgns_errors(small_sample, tmp_path, monkeypatch):
+    small_sample.save_to_dir(tmp_path / "sample")
+
+    def failing(*_):
+        raise SystemError("other cause")
+
+    monkeypatch.setattr("plaid.containers.sample.CGM.load", failing)
+    with pytest.raises(SystemError, match="other cause"):
+        Sample.load_from_dir(tmp_path / "sample")
+
+
 @pytest.mark.parametrize("memory_safe", [False, True])
 def test_long_name_is_refused_instead_of_lost(small_sample, tmp_path, memory_safe):
     """PyCGNS silently drops the nodes whose name has more than 32 characters."""

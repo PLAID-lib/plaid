@@ -760,6 +760,17 @@ def test_missing_and_malformed_hosts_are_refused(hosts):
     assert _request_with_hosts("GET", "/health", hosts) == 403
 
 
+def test_malformed_request_line_is_refused():
+    server = _ServeHTTPServer(("127.0.0.1", _free_port()), ServeContext())
+    with (
+        _running(server) as port,
+        socket.create_connection(("127.0.0.1", port), timeout=10) as connection,
+    ):
+        connection.sendall(b"GET /health HTTP/x\r\nHost: localhost\r\n\r\n")
+        with connection.makefile("rb") as reply:
+            assert b"400" in reply.read()
+
+
 def test_serve_context_get_store_loads_and_caches_dataset(monkeypatch, tmp_path):
     """Dataset stores should be loaded once and reused by URI."""
     dataset = tmp_path / "dataset"

@@ -241,6 +241,20 @@ def test_vtk_string_arrays_and_binary_tag_contract():
     assert not cgns_vtk._vtk_array_is_binary_tag(TagArray([2]), 1, support)
 
 
+def test_vtk_attributes_to_nodes_skips_texts_that_are_not_utf8():
+    """Such a value has no CGNS equivalent when it is longer than one byte."""
+    vtk = pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    array = vtk.vtkStringArray()
+    array.SetName("text")
+    array.InsertNextValue(b"\xe9t\xe9")
+    data = vtk.vtkFieldData()
+    data.AddArray(array)
+
+    assert cgns_vtk._vtk_attributes_to_nodes(data, numpy_support) == []
+
+
 def test_vtk_attributes_to_nodes_skips_missing_tags_and_metadata():
     class Array:
         def __init__(self, name, data):
