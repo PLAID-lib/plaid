@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from unittest.mock import call, create_autospec
 
@@ -28,12 +29,10 @@ from plaid.problem_definition import ProblemDefinition
 from plaid.storage import init_from_disk, push_to_hub, save_to_disk
 from plaid.storage.common.bridge import flat_dict_to_sample_dict, to_sample_dict
 from plaid.storage.common.preprocessor import preprocess
-from plaid.storage.common.writer import save_constants_to_disk
 from plaid.storage.hf_datasets import HFBackend
 from plaid.storage.hf_datasets.writer import _compute_num_shards
 from plaid.storage.registry import get_backend
 from plaid.storage.writer import _SampleFuncGenerator
-from plaid.storage.zarr.writer import generate_datasetdict_to_disk
 from plaid.utils.cgns_helper import compare_cgns_trees
 
 BACKENDS = ["cgns", "zarr", "hf_datasets"]
@@ -239,7 +238,7 @@ def test_zarr_write_rejects_ambiguous_names(tmp_path):
     schema = {"Base/a__b": {}, "Base/a/b": {}}
 
     with pytest.raises(ValueError, match="share the same zarr key"):
-        generate_datasetdict_to_disk(tmp_path, {}, schema)
+        zarr_writer.generate_datasetdict_to_disk(tmp_path, {}, schema)
 
 
 @pytest.mark.parametrize("backend", FLAT_BACKENDS)
@@ -1009,15 +1008,24 @@ def test_push_to_hub_uses_existing_hub_methods(tmp_path, monkeypatch, backend):
     card.return_value.push_to_hub.assert_called_once_with("org/ds")
 
 
+def _record_call(directory, value):
+    # One file per call: on Windows, processes appending to one file lose lines.
+    with tempfile.NamedTemporaryFile(prefix=f"{value}_", dir=directory, delete=False):
+        pass
+
+
+def _recorded_calls(directory):
+    return sorted(path.name.split("_")[0] for path in directory.iterdir())
+
+
 class _CountedConstructor:
-    """Picklable constructor adding one line to a file per call."""
+    """Picklable constructor recording its calls in a directory."""
 
     def __init__(self, path):
         self.path = path
 
     def __call__(self, index):
-        with open(self.path, "a") as f:
-            f.write(f"{index}\n")
+        _record_call(self.path, index)
         return _mesh_sample(index)
 
 
@@ -1027,6 +1035,7 @@ class _CountedConstructor:
 )
 def test_number_of_constructor_calls(tmp_path, backend, n_passes, num_proc):
     calls = tmp_path / "calls"
+    calls.mkdir()
     save_to_disk(
         tmp_path / "dataset",
         _CountedConstructor(calls),
@@ -1035,22 +1044,22 @@ def test_number_of_constructor_calls(tmp_path, backend, n_passes, num_proc):
         num_proc=num_proc,
     )
 
-    assert sorted(calls.read_text().split()) == sorted("012345" * int(n_passes))
+    assert _recorded_calls(calls) == sorted("012345" * int(n_passes))
 
 
 class _Initializer:
-    """Picklable worker initializer adding the process id to a file."""
+    """Picklable worker initializer recording the process id in a directory."""
 
     def __init__(self, path):
         self.path = path
 
     def __call__(self):
-        with open(self.path, "a") as f:
-            f.write(f"{os.getpid()}\n")
+        _record_call(self.path, os.getpid())
 
 
 def test_hf_datasets_generation_calls_worker_initializer(tmp_path):
     pids = tmp_path / "pids"
+    pids.mkdir()
     generators = {"train": _SampleFuncGenerator(_mesh_sample)}
     gen_kwargs = {"train": {"shards_ids": [[0, 1], [2, 3]]}}
     _, schema, *_ = preprocess(generators, gen_kwargs, verbose=False)
@@ -1066,10 +1075,10 @@ def test_hf_datasets_generation_calls_worker_initializer(tmp_path):
         )
 
     generate(1)
-    assert not pids.exists()
+    assert not _recorded_calls(pids)
 
     generate(2)
-    called = pids.read_text().split()
+    called = _recorded_calls(pids)
     assert called
     assert len(called) == len(set(called))
     assert str(os.getpid()) not in called
@@ -1091,7 +1100,7 @@ def test_invalid_arguments(tmp_path):
     with pytest.raises(ValueError, match="flat_dict.*Global/v"):
         flat_dict_to_sample_dict({"Global/v": np.zeros(1)}, {})
     with pytest.raises(ValueError, match="flat_cst.*Global/v"):
-        save_constants_to_disk(
+        common_writer.save_constants_to_disk(
             tmp_path,
             {"train": {"Global/v": {"dtype": "float64", "ndim": 2}}},
             {"train": {"Global/v": np.zeros(1)}},
@@ -1101,7 +1110,7 @@ def test_invalid_arguments(tmp_path):
 
 
 def test_save_constants_accepts_a_str_path(tmp_path):
-    save_constants_to_disk(str(tmp_path), {"train": {}}, {"train": {}})
+    common_writer.save_constants_to_disk(str(tmp_path), {"train": {}}, {"train": {}})
     assert (tmp_path / "constants" / "train" / "layout.json").is_file()
 
 

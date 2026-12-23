@@ -23,7 +23,7 @@ from plaid.storage.common.preprocessor import (
 
 from ...containers.sample import Sample
 
-_initialized_pid = None  # process in which ``_initialize_worker`` last ran
+_initialized_pids: set[int] = set()  # processes in which ``_initialize_worker`` ran
 
 
 def convert_dtype_to_hf_feature(feature_type: dict[str, Any]) -> Any:
@@ -62,10 +62,9 @@ def _initialize_worker(
     worker_initializer: Callable[[], None],
 ) -> None:  # pragma: no cover (run in worker processes, not measured)
     """Call ``worker_initializer`` once per process, which may run several jobs."""
-    global _initialized_pid
-    if _initialized_pid != os.getpid():
+    if os.getpid() not in _initialized_pids:
         worker_initializer()
-        _initialized_pid = os.getpid()
+        _initialized_pids.add(os.getpid())
 
 
 def generator_to_datasetdict(

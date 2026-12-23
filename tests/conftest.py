@@ -1,6 +1,8 @@
 """This file defines shared pytest fixtures and test configurations."""
 
 import copy
+import sys
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -10,6 +12,21 @@ from Muscat.MeshTools import MeshCreationTools as MCT
 from plaid.containers.sample import Sample
 from plaid.infos import Infos
 from plaid.types import CGNSTree
+
+_crashes = Counter()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_handlecrashitem(crashitem, report, sched):
+    """Run a test again, twice at most, when it kills its pytest-xdist worker.
+
+    On Windows, CGNS.MAP.save of pyCGNS 6.3.5 crashes at times: it reads its context
+    after freeing it. Remove this hook once pyCGNS is fixed.
+    """
+    _crashes[crashitem] += 1
+    if sys.platform == "win32" and _crashes[crashitem] <= 2:
+        sched.mark_test_pending(crashitem)
+        report.outcome = "rerun"
 
 
 @pytest.fixture()
