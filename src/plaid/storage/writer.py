@@ -21,6 +21,7 @@ from plaid.storage.common.writer import (
     push_infos_to_hub,
     push_local_metadata_to_hub,
     push_local_problem_definitions_to_hub,
+    remove_on_failure,
     save_infos_to_disk,
     save_metadata_to_disk,
     save_problem_definitions_to_disk,
@@ -28,9 +29,9 @@ from plaid.storage.common.writer import (
 from plaid.storage.registry import available_backends, get_backend
 
 from ..containers.sample import Sample
-from ..infos import Infos
+from ..infos import FORMAT_VERSION, Infos
 from .callbacks import SampleCallback
-from .common.preprocessor import preprocess
+from .common.preprocessor import preprocess, uses_new_format
 from .common.reader import (
     load_infos_from_disk,
 )
@@ -169,7 +170,8 @@ def save_to_disk(
         verbose: If True, enables verbose output during processing.
         overwrite: If True, replaces an existing output directory. The new dataset is
             first written next to it, so both need disk space, and the existing one
-            is left untouched if writing fails.
+            is left untouched if writing fails. Without existing dataset, what was
+            written is removed if writing fails.
         sample_callback: Optional callback, available for the ``'cgns'`` backend,
             invoked with the written sample and its context. In parallel mode,
             it must be picklable and process-safe. When an existing dataset is
@@ -228,31 +230,41 @@ def save_to_disk(
             for split_name, split_ids in ids.items()
         }
 
-    with prepare_folder(Path(output_folder), overwrite) as folder:
+    with (
+        prepare_folder(Path(output_folder), overwrite) as folder,
+        remove_on_failure(folder),
+    ):
         # CGNS stores each sample as a complete CGNS tree. It does not need the
         # constant/variable split used by columnar backends, so avoid the expensive
         # preprocessing pass that flattens every generated tree and detects constant
         # leaves.  Sample counts can be derived directly from the declared ids.
         if backend == "cgns":
             variable_schema = None
+            new_format = False  # plain CGNS files, whatever the version of plaid
             num_samples = {
                 split_name: len(split_ids) for split_name, split_ids in ids.items()
             }
         else:
-            flat_cst, variable_schema, constant_schema, num_samples, cgns_types = (
-                preprocess(
-                    generators,
-                    gen_kwargs=gen_kwargs,
-                    num_proc=num_proc,
-                    verbose=verbose,
-                    worker_initializer=worker_initializer,
-                )
+            (
+                flat_cst,
+                variable_schema,
+                constant_schema,
+                num_samples,
+                cgns_types,
+                traits,
+            ) = preprocess(
+                generators,
+                gen_kwargs=gen_kwargs,
+                num_proc=num_proc,
+                verbose=verbose,
+                worker_initializer=worker_initializer,
             )
+            new_format = uses_new_format(backend, traits, variable_schema, flat_cst)
             save_metadata_to_disk(
                 folder, flat_cst, variable_schema, constant_schema, cgns_types
             )
 
-        # Inject the actual on-disk storage backend and sample counts so the
+        # Inject the actual on-disk storage backend, format and sample counts so the
         # written ``infos.yaml`` always reflects how the dataset was saved,
         # overriding any inherited values from the input ``infos``.
         if infos is None:
@@ -262,10 +274,9 @@ def save_to_disk(
             )
         infos_data = infos.model_dump(exclude_none=True)
         infos_data["num_samples"] = num_samples
+        infos_data["format_version"] = FORMAT_VERSION if new_format else None
         infos_data["storage_backend"] = backend
         infos = Infos.validate_persisted(infos_data)
-
-        save_infos_to_disk(folder, infos)
 
         if pb_defs is not None:
             save_problem_definitions_to_disk(folder, pb_defs)
@@ -285,6 +296,9 @@ def save_to_disk(
             worker_initializer=worker_initializer,
             **backend_kwargs,
         )
+
+        # Last, since a dataset without ``infos.yaml`` is refused as incomplete.
+        save_infos_to_disk(folder, infos)
 
 
 # ---------------------------------------------------------------------------

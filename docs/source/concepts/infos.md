@@ -15,6 +15,8 @@ In the current API, infos stores:
   hardware, computation duration, script, or contact
 - `data_description`, for an optional free-form dataset description string
 - `num_samples`, as a dictionary keyed by split name, populated by storage writers
+- `format_version`, populated by storage writers only when plaid 1.1.0 would misread the
+  dataset (see [Datasets to regenerate](damaged_datasets.md#reading-new-datasets-with-plaid-110))
 - `storage_backend`, as a storage backend identifier, populated by storage writers
 
 ## Basic usage

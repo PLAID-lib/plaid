@@ -111,6 +111,8 @@ def write_sample(
         - The function is side-effect only and returns ``None``.
 
     Raises:
+        ValueError:
+            If a string has a NUL character.
         zarr.errors.ContainsGroupError:
             If a sample group with the same name already exists.
         OSError / IOError:
@@ -124,7 +126,10 @@ def write_sample(
         if value is not None and (value.size or not key.endswith("_times")):
             if isinstance(value, np.ndarray) and value.dtype.kind == "U":
                 # Unicode → bytes (stable Zarr V3)
-                value = np.frombuffer(encode_strings(value), dtype=np.uint8)
+                try:
+                    value = np.frombuffer(encode_strings(value), dtype=np.uint8)
+                except ValueError as e:
+                    raise ValueError(f"Feature '{key}' cannot be stored: {e}") from e
 
             g.create_array(
                 flatten_path(key),

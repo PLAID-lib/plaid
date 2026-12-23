@@ -4,6 +4,7 @@
 import logging
 import os
 import pickle
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -298,6 +299,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             path (Union[str,Path]): relative or absolute directory path.
             overwrite (bool): target directory overwritten if True. The previous content is
                 replaced only once the new one is written, so both are on disk for a while.
+                If the replacement is interrupted and cannot be undone, the previous
+                content is kept next to `path`, in a hidden directory ending with `-old`.
             memory_safe (bool): use pyCGNS save in a subprocess (requires an additional pickle of the sample) if True.
 
         Raises:
@@ -318,13 +321,25 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 ) as tmpdir:
                     new_path = Path(tmpdir) / "new"
                     self.save_to_dir(new_path, memory_safe=memory_safe)
-                    old_path = path.rename(Path(tmpdir) / "old")
+                    # Outside of ``tmpdir``, so that its cleanup can never remove it.
+                    old_path = Path(f"{tmpdir}-old")
                     try:
+                        path.rename(old_path)
                         new_path.rename(path)
-                    except OSError:
-                        old_path.rename(path)
+                    except BaseException:
+                        if old_path.exists() and not path.exists():
+                            logger.error(
+                                f"Cannot write {path}, restoring it from {old_path}."
+                            )
+                            old_path.rename(path)
                         raise
                 logger.warning(f"Existing {path} directory has been reset.")
+                try:
+                    shutil.rmtree(old_path)
+                except OSError as error:
+                    logger.warning(
+                        f"Cannot remove the previous sample {old_path}: {error}"
+                    )
                 return
             elif any(path.iterdir()):
                 raise ValueError(

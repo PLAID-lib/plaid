@@ -13,7 +13,7 @@ import multiprocessing as mp
 import shutil
 import tempfile
 from collections.abc import Callable, Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from itertools import accumulate
 from pathlib import Path
 from typing import Any
@@ -180,6 +180,30 @@ def prepare_folder(output_folder: Path, overwrite: bool) -> Iterator[Path]:
         shutil.rmtree(backup)
     except OSError as error:
         logger.warning(f"Cannot remove the old dataset {backup}: {error}")
+
+
+@contextmanager
+def remove_on_failure(folder: Path) -> Iterator[None]:
+    """Remove what was written in ``folder`` if an exception is raised.
+
+    Args:
+        folder: Missing or empty directory. It is kept if it exists, as well as its parents.
+    """
+    created = [path for path in (folder, *folder.parents) if not path.exists()]
+    try:
+        yield
+    except BaseException:
+        if folder.is_dir():
+            for path in folder.iterdir():
+                if path.is_dir() and not path.is_symlink():
+                    shutil.rmtree(path, ignore_errors=True)
+                else:
+                    with suppress(OSError):
+                        path.unlink()
+        for path in created:
+            with suppress(OSError):  # missing, or used by something else
+                path.rmdir()
+        raise
 
 
 def save_infos_to_disk(path: str | Path, infos: Infos) -> None:

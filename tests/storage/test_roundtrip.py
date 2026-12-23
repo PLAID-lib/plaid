@@ -368,8 +368,9 @@ assert not errors, errors
 
 def test_concurrent_cgns_io(tmp_path):
     # Unprotected concurrent pyCGNS calls crash the interpreter: use a subprocess.
-    # On Windows, pyCGNS 6.3.5 also crashes at times without concurrency: CGNS.MAP.save
-    # reads its context after freeing it. Only a crash at every attempt is a failure.
+    # On Windows, pyCGNS 6.3.5 also crashes at times without concurrency, likely because
+    # CGNS.MAP.save reads its context after freeing it.
+    # Only a crash at every attempt is a failure.
     access_violation = 0xC0000005
     for attempt in range(3):
         root = tmp_path / str(attempt)

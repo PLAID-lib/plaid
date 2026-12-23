@@ -263,6 +263,12 @@ def init_from_disk(
     Returns:
         tuple: A tuple containing (datasetdict, converterdict) where datasetdict maps
             split names to dataset objects and converterdict maps split names to Converter objects.
+
+    Raises:
+        FileNotFoundError: If ``infos.yaml`` is missing, as in a dataset whose writing was
+            interrupted.
+        KeyError: If a split is not declared in ``infos.yaml``, as when adding it was
+            interrupted. The other ones can be loaded with ``splits``.
     """
     infos = load_infos_from_disk(local_dir)
 
@@ -274,6 +280,12 @@ def init_from_disk(
 
     if splits is None:
         splits = list(datasetdict.keys())
+    undeclared = [str(s) for s in splits if str(s) not in num_samples]
+    if undeclared:
+        raise KeyError(
+            f"splits {undeclared} are not declared in {Path(local_dir) / 'infos.yaml'}, "
+            f"they may be incomplete. Declared splits: {list(num_samples)}"
+        )
 
     if backend == "cgns":
         # CGNS samples are self-contained: no derived metadata is written or
@@ -338,9 +350,10 @@ def download_from_hub(
 
         if backend != "cgns":
             save_metadata_to_disk(folder, *load_metadata_from_hub(repo_id))
-        save_infos_to_disk(folder, infos)
         if pb_defs is not None:
             save_problem_definitions_to_disk(folder, pb_defs)
+        # Last, since a dataset without ``infos.yaml`` is refused as incomplete.
+        save_infos_to_disk(folder, infos)
 
 
 def init_streaming_from_hub(

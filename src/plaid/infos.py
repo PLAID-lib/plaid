@@ -7,9 +7,13 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
+
+# Version of the storage format, written only by datasets that plaid 1.1.0 misreads, see
+# ``uses_new_format``. That version refuses the unknown field instead of misreading them.
+FORMAT_VERSION = 2
 
 
 class DataProduction(
@@ -37,6 +41,8 @@ _KEY_ORDER = (
     "data_production",
     "data_description",
     "num_samples",
+    "format_version",
+    # Last, since it is required: a truncated file is then always refused.
     "storage_backend",
 )
 
@@ -71,7 +77,21 @@ class Infos(
     data_production: DataProduction | None = None
     data_description: str | None = None
     num_samples: dict[str, int] = Field(default_factory=dict)
+    format_version: int | None = None
     storage_backend: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_format_version(cls, data: Any) -> Any:
+        """Refuse a newer format before its other unknown fields are reported."""
+        version = data.get("format_version") if isinstance(data, dict) else None
+        if isinstance(version, int) and version > FORMAT_VERSION:
+            raise ValueError(
+                f"This dataset uses version {version} of the PLAID storage format, but "
+                f"this version of plaid only reads up to version {FORMAT_VERSION}: "
+                "please upgrade plaid"
+            )
+        return data
 
     @classmethod
     def print_available_fields(cls) -> None:
@@ -79,7 +99,7 @@ class Infos(
         print("Infos fields:")
         for field_name in cls.model_fields:
             print(f"  - {field_name}")
-            if field_name in {"num_samples", "storage_backend"}:
+            if field_name in {"num_samples", "format_version", "storage_backend"}:
                 print("    note: automatically filled when calling save_to_disk")
             if field_name == "data_production":
                 print("    subfields:")

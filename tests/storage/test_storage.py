@@ -993,6 +993,7 @@ class Test_Storage:
                     {},  # constant_schema
                     {"train": 2, "test": 2},  # num_samples
                     {},  # cgns_types
+                    {},  # traits
                 )
             ),
         )

@@ -83,6 +83,8 @@ def test_infos_print_available_fields(capsys):
         "  - data_description",
         "  - num_samples",
         "    note: automatically filled when calling save_to_disk",
+        "  - format_version",
+        "    note: automatically filled when calling save_to_disk",
         "  - storage_backend",
         "    note: automatically filled when calling save_to_disk",
     ]

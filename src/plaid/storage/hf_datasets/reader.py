@@ -66,7 +66,12 @@ def _split_download(
     infos = load_infos_from_hub(repo_id=repo_id)
     split_names = list(infos.num_samples.keys())
     base = Path(tmp_dir) / "data"
-    data_files = {sn: str(base / f"{sn}*.parquet") for sn in split_names}
+    # Shard names of `push_to_hub`: `{sn}*` would also match the splits starting with `sn`.
+    # Old versions of `datasets` add a hash before the extension.
+    digits = "[0-9]" * 5
+    data_files = {
+        sn: str(base / f"{sn}-{digits}-of-{digits}*.parquet") for sn in split_names
+    }
     datasetdict = load_dataset(
         "parquet",
         data_files=data_files,

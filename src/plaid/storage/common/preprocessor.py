@@ -57,6 +57,36 @@ def infer_dtype(value: Any) -> dict[str, int | str]:
     raise TypeError(f"Unsupported type: {type(value)}")  # pragma: no cover
 
 
+def _decode_chars(path: str, value: np.ndarray) -> str:
+    """Join a 1D array of characters, without the NUL padding found in CGNS files."""
+    raw = value.tobytes().rstrip(b"\0")
+    if b"\0" in raw:
+        raise ValueError(
+            f"Text of '{path}' has a NUL character before its end, which only the "
+            f"'cgns' backend can store: {raw!r}"
+        )
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise ValueError(
+            f"Text of '{path}' is not valid UTF-8, only the 'cgns' backend can "
+            f"store it: {raw!r}"
+        ) from e
+
+
+def _check_constant(path: str, value: np.ndarray) -> None:
+    """Refuse a constant that ``save_constants_to_disk`` would truncate."""
+    if value.dtype.kind == "U" and (
+        value.ndim > 1 or any("\0" in text for text in value.tolist())
+    ):
+        reason = "strings must be 1D and without NUL character"
+    elif value.dtype.kind == "S" and np.any(value.astype("S1") != value):
+        reason = "bytes must be stored as single characters (dtype S1)"
+    else:
+        return
+    raise ValueError(f"Constant feature '{path}' cannot be stored: {reason}")
+
+
 def build_sample_dict(
     sample: Sample,
 ) -> tuple[dict[str, Any], set[str], dict[str, str]]:
@@ -89,7 +119,8 @@ def build_sample_dict(
 
     Note:
         - Byte-array encoded strings (dtype ``"|S1"``) are handled by reassembling and
-          storing the string as a single-element numpy array.
+          storing the string as a single-element numpy array. Trailing NUL characters
+          are padding, and are dropped.
         - Deduplication reduces storage when identical blocks recur across times.
         - Blocks are concatenated along their last axis, which is the only one whose
           size may change with time.
@@ -97,8 +128,9 @@ def build_sample_dict(
           rebuilt when reading.
 
     Raises:
-        ValueError: If a path ends with the reserved suffix "_times", or if a feature
-            changes dtype or leading dimensions between times.
+        ValueError: If a path ends with the reserved suffix "_times", if a feature
+            changes dtype or leading dimensions between times, or if a text has a NUL
+            character before its end, is not UTF-8 or is an array of several strings.
     """
     sample_flat_trees = {}
     sample_cgns_types = {}
@@ -145,10 +177,19 @@ def build_sample_dict(
                 and value.dtype == np.dtype("|S1")
                 and value.ndim == 1
             ):
-                value_str = b"".join(value).decode("ascii")
-                value_np = np.array([value_str])
+                value_np = np.array([_decode_chars(path, value)])
                 size = 1
             elif value is not None:
+                if (
+                    isinstance(value, np.ndarray)
+                    and value.dtype.kind == "U"
+                    and value.ndim == 1
+                    and value.size > 1
+                ):
+                    raise ValueError(
+                        f"'{path}' has {value.size} strings, but only the first one "
+                        "would be stored: use a single string or an S1 array"
+                    )
                 value_np = value
                 size = (
                     value.shape[-1]
@@ -228,6 +269,75 @@ def select_stored_features(
     return selected
 
 
+def _get_traits(value: np.ndarray | None, times: np.ndarray | None) -> set[str]:
+    """List what plaid 1.1.0 may not read in a feature of :func:`build_sample_dict`."""
+    if times is None:
+        return {"no_value"}
+    traits = {"no_value"} if np.any(times[1::3] == -1) else set()
+    if value is None:
+        return traits
+    size = value.size
+    if value.dtype.kind == "U":
+        texts = value.ravel().tolist()
+        size = len("".join(texts))
+        if len(texts) > 1:
+            traits.add("several_texts")
+        if not all(text.isascii() for text in texts):
+            traits.add("non_ascii")
+    elif value.ndim > 2 and np.any(times[2::3] != -1):
+        traits.add("several_nd_blocks")
+    if size == 0 and value.ndim == 1:
+        traits.add("empty")
+    return traits
+
+
+def uses_new_format(
+    backend: str,
+    traits: dict[str, set[str]],
+    variable_schema: dict[str, Any],
+    flat_cst: dict[str, dict[str, Any]],
+) -> bool:
+    """Tell if a dataset is stored in a way that plaid 1.1.0 never wrote and misreads.
+
+    Args:
+        backend: ``'zarr'`` or ``'hf_datasets'``.
+        traits: Traits of each feature, returned by :func:`preprocess`.
+        variable_schema: Schema of the variable features.
+        flat_cst: Constant features of each split.
+
+    Returns:
+        bool: True if ``infos.yaml`` must have a ``format_version``.
+    """
+    # Constant times of a node that is missing, or that has no value at some time
+    for constants in flat_cst.values():
+        for path, value in constants.items():
+            if (
+                path.endswith("_times")
+                and value is not None
+                and (value.size == 0 or np.any(value[1::3] == -1))
+            ):
+                return True
+
+    is_zarr = backend == "zarr"
+    for path, found in traits.items():
+        is_constant = path not in variable_schema
+        # UTF-8 text, and blocks of 3D+ arrays joined along their last axis
+        if found & {"non_ascii", "several_nd_blocks"}:
+            return True
+        # Texts separated by NUL characters: Arrow stores them as a list instead
+        if "several_texts" in found and (is_constant or is_zarr):
+            return True
+        # Empty zarr arrays, which could not be written
+        if "empty" in found and is_zarr and not is_constant:
+            return True
+        # Explicit times of a node without value: zarr stores nothing if it is missing
+        if f"{path}_times" in variable_schema and (
+            "no_value" in found or ("missing" in found and not is_zarr)
+        ):
+            return True
+    return False
+
+
 def _hash_value(value: Any) -> str:
     """Compute a hash for a value for deduplication.
 
@@ -256,6 +366,7 @@ def process_shard(
     dict[str, str],
     dict[str, Any],
     dict[str, dict[str, str | bool | int | set]],
+    dict[str, set[str]],
     int,
 ]:
     """Process a single shard of sample ids and collect per-shard metadata.
@@ -287,6 +398,7 @@ def process_shard(
             - split_constant_leaves (dict[str, dict]): Per-path metadata for constant detection. Each entry
               is a dict with keys "hashes" (set[str]), "count" (int) and "value", which is
               None for a path that varies in the shard or if ``keep_values`` is False.
+            - traits (dict[str, set[str]]): Traits of each feature, see ``_get_traits``.
             - n_samples_processed (int): Number of samples processed in this shard.
 
     Raises:
@@ -296,6 +408,7 @@ def process_shard(
     split_all_paths = set()
     shard_global_cgns_types = {}
     shard_global_feature_types = {}
+    shard_traits = {}
 
     if shard_ids is not None:
         generator = generator_fn([shard_ids])  # pragma: no cover
@@ -312,6 +425,9 @@ def process_shard(
         # Feature type inference
         for path in all_paths:
             value = sample_dict[path]
+            shard_traits.setdefault(path, set()).update(
+                _get_traits(value, sample_dict[f"{path}_times"])
+            )
             if value is None:
                 continue
             inferred_dtype = infer_dtype(value)
@@ -351,6 +467,7 @@ def process_shard(
         shard_global_cgns_types,
         shard_global_feature_types,
         split_constant_leaves,
+        shard_traits,
         n_samples,
     )
 
@@ -396,6 +513,7 @@ def preprocess_splits(
     dict[str, str],
     dict[str, Any],
     dict[str, int],
+    dict[str, set[str]],
 ]:
     """Pre-process dataset splits: inspect samples to infer features, constants and CGNS metadata.
 
@@ -435,6 +553,9 @@ def preprocess_splits(
                 Aggregated inferred Hugging Face feature types for each variable path.
             - split_n_samples (dict[str, int]):
                 For each split, the total number of samples processed.
+            - global_traits (dict[str, set[str]]):
+                Traits of each feature, see ``_get_traits``, and "missing" if some samples
+                do not have it.
 
     Raises:
         ValueError: If inconsistent feature types or CGNS types are detected across shards/splits.
@@ -445,6 +566,7 @@ def preprocess_splits(
     split_var_path = {}
     split_all_paths = {}
     split_n_samples = {}
+    global_traits = {}
 
     gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators}
 
@@ -517,6 +639,8 @@ def preprocess_splits(
                                             r.get(
                                                 timeout=0.1
                                             )  # will raise worker exception if any
+                                        except ValueError:  # invalid sample
+                                            raise
                                         except Exception as e:
                                             raise RuntimeError(
                                                 f"Worker crashed: {e}"
@@ -539,10 +663,13 @@ def preprocess_splits(
             shard_cgns,
             shard_features,
             shard_constants,
+            shard_traits,
             n_samples,
         ) in shards_data:
             split_all_paths[split_name].update(all_paths)
             global_cgns_types.update(shard_cgns)
+            for path, traits in shard_traits.items():
+                global_traits.setdefault(path, set()).update(traits)
 
             for path, inferred_dtype in shard_features.items():
                 if path not in global_feature_types:
@@ -563,6 +690,9 @@ def preprocess_splits(
             n_samples_total += n_samples
 
         split_n_samples[split_name] = n_samples_total
+        for path, entry in split_constant_hashes.items():
+            if path in global_traits and entry["count"] < n_samples_total:
+                global_traits[path].add("missing")
 
         # Determine truly constant paths (same hash across all samples). A split
         # with a single sample has no cross-sample repetition to prove that a
@@ -594,6 +724,9 @@ def preprocess_splits(
     global_feature_types = {
         p: global_feature_types[p] for p in sorted(global_feature_types)
     }
+    for path, traits in global_traits.items():
+        if any(path not in paths for paths in split_all_paths.values()):
+            traits.add("missing")
 
     return (
         split_all_paths,
@@ -602,6 +735,7 @@ def preprocess_splits(
         global_cgns_types,
         global_feature_types,
         split_n_samples,
+        global_traits,
     )
 
 
@@ -617,6 +751,7 @@ def preprocess(
     dict[str, dict[str, Any]],
     dict[str, int],
     dict[str, str],
+    dict[str, set[str]],
 ]:
     """Preprocess generators to extract schemas and metadata.
 
@@ -630,8 +765,12 @@ def preprocess(
             method.
 
     Returns:
-        tuple: A 5-tuple ``(split_flat_cst, variable_schema, constant_schema,
-            split_n_samples, global_cgns_types)``.
+        tuple: A 6-tuple ``(split_flat_cst, variable_schema, constant_schema,
+            split_n_samples, global_cgns_types, traits)``, where ``traits`` is used
+            by :func:`uses_new_format`.
+
+    Raises:
+        ValueError: If the samples have features that cannot be stored.
     """
     (
         split_all_paths,
@@ -640,6 +779,7 @@ def preprocess(
         global_cgns_types,
         global_feature_types,
         split_n_samples,
+        traits,
     ) = preprocess_splits(
         generators,
         gen_kwargs,
@@ -681,6 +821,9 @@ def preprocess(
                 )
             if path in split_flat_cst[split_name]:
                 split_flat_cst[split_name].pop(path)  # pragma: no cover
+        for path, value in split_flat_cst[split_name].items():
+            if value is not None:
+                _check_constant(path, value)
 
     cst_features_by_split = {
         split_name: sorted(list(cst.keys()))
@@ -715,4 +858,5 @@ def preprocess(
         constant_schema,
         split_n_samples,
         global_cgns_types,
+        traits,
     )

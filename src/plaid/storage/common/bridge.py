@@ -44,27 +44,33 @@ def flatten_path(key: str) -> str:
 
 
 def encode_strings(values: np.ndarray) -> bytes:
-    """Encode an array of ASCII strings as NUL-separated bytes.
+    """Encode an array of strings as NUL-separated UTF-8 bytes.
 
     Args:
         values (np.ndarray): 1D array of Python strings, one per distinct time block.
 
     Returns:
         bytes: The encoded strings; a single string has no separator.
+
+    Raises:
+        ValueError: If a string contains a NUL character, which is the separator.
     """
-    return "\0".join(values.tolist()).encode("ascii", "strict")
+    strings = values.tolist()
+    if any("\0" in string for string in strings):
+        raise ValueError(f"Strings with NUL characters cannot be stored: {strings}")
+    return "\0".join(strings).encode("utf-8")
 
 
 def decode_strings(raw: bytes) -> np.ndarray:
     """Decode bytes written by :func:`encode_strings`.
 
     Args:
-        raw (bytes): NUL-separated ASCII strings.
+        raw (bytes): NUL-separated UTF-8 strings.
 
     Returns:
         np.ndarray: 1D array of Python strings.
     """
-    return np.array(raw.decode("ascii", "strict").split("\0"))
+    return np.array(raw.decode("utf-8").split("\0"))
 
 
 def _apply_indexer(arr: np.ndarray, indexer: Any, feat_name: str) -> np.ndarray:
@@ -238,9 +244,7 @@ def flat_dict_to_sample_dict(
                 values = None if start == -1 else val[..., start:end]
                 if values is not None:
                     if values.ndim == 1 and values.size and isinstance(values[0], str):
-                        values = np.frombuffer(
-                            values[0].encode("ascii", "strict"), dtype="|S1"
-                        )
+                        values = np.frombuffer(values[0].encode("utf-8"), dtype="|S1")
                     if indexers.get(path_v) is not None:
                         values = _apply_indexer(values, indexers[path_v], path_v)
                 if time in sample_flat_trees:

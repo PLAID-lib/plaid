@@ -49,8 +49,18 @@ def load_infos_from_disk(path: str | Path) -> Infos:
 
     Returns:
         Infos: Validated dataset infos object.
+
+    Raises:
+        FileNotFoundError: If ``infos.yaml`` is missing. It is written last, so this is
+            the case of a dataset whose writing was interrupted.
     """
-    return Infos.from_path(Path(path) / "infos.yaml")
+    path = Path(path)
+    if path.is_dir() and not (path / "infos.yaml").exists():
+        raise FileNotFoundError(
+            f"{path} has no infos.yaml: it is not a PLAID dataset, or it is incomplete "
+            "because its writing or download was interrupted and must be done again."
+        )
+    return Infos.from_path(path / "infos.yaml")
 
 
 def load_problem_definitions_from_disk(

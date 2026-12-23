@@ -176,7 +176,7 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
     stop = None if end == -1 else end
     selected = value[..., start:stop]
     if selected.ndim == 1 and selected.size and isinstance(selected[0], str):
-        selected = np.frombuffer(selected[0].encode("ascii", "strict"), "|S1")
+        selected = np.frombuffer(selected[0].encode("utf-8"), "|S1")
     return selected[0] if getattr(selected, "size", None) == 1 else selected
 
 

@@ -177,7 +177,7 @@ def merge(
         raise ValueError("metadata must be 'strict' or 'first'")
     loaded = _load(sources)
     descriptive = [
-        infos.model_dump(exclude={"num_samples", "storage_backend"})
+        infos.model_dump(exclude={"num_samples", "format_version", "storage_backend"})
         for _, _, infos in loaded
     ]
     if metadata == "strict" and any(info != descriptive[0] for info in descriptive[1:]):

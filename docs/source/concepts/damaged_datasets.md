@@ -66,6 +66,33 @@ removed from the file name: `pb_0.5` and `pb_0.7` were both saved as `pb_0.yaml`
 the last one remains. Nothing in the dataset tells that a definition was lost. If you used
 such names, save the problem definitions again; the samples are not affected.
 
+## Reading new datasets with plaid 1.1.0
+
+Datasets written by an older version are still read, apart from the damaged data above.
+The other way round, plaid 1.1.0 would misread some of the data that newer versions store.
+`save_to_disk` then adds `format_version: 2` to `infos.yaml`, and plaid 1.1.0 refuses the
+dataset with an error that names this field: upgrade `plaid` to read it. All other
+datasets have no `format_version`, and plaid 1.1.0 reads them as its own.
+
+The field is added when a dataset has:
+
+| Data | Backends |
+| --- | --- |
+| Text with characters outside ASCII, such as accents | both `zarr` and `hf_datasets` |
+| Nodes that exist without a value in some samples or at some times only, or arrays without a value | both |
+| Arrays with 3 or more dimensions that vary with time within a sample | both |
+| Strings that vary with time within a sample | `zarr`; `hf_datasets` only if they are the same in all samples |
+| Nodes or arrays that only some samples have | `hf_datasets`; `zarr` only for nodes other than arrays that a whole split does not have |
+| Empty one-dimensional arrays or empty texts that vary between samples | `zarr` |
+
+`cgns` datasets never have the field: their samples are standard CGNS files.
+
+You never have to set `format_version`: `save_to_disk` and `plaid-tools` compute it from
+the written data, and it is kept by `push_to_hub` and `download_from_hub`. If you change
+`infos.yaml` yourself, for example after adding a split, keep it. A dataset with a
+`format_version` that your version of `plaid` does not know is refused with a request to
+upgrade.
+
 ## Checking a dataset
 
 ```bash

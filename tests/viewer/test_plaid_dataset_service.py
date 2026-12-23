@@ -2235,3 +2235,26 @@ def test_extract_globals_without_time_selector_preserves_raw_histories(
     assert values["Global/missing"] is None
     assert requests == [(0, ["Global/a", "Global/a_times", "Global/missing"])]
     assert converter.feature_requests == []
+
+
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+def test_extract_globals_with_accented_text(tmp_path: Path, backend: str) -> None:
+    """Text is stored as UTF-8 by ``zarr`` and ``hf_datasets``."""
+    import numpy as np
+
+    from plaid.storage import save_to_disk
+    from plaid.viewer.global_plots import iter_globals_csv
+
+    texts = ["été".encode(), b"hiver"]
+
+    def constructor(index):
+        sample = Sample()
+        sample.add_global("season", np.frombuffer(texts[index], dtype="S1"))
+        return sample
+
+    save_to_disk(tmp_path / "ds", constructor, {"train": [0, 1]}, backend=backend)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    records = service.extract_globals("ds", time_step="first")
+    actual = [record["values"]["Global/season"] for record in records["train"]]
+    assert [value.tobytes() for value in actual] == texts
+    assert "été" in b"".join(iter_globals_csv(records)).decode("utf-8")

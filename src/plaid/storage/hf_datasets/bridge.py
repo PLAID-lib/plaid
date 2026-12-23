@@ -52,7 +52,17 @@ def convert_to_hf_feature(variable_schema: dict[str, dict]) -> Features:
 
     Returns:
         Features: The HF Features object.
+
+    Raises:
+        ValueError: If a variable is an array of characters, which Arrow cannot store.
     """
+    for path, feature_type in variable_schema.items():
+        if feature_type["dtype"] == "S1":
+            raise ValueError(
+                f"Feature '{path}' is a {feature_type['ndim']}D array of bytes that "
+                "varies between samples, which hf_datasets does not support: use the "
+                "'zarr' or 'cgns' backend"
+            )
     return Features(
         {k: convert_dtype_to_hf_feature(v) for k, v in variable_schema.items()}
     )

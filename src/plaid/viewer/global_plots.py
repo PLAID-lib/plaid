@@ -39,7 +39,7 @@ def scalar_value(value: object) -> float | None:
 def _text_value(array: np.ndarray) -> str | None:
     """Decode CGNS character arrays, or return ``None`` for other values."""
     if array.dtype.kind == "S" and array.dtype.itemsize == 1:
-        return array.tobytes().decode("ascii")
+        return array.tobytes().decode("utf-8", "replace")
     if array.dtype.kind == "U" and array.dtype.itemsize == np.dtype("U1").itemsize:
         return "".join(array.reshape(-1).tolist())
     return None
