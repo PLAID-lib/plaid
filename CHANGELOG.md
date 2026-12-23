@@ -53,6 +53,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) fix the extraction and CSV export of Globals with non-ASCII text.
 - (dataset-viewer) the camera is framed again when the dataset changes, and 3D meshes are no longer cut.
 - (dataset-viewer) the colour legend uses enough digits to tell its labels apart.
+- (dataset-viewer) a constant field no longer shows "Color Min must be less than Color Max" nor keeps the colour range of the previous time step, unless a limit is fixed.
 - (dataset-viewer) log messages and errors are written to the console again.
 - (dataset-viewer) fix `plaid-viewer` crashing at startup with `PermissionError` when the temp directory is shared with other users (e.g. `/tmp` on HPC login nodes): the orphan cache sweep now only inspects `plaid-viewer-*` entries and skips those it cannot stat.
 - (sample) fix `Sample.save_to_dir` transposing C-ordered multi-dimensional arrays (including `Zone_t` of samples read from zarr) when saving to CGNS. Files already written from such arrays stay transposed and must be regenerated.

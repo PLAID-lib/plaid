@@ -791,6 +791,23 @@ def test_color_range_controls_follow_field_and_reject_invalid_limits(
     field_range[:] = [1.0, 2.0]
     state.flush()
     assert applied[-1] == (1.0, 10.0)
+    # A constant field has equal limits, which is only an error for typed ones.
+    state.color_max_mode = "Dynamic"
+    state.flush()
+    assert applied[-1] == (1.0, 2.0)
+    field_range[:] = [4.0, 4.0]
+    state.cmap = "viridis"
+    state.flush()
+    assert applied[-1] == (4.0, 4.0)
+    assert not state.color_range_error
+    state.color_min_mode = state.color_max_mode = "Grow only"
+    state.flush()
+    assert applied[-1] == (4.0, 4.0)
+    assert not state.color_range_error
+    state.color_min = "4"
+    state.color_min_mode = "Fix"
+    state.flush()
+    assert "less than" in state.color_range_error
 
 
 @pytest.mark.usefixtures("headless_trame_view")

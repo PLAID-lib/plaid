@@ -731,7 +731,9 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                     max_previous,
                     is_min=False,
                 )
-                if lo >= hi:
+                # The limits of a constant field are equal: only refuse typed ones.
+                typed = "Fix" in (state.color_min_mode, state.color_max_mode)
+                if typed and lo >= hi:
                     raise ValueError("Color Min must be less than Color Max")
             except ValueError as exc:
                 state.color_range_error = str(exc)
