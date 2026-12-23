@@ -666,12 +666,30 @@ def test_explorer_setters_do_not_contact_the_server(load_plugin, monkeypatch):
     assert urls == []
 
 
+@pytest.fixture
+def vtk_messages():
+    """Collect the errors shown by the plugin in the output window.
+
+    As ParaView, this replaces the default window: on Windows, it is not ``stderr``.
+    """
+    messages = []
+
+    class OutputWindow(vtk.vtkOutputWindow):
+        def DisplayErrorText(self, text):  # noqa: N802
+            messages.append(text)
+
+    default, window = vtk.vtkOutputWindow.GetInstance(), OutputWindow()
+    vtk.vtkOutputWindow.SetInstance(window)
+    yield messages
+    vtk.vtkOutputWindow.SetInstance(default)
+
+
 @pytest.mark.parametrize(
     "failure",
     [error.URLError(ConnectionRefusedError("refused")), TimeoutError("refused")],
 )
 def test_explorer_reports_an_unreachable_server_in_one_line(
-    load_plugin, monkeypatch, capfd, failure
+    load_plugin, monkeypatch, capfd, vtk_messages, failure
 ):
     """The user reads the address and the cause, not a Python traceback."""
     plugin = load_plugin()
@@ -687,11 +705,14 @@ def test_explorer_reports_an_unreachable_server_in_one_line(
     assert source.GetSampleIdRange() == (0, 0)
     assert source.GetSomeTable() == ["Split Name", "Nb Samples"]
     assert source.GetTimestepValues() == [0]
+    vtk_messages.clear()
     capfd.readouterr()
 
     source.Update()
     output = "".join(capfd.readouterr())
-    assert "http://127.0.0.1:9000 failed: refused" in output
+    assert set(vtk_messages) == {
+        "PLAID: the request to http://127.0.0.1:9000 failed: refused\n"
+    }
     assert "Traceback" not in output
     # The failure is not hidden from ParaView.
     assert "returned failure for request" in output
