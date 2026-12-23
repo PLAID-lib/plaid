@@ -9,7 +9,9 @@ import subprocess
 import sys
 import threading
 from collections.abc import Generator
+from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPResponse
+from http.server import HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +20,7 @@ import pytest
 from plaid.cli import serve
 from plaid.cli.serve import ServeContext, _ServeHTTPServer
 from plaid.containers import Sample
+from plaid.utils.process_client import PlaidClient
 
 DATASETS = Path(__file__).parents[1] / "containers"
 
@@ -196,13 +199,16 @@ def _post_without_network(
     with client, server_side:
         client.settimeout(10)
         request = (
-            f"POST {path} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n".encode() + body
+            f"POST {path} HTTP/1.0\r\nHost: localhost\r\n"
+            f"Content-Length: {length}\r\n\r\n".encode()
+            + body
         )
         # Large bodies do not fit in the socket buffer of macOS.
         sender = threading.Thread(target=client.sendall, args=(request,), daemon=True)
         sender.start()
         # Response bodies must fit in the socket buffer: nothing reads it meanwhile.
-        serve._Handler(server_side, ("test", 0), SimpleNamespace(context=context))
+        server = SimpleNamespace(context=context, allowed_hosts={"localhost"})
+        serve._Handler(server_side, ("test", 0), server)
         sender.join()
         response = HTTPResponse(client)
         response.begin()
@@ -570,6 +576,8 @@ def test_parse_split_rejects_invalid_split_values(split):
         {"sample_ids": []},
         {"sample_ids": [1, "2"]},
         {"sample_ids": [-1]},
+        {"sample_ids": [0, 1, 0]},
+        {"sample_ids": list(range(serve.MAX_SAMPLE_IDS + 1))},
     ],
 )
 def test_validate_sample_request_rejects_invalid_sample_ids(payload):
@@ -581,6 +589,154 @@ def test_validate_sample_request_rejects_invalid_sample_ids(payload):
 def test_validate_sample_request_returns_sample_ids():
     """Valid sample IDs should be returned unchanged."""
     assert serve._validate_sample_request({"sample_ids": [0, 2]}) == [0, 2]
+
+
+@pytest.mark.parametrize(
+    ("sample_ids", "message"),
+    [
+        (list(range(serve.MAX_SAMPLE_IDS + 1)), "at most"),
+        ([0, 1, 0], "must not contain duplicates"),
+    ],
+)
+def test_post_samples_refuses_list_before_loading(tmp_path, sample_ids, message):
+    """Too many or repeated sample IDs are client errors, and load nothing."""
+    context = ServeContext(default_dataset_uri=str(tmp_path))
+
+    status, payload = _post_without_network(
+        context, "/samples", {"sample_ids": sample_ids}
+    )
+
+    assert status == 400
+    assert message in payload["error"]
+    assert context.stores == {}
+
+
+@contextmanager
+def _running(server: _ServeHTTPServer) -> Generator[int, None, None]:
+    """Run a server in a thread and yield its port."""
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+@pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
+def test_client_reads_as_many_samples_as_allowed(monkeypatch, host):
+    """The Python client gets a full request of samples, in the requested order."""
+
+    def to_plaid(_dataset, sample_id):
+        sample = Sample()
+        sample.add_global("id", sample_id)
+        return sample
+
+    monkeypatch.setenv("no_proxy", "*")
+    context = ServeContext(default_dataset_uri="data")
+    store = serve._DatasetStore(
+        datasetdict={"train": range(serve.MAX_SAMPLE_IDS)},
+        converterdict={"train": SimpleNamespace(to_plaid=to_plaid)},
+    )
+    context.stores[context.resolve_dataset_uri({})] = store
+    sample_ids = list(reversed(range(serve.MAX_SAMPLE_IDS)))
+
+    with _running(_ServeHTTPServer(("127.0.0.1", _free_port()), context)) as port:
+        client = PlaidClient(host, port)
+        assert client.check_connection()
+        samples = client.samples(sample_ids, "train")
+
+    assert [int(sample.get_global("id")) for sample in samples] == sample_ids
+
+
+def _request_with_hosts(
+    method: str, path: str, hosts: list[str], bind_host: str = "127.0.0.1"
+) -> int:
+    """Send a request with the given ``Host`` headers and return its status."""
+    server = _ServeHTTPServer(
+        (bind_host, _free_port()), ServeContext(), allowed_hosts=["Node1.lan"]
+    )
+    with _running(server) as port:
+        connection = HTTPConnection("127.0.0.1", port, timeout=10)
+        connection.putrequest(method, path, skip_host=True)
+        for host in hosts:
+            connection.putheader("Host", host)
+        body = b"{}" if method == "POST" else b""
+        connection.putheader("Content-Length", str(len(body)))
+        connection.endheaders(body)
+        response = connection.getresponse()
+        response.read()
+        connection.close()
+        return response.status
+
+
+@pytest.mark.parametrize("port", ["", ":8000"])
+@pytest.mark.parametrize(
+    "host",
+    ["localhost", "LOCALHOST", "127.0.0.1", "[::1]", "192.0.2.7", "node1.lan"],
+)
+def test_expected_hosts_are_accepted(host, port):
+    """IP addresses, localhost and declared names work with or without a port."""
+    assert _request_with_hosts("GET", "/health", [host + port]) == 200
+
+
+@pytest.mark.parametrize("port", ["", ":8000"])
+def test_bind_host_is_accepted(monkeypatch, port):
+    """The name given as bind address is an expected host."""
+    monkeypatch.setattr(ThreadingHTTPServer, "server_bind", _bind_to_loopback)
+
+    assert (
+        _request_with_hosts("GET", "/health", ["node2" + port], bind_host="Node2")
+        == 200
+    )
+
+
+def _bind_to_loopback(server: ThreadingHTTPServer) -> None:
+    """Bind to loopback, whatever the name: test names have no address."""
+    server.server_address = ("127.0.0.1", server.server_address[1])
+    HTTPServer.server_bind(server)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/health"),
+        ("GET", "/entry_points"),
+        ("GET", "/unknown"),
+        ("POST", "/health"),
+        ("POST", "/process"),
+        ("POST", "/infos"),
+        ("POST", "/problem_definition"),
+        ("POST", "/samples"),
+        ("OPTIONS", "/samples"),
+    ],
+)
+def test_other_names_are_refused_on_every_route(method, path):
+    """The host rule does not depend on the route or the method."""
+    assert _request_with_hosts(method, path, ["other.example:8000"]) == 403
+
+
+@pytest.mark.parametrize(
+    "hosts",
+    [
+        [],
+        [""],
+        [":8000"],
+        ["localhost", "localhost"],
+        ["localhost.other.example"],
+        ["127.0.0.1.other.example"],
+        ["user@localhost"],
+        ["localhost/path"],
+        ["localhost:port"],
+        ["localhost:8000:8000"],
+        ["[::1"],
+        ["::1"],
+    ],
+)
+def test_missing_and_malformed_hosts_are_refused(hosts):
+    """A request needs exactly one well-formed host."""
+    assert _request_with_hosts("GET", "/health", hosts) == 403
 
 
 def test_serve_context_get_store_loads_and_caches_dataset(monkeypatch, tmp_path):
@@ -813,9 +969,9 @@ def test_main_runs_server_until_interrupted(monkeypatch, stop_signal):
     calls = []
 
     class FakeServer:
-        def __init__(self, address, context):
+        def __init__(self, address, context, allowed_hosts):
             self.server_port = address[1]
-            calls.append(("init", address, context.default_dataset_uri))
+            calls.append(("init", address, context.default_dataset_uri, allowed_hosts))
 
         def serve_forever(self):
             calls.append("serve_forever")
@@ -826,9 +982,11 @@ def test_main_runs_server_until_interrupted(monkeypatch, stop_signal):
 
     monkeypatch.setattr(serve, "_ServeHTTPServer", FakeServer)
 
-    assert serve.main(["--host", "0.0.0.0", "--port", "0", "--dataset", "data"]) == 0
+    argv = ["--host", "0.0.0.0", "--port", "0", "--dataset", "data"]
+    argv += ["--allowed-host", "node1", "--allowed-host", "node1.lan"]
+    assert serve.main(argv) == 0
     assert calls == [
-        ("init", ("0.0.0.0", 0), "data"),
+        ("init", ("0.0.0.0", 0), "data", ["node1", "node1.lan"]),
         "serve_forever",
         "server_close",
     ]
@@ -847,7 +1005,7 @@ def test_main_runs_until_paraview_process_exits(monkeypatch):
     process = object()
 
     class FakeServer:
-        def __init__(self, address, context):
+        def __init__(self, address, context, allowed_hosts):  # noqa: ARG002
             self.server_port = address[1]
             calls.append(("init", address, context.default_dataset_uri))
 
@@ -876,7 +1034,7 @@ def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
     class FakeServer:
         """Record server cleanup after a launch failure."""
 
-        def __init__(self, address, context):
+        def __init__(self, address, context, allowed_hosts):  # noqa: ARG002
             self.server_port = address[1]
             calls.append(("bind", context.default_dataset_uri))
 

@@ -25,6 +25,18 @@ uv run plaid-serve \
   --port 9000
 ```
 
+From another machine, use the IP address of the server, for example
+`http://192.0.2.7:9000`. To use a machine name instead, declare it with
+`--allowed-host`:
+
+```bash
+uv run plaid-serve \
+  --dataset /path/to/plaid_dataset \
+  --host 0.0.0.0 \
+  --port 9000 \
+  --allowed-host node1.example.com
+```
+
 To let each request choose its dataset, pass the directory that contains the
 datasets instead:
 
@@ -42,6 +54,7 @@ use `--dataset` with them.
 | --- | --- |
 | `--host HOST` | Bind address. Defaults to `127.0.0.1`. |
 | `--port PORT` | Bind port. Defaults to `8000`. |
+| `--allowed-host NAME` | Machine name, without port, that clients use to reach the server. Repeat the option for several names. |
 | `--dataset PATH` | Local PLAID dataset directory to serve. Requests for any other dataset are refused. |
 | `--root PATH` | Directory containing the PLAID datasets that requests can select. Exactly one of `--dataset` and `--root` is required. |
 | `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The ParaView executable is read from `PARAVIEW_EXEC`. |
@@ -51,6 +64,11 @@ ParaView to create and display a **Plaid Explorer** source. The script is kept
 available until the launcher exits.
 
 ## Request conventions
+
+Every request needs one `Host` header, which HTTP clients set from the URL. The
+server accepts any IP address, `localhost`, the `--host` value and the
+`--allowed-host` names, with or without a port. It answers HTTP 403 to any other
+host. Behind a reverse proxy, declare the name that the proxy forwards.
 
 Dataset endpoints use `POST` with a JSON object body of at most 1 MiB. The
 server resolves the dataset path in this order:
@@ -155,7 +173,7 @@ Request fields:
 | --- | --- | --- |
 | `dataset` or `uri` | Required unless `--dataset` was provided | Local PLAID dataset directory. Values are stripped of surrounding whitespace. |
 | `split` | Required when the dataset has multiple splits | Split name such as `train`, `test`, or `OOD`. Values are stripped of surrounding whitespace. If the dataset has exactly one split, the split can be omitted. |
-| `sample_ids` | Yes | Non-empty list of non-negative integer sample IDs. |
+| `sample_ids` | Yes | List of 1 to 100 distinct non-negative integer sample IDs. Send several requests to get more samples. |
 
 The response shape is:
 
@@ -389,8 +407,8 @@ invalid time metadata, and duplicate timestamps are also reported explicitly.
 ## Error responses
 
 Validation errors return HTTP 400 with an `error` message. Typical validation
-errors include missing dataset paths, invalid JSON bodies, missing, invalid or
-unknown `sample_ids`, unknown splits, unavailable problem definitions, and
+errors include missing dataset paths, invalid JSON bodies, missing, invalid,
+repeated, unknown or too many `sample_ids`, unknown splits, unavailable problem definitions, and
 non-string problem-definition names. A dataset that is refused, missing or
 unreadable always returns `Dataset is not available`; the server log gives the
 cause of loading failures.

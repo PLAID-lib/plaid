@@ -9,12 +9,14 @@ problem definitions, and samples.
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import logging
+import re
 import signal
 import subprocess
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -45,6 +47,7 @@ PROCESS_UNSUPPORTED_PAYLOAD: dict[str, object] = {
     "error": "Endpoint /process is not supported by PLAID serve"
 }
 MAX_REQUEST_BYTES = 1024 * 1024
+MAX_SAMPLE_IDS = 100
 # Same message for every cause, so that clients cannot probe the file system.
 DATASET_UNAVAILABLE = "Dataset is not available"
 
@@ -238,10 +241,38 @@ def _validate_sample_request(
         raise ValueError("sample_ids must be a list of integers")
     if len(sample_ids) == 0:
         raise ValueError("sample_ids must not be empty")
+    if len(sample_ids) > MAX_SAMPLE_IDS:
+        raise ValueError(
+            f"sample_ids must contain at most {MAX_SAMPLE_IDS} values; "
+            "send several requests to get more samples"
+        )
+    if len(set(sample_ids)) < len(sample_ids):
+        raise ValueError("sample_ids must not contain duplicates")
     if any(sample_id < 0 for sample_id in sample_ids):
         raise ValueError("sample_ids must be non-negative integers")
 
     return sample_ids
+
+
+def _is_allowed_host(host: str, allowed_hosts: set[str]) -> bool:
+    """Check the ``Host`` header of a request.
+
+    Args:
+        host: Header value, with or without a port.
+        allowed_hosts: Accepted names, in lower case.
+
+    Returns:
+        Whether the host is an IP address or an accepted name.
+    """
+    match = re.fullmatch(r"(?:\[([^\[\]]+)\]|([^:\[\]]+))(?::[0-9]*)?", host.strip())
+    if match is None:
+        return False
+    name = match[1] or match[2]
+    try:
+        ipaddress.ip_address(name)
+    except ValueError:
+        return name.lower() in allowed_hosts
+    return True
 
 
 @dataclass(slots=True)
@@ -421,6 +452,32 @@ class ServeContext:
 class _Handler(BaseHTTPRequestHandler):
     """HTTP handler for PLAID dataset requests."""
 
+    def parse_request(self) -> bool:
+        """Parse the request and check its host, for every route and method.
+
+        Returns:
+            Whether the request can be handled.
+        """
+        if not super().parse_request():
+            return False
+
+        server = cast("_ServeHTTPServer", self.server)
+        hosts = self.headers.get_all("Host", [])
+        if len(hosts) == 1 and _is_allowed_host(hosts[0], server.allowed_hosts):
+            return True
+
+        # An unread body can reset the connection before the client reads the reply.
+        with suppress(ValueError):
+            _parse_optional_request_payload(self)
+        self._send_json(
+            {
+                "error": "Host is not allowed; use an IP address, localhost, "
+                "or a name declared with --allowed-host"
+            },
+            status=HTTPStatus.FORBIDDEN,
+        )
+        return False
+
     def _send_json(
         self,
         payload: dict[str, object],
@@ -526,9 +583,13 @@ class _ServeHTTPServer(ThreadingHTTPServer):
         self,
         server_address: tuple[str, int],
         context: ServeContextProtocol,
+        allowed_hosts: Iterable[str] = (),
     ) -> None:
         super().__init__(server_address, _Handler)
         self.context = context
+        self.allowed_hosts = {
+            name.lower() for name in ("localhost", server_address[0], *allowed_hosts)
+        }
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -543,6 +604,14 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--host", default="127.0.0.1", help="Bind address.")
     parser.add_argument("--port", type=int, default=8000, help="Bind port.")
+    parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help="Machine name, without port, that clients use to reach the server. "
+        "Can be repeated. IP addresses, localhost and --host are always allowed.",
+    )
     datasets = parser.add_mutually_exclusive_group(required=True)
     datasets.add_argument(
         "--dataset",
@@ -623,7 +692,9 @@ def main(argv: list[str] | None = None) -> int:
     # Clean up on SIGTERM as on Ctrl-C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     context = ServeContext(default_dataset_uri=args.dataset, dataset_root=args.root)
-    server = _ServeHTTPServer((str(args.host), int(args.port)), context)
+    server = _ServeHTTPServer(
+        (str(args.host), int(args.port)), context, args.allowed_host
+    )
     log.info("PLAID data API listening on http://%s:%s", args.host, args.port)
 
     if not args.ParaViewRun:
