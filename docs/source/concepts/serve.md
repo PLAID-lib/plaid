@@ -68,7 +68,8 @@ available until the launcher exits.
 Every request needs one `Host` header, which HTTP clients set from the URL. The
 server accepts any IP address, `localhost`, the `--host` value and the
 `--allowed-host` names, with or without a port. It answers HTTP 403 to any other
-host. Behind a reverse proxy, declare the name that the proxy forwards.
+host. Behind a reverse proxy, declare the name that the proxy forwards. Requests
+sent by the web pages of other sites are refused too.
 
 Dataset endpoints use `POST` with a JSON object body of at most 1 MiB. The
 server resolves the dataset path in this order:

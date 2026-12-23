@@ -625,8 +625,8 @@ def _running(server: _ServeHTTPServer) -> Generator[int, None, None]:
 
 
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
-def test_client_reads_as_many_samples_as_allowed(monkeypatch, host):
-    """The Python client gets a full request of samples, in the requested order."""
+def test_client_reads_more_samples_than_one_request(monkeypatch, host):
+    """The Python client splits large requests, and keeps the order and duplicates."""
 
     def to_plaid(_dataset, sample_id):
         sample = Sample()
@@ -636,11 +636,11 @@ def test_client_reads_as_many_samples_as_allowed(monkeypatch, host):
     monkeypatch.setenv("no_proxy", "*")
     context = ServeContext(default_dataset_uri="data")
     store = serve._DatasetStore(
-        datasetdict={"train": range(serve.MAX_SAMPLE_IDS)},
+        datasetdict={"train": range(serve.MAX_SAMPLE_IDS + 5)},
         converterdict={"train": SimpleNamespace(to_plaid=to_plaid)},
     )
     context.stores[context.resolve_dataset_uri({})] = store
-    sample_ids = list(reversed(range(serve.MAX_SAMPLE_IDS)))
+    sample_ids = [3, *reversed(range(serve.MAX_SAMPLE_IDS + 5)), 3]
 
     with _running(_ServeHTTPServer(("127.0.0.1", _free_port()), context)) as port:
         client = PlaidClient(host, port)
@@ -651,7 +651,11 @@ def test_client_reads_as_many_samples_as_allowed(monkeypatch, host):
 
 
 def _request_with_hosts(
-    method: str, path: str, hosts: list[str], bind_host: str = "127.0.0.1"
+    method: str,
+    path: str,
+    hosts: list[str],
+    bind_host: str = "127.0.0.1",
+    origin: str | None = None,
 ) -> int:
     """Send a request with the given ``Host`` headers and return its status."""
     server = _ServeHTTPServer(
@@ -662,6 +666,8 @@ def _request_with_hosts(
         connection.putrequest(method, path, skip_host=True)
         for host in hosts:
             connection.putheader("Host", host)
+        if origin is not None:
+            connection.putheader("Origin", origin)
         body = b"{}" if method == "POST" else b""
         connection.putheader("Content-Length", str(len(body)))
         connection.endheaders(body)
@@ -715,6 +721,21 @@ def _bind_to_loopback(server: ThreadingHTTPServer) -> None:
 def test_other_names_are_refused_on_every_route(method, path):
     """The host rule does not depend on the route or the method."""
     assert _request_with_hosts(method, path, ["other.example:8000"]) == 403
+
+
+@pytest.mark.parametrize(
+    ("origin", "status"),
+    [
+        ("http://localhost:8000", 200),
+        ("http://other.example", 403),
+        ("http://localhost:9000", 403),
+        ("null", 403),
+    ],
+)
+def test_requests_of_other_origins_are_refused(origin, status):
+    """A page can only send requests to the server it comes from."""
+    hosts = ["localhost:8000"]
+    assert _request_with_hosts("POST", "/health", hosts, origin=origin) == status
 
 
 @pytest.mark.parametrize(

@@ -453,7 +453,7 @@ class _Handler(BaseHTTPRequestHandler):
     """HTTP handler for PLAID dataset requests."""
 
     def parse_request(self) -> bool:
-        """Parse the request and check its host, for every route and method.
+        """Parse the request and check its host and origin, for every route and method.
 
         Returns:
             Whether the request can be handled.
@@ -463,7 +463,13 @@ class _Handler(BaseHTTPRequestHandler):
 
         server = cast("_ServeHTTPServer", self.server)
         hosts = self.headers.get_all("Host", [])
-        if len(hosts) == 1 and _is_allowed_host(hosts[0], server.allowed_hosts):
+        # Browsers name the page that sends the request in ``Origin``.
+        origin = self.headers.get("Origin")
+        if (
+            len(hosts) == 1
+            and _is_allowed_host(hosts[0], server.allowed_hosts)
+            and (origin is None or urlparse(origin).netloc == hosts[0])
+        ):
             return True
 
         # An unread body can reset the connection before the client reads the reply.
@@ -472,7 +478,8 @@ class _Handler(BaseHTTPRequestHandler):
         self._send_json(
             {
                 "error": "Host is not allowed; use an IP address, localhost, "
-                "or a name declared with --allowed-host"
+                "or a name declared with --allowed-host. "
+                "Pages of other sites cannot send requests"
             },
             status=HTTPStatus.FORBIDDEN,
         )

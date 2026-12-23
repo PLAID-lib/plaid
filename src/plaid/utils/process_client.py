@@ -8,6 +8,9 @@ from plaid.containers.sample import Sample
 from plaid.utils.json_codec import encode_json_value
 from plaid.utils.sample_json import sample_from_json_payload, sample_to_json_payload
 
+# Largest request accepted by ``plaid-serve``, see ``plaid.cli.serve.MAX_SAMPLE_IDS``.
+_SAMPLES_PER_REQUEST = 100
+
 
 class PlaidClient:
     """Client for making requests to a PLAID process server."""
@@ -118,6 +121,8 @@ class PlaidClient:
     def samples(self, sample_ids: list[int], split: str) -> list[Sample]:
         """Request samples from the server by sample IDs and split.
 
+        Several requests are sent when there are more IDs than the server accepts in one.
+
         Args:
             sample_ids: A list of integers representing the IDs of the samples to request.
             split: A string indicating the data split (e.g., "training", "validation", "test") from which to request the samples.
@@ -125,9 +130,13 @@ class PlaidClient:
         Returns:
             A list of Sample objects corresponding to the requested sample IDs and split.
         """
-        payload: dict[str, Any] = {"sample_ids": sample_ids, "split": split}
-        response = self._request_json("samples", payload)
-        return [
-            sample_from_json_payload(sample_payload)
-            for sample_payload in response["samples"]
-        ]
+        # The server refuses duplicates.
+        unique_ids = list(dict.fromkeys(sample_ids))
+        payloads: dict[int, Any] = {}
+        for start in range(0, len(unique_ids) or 1, _SAMPLES_PER_REQUEST):
+            batch = unique_ids[start : start + _SAMPLES_PER_REQUEST]
+            response = self._request_json(
+                "samples", {"sample_ids": batch, "split": split}
+            )
+            payloads.update(zip(batch, response["samples"], strict=True))
+        return [sample_from_json_payload(payloads[id_]) for id_ in sample_ids]
