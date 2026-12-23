@@ -249,6 +249,11 @@ def test_stream_index_cannot_go_back_or_past_the_end(server, calls, navigation) 
     state.flush()
     assert (state.sample_index, state.stream_exhausted) == (1, True)
 
+    calls.clear()
+    state.update({"dataset_id": None, "sample_index": 0})
+    state.flush()
+    assert (state.stream_position, calls) == (1, [])
+
 
 # --- Time axis --------------------------------------------------------------
 

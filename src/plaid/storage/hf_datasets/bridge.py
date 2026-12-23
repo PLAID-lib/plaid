@@ -58,7 +58,9 @@ def convert_to_hf_feature(variable_schema: dict[str, dict]) -> Features:
     )
 
 
-def _initialize_worker(worker_initializer: Callable[[], None]) -> None:
+def _initialize_worker(
+    worker_initializer: Callable[[], None],
+) -> None:  # pragma: no cover (run in worker processes, not measured)
     """Call ``worker_initializer`` once per process, which may run several jobs."""
     global _initialized_pid
     if _initialized_pid != os.getpid():
@@ -151,7 +153,7 @@ def generator_to_datasetdict(
     def generator_fn(gen_func, all_features_keys, **kwargs):
         # `datasets` creates the workers and gives no access to their initializer.
         if worker_initializer is not None and os.getpid() != main_pid:
-            _initialize_worker(worker_initializer)
+            _initialize_worker(worker_initializer)  # pragma: no cover (same)
         for sample in gen_func(**kwargs):
             hf_sample, _, _ = build_sample_dict(sample)
             row = select_stored_features(sample, hf_sample, all_features_keys)

@@ -195,11 +195,15 @@ def _post_without_network(
     client, server_side = socket.socketpair()
     with client, server_side:
         client.settimeout(10)
-        client.sendall(
+        request = (
             f"POST {path} HTTP/1.0\r\nContent-Length: {length}\r\n\r\n".encode() + body
         )
+        # Large bodies do not fit in the socket buffer of macOS.
+        sender = threading.Thread(target=client.sendall, args=(request,), daemon=True)
+        sender.start()
         # Response bodies must fit in the socket buffer: nothing reads it meanwhile.
         serve._Handler(server_side, ("test", 0), SimpleNamespace(context=context))
+        sender.join()
         response = HTTPResponse(client)
         response.begin()
         return response.status, json.loads(response.read())

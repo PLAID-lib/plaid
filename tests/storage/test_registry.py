@@ -6,6 +6,7 @@ from typing import get_type_hints
 
 import pytest
 
+import plaid.storage
 from plaid.storage.backend_api import BackendModule
 from plaid.storage.cgns import CgnsBackend
 from plaid.storage.hf_datasets import HFBackend
@@ -56,3 +57,10 @@ assert not hasattr(plaid.storage, "missing")
         [sys.executable, "-c", script], capture_output=True, text=True
     )
     assert result.returncode == 0, result.stderr
+
+
+def test_backend_packages_are_storage_attributes():
+    """The lazy lookup must return the backend package itself."""
+    package = plaid.storage.__getattr__("zarr")
+
+    assert package is sys.modules["plaid.storage.zarr"]
