@@ -17,8 +17,7 @@ CONTINUOUS_COLORS = 256
 ISO_CONTOUR_LEVELS = 9
 _DEFAULT_SCALAR_BAR_LABELS = 5
 
-_VTK_LOG_ROUTER_INSTALLED = False
-_C_STDERR_REROUTED = False
+_INSTALLED: set[str] = set()  # redirections already installed in this process
 
 
 def _reroute_c_stderr() -> None:  # pragma: no cover - process fd manipulation
@@ -38,8 +37,7 @@ def _reroute_c_stderr() -> None:  # pragma: no cover - process fd manipulation
 
     Installed once per process.
     """
-    global _C_STDERR_REROUTED
-    if _C_STDERR_REROUTED:
+    if "c_stderr" in _INSTALLED:
         return
     import sys  # noqa: PLC0415
 
@@ -59,7 +57,7 @@ def _reroute_c_stderr() -> None:  # pragma: no cover - process fd manipulation
     devnull_fd = os.open(os.devnull, os.O_WRONLY)
     os.dup2(devnull_fd, 2)
     os.close(devnull_fd)
-    _C_STDERR_REROUTED = True
+    _INSTALLED.add("c_stderr")
 
 
 def _install_vtk_log_router() -> None:
@@ -75,8 +73,7 @@ def _install_vtk_log_router() -> None:
 
     Installed once per process.
     """
-    global _VTK_LOG_ROUTER_INSTALLED
-    if _VTK_LOG_ROUTER_INSTALLED:
+    if "vtk_log_router" in _INSTALLED:
         return
     try:
         import vtk  # noqa: PLC0415
@@ -117,7 +114,7 @@ def _install_vtk_log_router() -> None:
             # Some VTK builds expose ``vtkLogger`` but not this verbosity API.
             # Ignore to keep compatibility and continue without hard failure.
             pass
-    _VTK_LOG_ROUTER_INSTALLED = True
+    _INSTALLED.add("vtk_log_router")
 
 
 @contextlib.contextmanager

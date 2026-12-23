@@ -389,7 +389,7 @@ def test_install_vtk_log_router_with_fake_vtk(monkeypatch: pytest.MonkeyPatch) -
         vtkLogger=FakeLogger,
     )
     monkeypatch.setitem(sys.modules, "vtk", fake_vtk)
-    monkeypatch.setattr(vtk_pipeline, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_INSTALLED", set())
 
     srv._install_vtk_log_router()
     srv._install_vtk_log_router()
@@ -419,9 +419,9 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
 
     monkeypatch.delitem(sys.modules, "vtk", raising=False)
     monkeypatch.setattr("builtins.__import__", missing_vtk)
-    monkeypatch.setattr(vtk_pipeline, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_INSTALLED", set())
     srv._install_vtk_log_router()
-    assert vtk_pipeline._VTK_LOG_ROUTER_INSTALLED is False
+    assert not vtk_pipeline._INSTALLED
 
     class FakeOutputWindow:
         @staticmethod
@@ -449,7 +449,7 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
         ),
     )
     srv._install_vtk_log_router()
-    assert vtk_pipeline._VTK_LOG_ROUTER_INSTALLED is True
+    assert {"vtk_log_router"} == vtk_pipeline._INSTALLED
 
 
 @pytest.mark.parametrize(
