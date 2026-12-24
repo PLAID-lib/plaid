@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
 - (storage/zarr) reading some features of a sample no longer opens the other ones: about 20 times faster for one field out of 600. Reading whole samples is about 1.5 times faster.
 - (storage) `huggingface_hub>=2.7,<3` is now a declared dependency. `num_workers` has no effect in `push_to_hub` with the `cgns` and `zarr` backends. `plaid.storage.common.reader.prepare_local_folder_for_download` is removed.
-- (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
+- (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`. `TRANSPOSED_ZONE` only recognizes a transposed zone size: transposed fields or coordinates of a `cgns` dataset written by plaid 1.1.0 are not detected when the size of their zone is right.
 - (dataset-viewer) split `viewer/trame_app/server.py` into `layout`, `vtk_pipeline`, `globals_explorer`, `globals_helpers`, `navigation`, `time_axis`, `features` and `dataset_sources`, without behaviour change.
 - (cgns_vtk) globals of trees with several bases are stored on the root multiblock instead of its first block.
 - (ci) the "Tests passed" check sums up the tests of a pull request, which run on its merge with `main`; branches without a pull request are no longer tested. macOS is tested every night and on manual runs only, because GitHub lacks macOS runners.
@@ -72,7 +72,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) fix interpreter crashes when CGNS samples are loaded or saved from several threads.
 - (storage) `zarr` and `hf_datasets` no longer return wrong data for: features with the same bytes but different shapes or dtypes, names starting with `Time` (e.g. `TimeStep`), arrays with 3 or more dimensions, and strings that vary with time. Datasets already written with such features must be regenerated; reading raises an error only for the last two cases.
 - (storage) `indexers` are applied to each time instead of the concatenated times; negative indices work with `hf_datasets`.
-- (storage) samples with different features, bases or times are read back identically with `zarr` and `hf_datasets`, which also support zero-length arrays and datasets whose features are all constant.
+- (storage) samples with different features, bases or times are read back with all their values with `zarr` and `hf_datasets`, which also support zero-length arrays and datasets whose features are all constant.
 - (storage) `save_to_disk` and `download_from_hub` with `overwrite=True` replace the existing dataset only once the new one is complete; both need disk space meanwhile. If the replacement itself fails, both are kept: Windows cannot replace a dataset that is still loaded.
 - (storage) `init_from_disk` names the folder that has no PLAID dataset (#369).
 - (storage) a dataset whose first writing or download was interrupted raises a clear `FileNotFoundError` when loaded, instead of passing for a smaller complete dataset. Datasets interrupted with older versions are not detected: check them with `plaid-check`.

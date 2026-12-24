@@ -65,6 +65,8 @@ strict mode.
     - Without `--problem-definition`, all discovered problem definitions are checked.
     - An invalid global or coordinate that keeps the same value over time is reported
       once, with all its times.
+    - `TRANSPOSED_ZONE` only recognizes a transposed zone size. Fields or coordinates
+      transposed by an older version are not detected when the zone size is right.
     - Missing `zarr` chunks are only detected in datasets whose arrays have the
       attribute `plaid_all_chunks`. Older versions of PLAID did not write the chunks
       full of zeros, so a missing chunk may be normal there.
