@@ -8,11 +8,14 @@ parallel processing of sample shards.
 import hashlib
 import logging
 import multiprocessing as mp
+import os
 from collections.abc import Callable, Generator, Iterable, Iterator, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import contextmanager
+from multiprocessing.managers import SyncManager
 from queue import Empty
+from threading import Thread
 from typing import Any, Literal
 
 import numpy as np
@@ -33,11 +36,44 @@ Trait = Literal[
 ]
 
 
+def exit_with_parent(parent: Any) -> None:
+    """Make the current process exit within about a second of the death of its parent.
+
+    Otherwise, a worker whose parent is killed waits forever for its next job.
+
+    shortcut: a compiled function that holds the GIL delays the exit until it returns,
+    use a signal sent by the system if such calls become long.
+
+    Args:
+        parent: Result of ``parent_process()``, from the library that started the
+            current process (``multiprocessing`` or ``multiprocess``).
+    """
+    parent_pid = os.getppid()
+
+    def wait_and_exit() -> None:
+        # With ``fork``, other processes can hold the pipe read by ``is_alive`` open:
+        # the change of parent pid does not depend on them.
+        while parent.is_alive() and os.getppid() == parent_pid:
+            parent.join(timeout=1)
+        os._exit(1)
+
+    Thread(target=wait_and_exit, daemon=True).start()
+
+
+def _initialize_process(initializer: Callable[[], None] | None = None) -> None:
+    """Tie a process to its parent, then call ``initializer``."""
+    exit_with_parent(mp.parent_process())
+    if initializer is not None:
+        initializer()
+
+
 @contextmanager
 def worker_pool(
     num_proc: int, worker_initializer: Callable[[], None] | None = None
 ) -> Iterator[ProcessPoolExecutor]:
     """Provide worker processes, stopped at once if an exception is raised.
+
+    They also stop if the current process is killed, see ``exit_with_parent``.
 
     ``multiprocessing.Pool`` is not used since it waits forever for a dead worker.
 
@@ -52,7 +88,9 @@ def worker_pool(
         RuntimeError: If a worker process died.
     """
     try:
-        with ProcessPoolExecutor(num_proc, initializer=worker_initializer) as pool:
+        with ProcessPoolExecutor(
+            num_proc, initializer=_initialize_process, initargs=(worker_initializer,)
+        ) as pool:
             try:
                 yield pool
             except BaseException:
@@ -658,7 +696,8 @@ def preprocess_splits(
 
         else:  # pragma: no cover
             # Parallel execution
-            manager = mp.Manager()
+            manager = SyncManager()
+            manager.start(_initialize_process)
             progress_queue = manager.Queue()
             shards_data = []
 

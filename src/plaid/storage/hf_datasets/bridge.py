@@ -6,7 +6,8 @@ dataset generation from PLAID objects, and sample reconstruction.
 """
 
 import os
-from collections.abc import Callable, Generator
+from collections.abc import Callable, Generator, Iterator
+from contextlib import contextmanager
 from functools import partial
 from typing import Any
 
@@ -14,10 +15,12 @@ import datasets
 import numpy as np
 import pyarrow as pa
 from datasets import Dataset, DatasetDict, Features, Sequence, Value
+from multiprocess.process import BaseProcess, parent_process
 
 from plaid.storage.common.bridge import _apply_indexer
 from plaid.storage.common.preprocessor import (
     build_sample_dict,
+    exit_with_parent,
     select_stored_features,
 )
 
@@ -75,6 +78,34 @@ def _initialize_worker(
     if os.getpid() not in _initialized_pids:
         worker_initializer()
         _initialized_pids.add(os.getpid())
+
+
+def _run_with_parent(
+    target: Callable[..., None], *args: Any, **kwargs: Any
+) -> None:  # pragma: no cover (run in worker processes, not measured)
+    """Run the target of a process, which exits if its parent dies."""
+    exit_with_parent(parent_process())
+    target(*args, **kwargs)
+
+
+@contextmanager
+def tie_processes_to_parent() -> Iterator[None]:
+    """Make the processes started by ``datasets`` exit if the current one is killed.
+
+    ``datasets`` creates a pool and a manager, and gives no access to their
+    initializers: the start of a process is replaced instead.
+    """
+    start = BaseProcess.start
+
+    def start_tied(self: Any) -> None:
+        self._target = partial(_run_with_parent, self._target)
+        start(self)
+
+    BaseProcess.start = start_tied
+    try:
+        yield
+    finally:
+        BaseProcess.start = start
 
 
 def generator_to_datasetdict(
@@ -179,15 +210,16 @@ def generator_to_datasetdict(
     for split_name, gen_func in generators.items():
         gen = partial(generator_fn, all_features_keys=all_features_keys)
         gen_kwargs_ = gen_kwargs or {split_name: {} for split_name in generators}
-        _dict[split_name] = datasets.Dataset.from_generator(
-            generator=gen,
-            gen_kwargs={"gen_func": gen_func, **gen_kwargs_[split_name]},
-            features=hf_features,
-            cache_dir=cache_dir,
-            num_proc=processes_number,
-            writer_batch_size=writer_batch_size,
-            split=datasets.splits.NamedSplit(split_name),
-        )
+        with tie_processes_to_parent():
+            _dict[split_name] = datasets.Dataset.from_generator(
+                generator=gen,
+                gen_kwargs={"gen_func": gen_func, **gen_kwargs_[split_name]},
+                features=hf_features,
+                cache_dir=cache_dir,
+                num_proc=processes_number,
+                writer_batch_size=writer_batch_size,
+                split=datasets.splits.NamedSplit(split_name),
+            )
     return DatasetDict(_dict)
 
 

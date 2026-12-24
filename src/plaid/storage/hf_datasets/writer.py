@@ -21,7 +21,10 @@ from typing import Any
 import yaml
 from huggingface_hub import DatasetCard, hf_hub_download
 
-from plaid.storage.hf_datasets.bridge import generator_to_datasetdict
+from plaid.storage.hf_datasets.bridge import (
+    generator_to_datasetdict,
+    tie_processes_to_parent,
+)
 from plaid.storage.hf_datasets.reader import init_datasetdict_from_disk
 
 from ...containers.sample import Sample
@@ -106,9 +109,10 @@ def save_datasetdict_to_disk(
     num_shards = _compute_num_shards(hf_datasetdict)
     num_proc = _usable_num_proc(kwargs.pop("num_proc", None), num_shards)
 
-    hf_datasetdict.save_to_disk(
-        str(Path(path) / "data"), num_shards=num_shards, num_proc=num_proc, **kwargs
-    )
+    with tie_processes_to_parent():
+        hf_datasetdict.save_to_disk(
+            str(Path(path) / "data"), num_shards=num_shards, num_proc=num_proc, **kwargs
+        )
 
 
 def generate_datasetdict_to_disk(
@@ -180,9 +184,10 @@ def push_datasetdict_to_hub(
     num_shards = _compute_num_shards(hf_datasetdict)
     num_proc = _usable_num_proc(kwargs.pop("num_proc", None), num_shards)
 
-    hf_datasetdict.push_to_hub(
-        repo_id, num_shards=num_shards, num_proc=num_proc, **kwargs
-    )
+    with tie_processes_to_parent():
+        hf_datasetdict.push_to_hub(
+            repo_id, num_shards=num_shards, num_proc=num_proc, **kwargs
+        )
 
 
 def push_local_datasetdict_to_hub(

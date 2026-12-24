@@ -1,4 +1,4 @@
-"""Parallel writes: a dead worker or an error stops them, instead of blocking them.
+"""Parallel writes: a dead process or an error stops them, instead of blocking them.
 
 Each write runs in a script with a hard timeout, so that a blocked one fails its test
 without blocking the test suite.
@@ -10,6 +10,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 import pytest
 
@@ -56,6 +57,16 @@ def fail_to_initialize():
     raise OSError("no license")
 
 
+def block(phase, index):
+    # Blocks the first sample of each worker, in the first or second reading.
+    with open(tmp / f"read-{index}", "a") as file:
+        file.write("x")
+    if (tmp / f"read-{index}").stat().st_size == phase:
+        (tmp / f"blocked-{index}").touch()
+        time.sleep(1000)
+    return build(index)
+
+
 def generate(error, shards_ids):
     for index in (i for shard in shards_ids for i in shard):
         (tmp / f"started-{index}").touch()
@@ -81,7 +92,10 @@ def failure(function, *args, **kwargs):
 
 
 if __name__ == "__main__":
+    import multiprocess  # used by ``datasets``
+
     mp.set_start_method(sys.argv[1])
+    multiprocess.set_start_method(sys.argv[1])
 """
 
 
@@ -207,3 +221,63 @@ assert not (tmp / "ds").exists()
 """.strip(),
     )
     assert "no license" in (tmp_path / "log").read_text()
+
+
+def _processes_with(text):
+    """List the live processes with ``text`` in their environment, except zombies."""
+    found = []
+    for pid in filter(str.isdigit, os.listdir("/proc")):
+        try:
+            with open(f"/proc/{pid}/environ", "rb") as file:
+                if text.encode() in file.read():
+                    found.append(int(pid))
+        except OSError:  # ended, or of another user
+            continue
+    return found
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="reads /proc")
+@pytest.mark.parametrize("method", ["fork", "forkserver", "spawn"])
+@pytest.mark.parametrize(
+    ("backend", "phase"),
+    # ``cgns`` reads the samples once, the others in the preprocessing then the writing.
+    [("cgns", 1), ("zarr", 1), ("zarr", 2), ("hf_datasets", 1), ("hf_datasets", 2)],
+)
+def test_killed_parent_stops_all_processes(tmp_path, backend, phase, method):
+    """No process survives the main one, and the dataset to overwrite is kept."""
+    old = tmp_path / "ds" / "old"
+    old.parent.mkdir()
+    old.write_text("kept")
+    script = tmp_path / "write.py"
+    script.write_text(
+        SCRIPT
+        + f"""
+    save_to_disk(tmp / "ds", partial(block, {phase}), {{"train": [0, 1, 2]}},
+        backend={backend!r}, num_proc=3, overwrite=True)
+"""
+    )
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir:
+        process = subprocess.Popen(
+            [sys.executable, script, method],
+            env={**os.environ, "TMPDIR": tmpdir, "HF_HUB_OFFLINE": "1"},
+            start_new_session=True,
+        )
+        try:
+            deadline = time.time() + TIMEOUT
+            while len(list(tmp_path.glob("blocked-*"))) < 3:
+                assert process.poll() is None
+                assert time.time() < deadline
+                time.sleep(0.05)
+            assert len(_processes_with(tmpdir)) >= 4
+            process.kill()
+            process.wait()
+            deadline = time.time() + 15
+            while (alive := _processes_with(tmpdir)) and time.time() < deadline:
+                time.sleep(0.1)
+            assert not alive
+        finally:
+            process.kill()
+            process.wait()
+            for pid in _processes_with(tmpdir):
+                os.kill(pid, signal.SIGKILL)
+    assert old.read_text() == "kept"
