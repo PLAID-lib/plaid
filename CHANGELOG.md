@@ -187,6 +187,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) saving a Python value (list, number, text) or a 2D array of strings with `zarr` or `hf_datasets` raises an error that names the node.
 - (dataset-viewer) selecting features of a streamed dataset loads them, instead of failing when the sample is read.
 - (sample) `Sample.load` warns when two mesh files have the same time, which older versions could write: only the last one is kept.
+- (sample) `Sample.load` raises the usual Python error, such as `PermissionError`, for a mesh file that cannot be opened.
 
 ### Removed
 

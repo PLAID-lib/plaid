@@ -485,6 +485,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Raises:
             FileNotFoundError: Triggered if the provided directory does not exist.
             FileExistsError: Triggered if the provided path is a file instead of a directory.
+            OSError: Triggered if a file of the sample cannot be opened.
             ValueError: Triggered if a file has names outside ASCII, or no time value.
 
         Example:
@@ -511,6 +512,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             nb_meshes = len(meshes_names)
             for i in range(nb_meshes):
                 mesh_path = meshes_dir / f"mesh_{i:09d}.cgns"
+                mesh_path.open("rb").close()  # clearer errors than those of pyCGNS
                 try:
                     with _CGNS_IO_LOCK:
                         tree, _, _ = CGM.load(str(mesh_path))

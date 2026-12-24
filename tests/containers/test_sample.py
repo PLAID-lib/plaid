@@ -190,6 +190,13 @@ def test_other_names_are_kept(small_sample, tmp_path, name):
     assert loaded.get_field(name).tolist() == [1.0, 2.0]
 
 
+def test_load_sample_with_a_file_that_cannot_be_opened(tmp_path):
+    mesh = tmp_path / "meshes" / "mesh_000000000.cgns"
+    mesh.mkdir(parents=True)  # a folder fails for every user, on every system
+    with pytest.raises(OSError, match="mesh_000000000.cgns"):
+        Sample.load_from_dir(tmp_path)
+
+
 def test_load_sample_with_a_name_now_refused(small_sample, tmp_path, monkeypatch):
     CGU.getNodeByPath(small_sample.get_tree(), "/Base/Zone/VertexFields/f")[0] = "a\\b"
     with monkeypatch.context() as patch:  # as written by an older version
