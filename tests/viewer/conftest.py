@@ -30,8 +30,10 @@ def _isolated_viewer_preferences(
 
 @pytest.fixture(autouse=True)
 def _restore_vtk_warning_display():
-    """Undo the process-wide setting of the viewer, which hides VTK error events."""
+    """Undo the process-wide settings of the viewer, which hide VTK errors."""
     vtk = pytest.importorskip("vtk")
     enabled = vtk.vtkObject.GetGlobalWarningDisplay()
+    verbosity = vtk.vtkLogger.GetCurrentVerbosityCutoff()
     yield
     vtk.vtkObject.SetGlobalWarningDisplay(enabled)
+    vtk.vtkLogger.SetStderrVerbosity(verbosity)
