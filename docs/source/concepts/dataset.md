@@ -50,6 +50,40 @@ save_to_disk(
 )
 ```
 
+### Write in parallel
+
+Set `num_proc`, and put the call under `if __name__ == "__main__":`. The same script works
+with every supported Python version, on Linux, macOS and Windows:
+
+```python
+from plaid import Sample
+from plaid.storage import save_to_disk
+
+def sample_constructor(sample_id):  # at the top level of the file
+    sample = Sample()
+    sample.add_global("x", float(sample_id))
+    return sample
+
+if __name__ == "__main__":
+    save_to_disk(
+        "my_plaid_dataset",
+        sample_constructor=sample_constructor,
+        ids={"train": range(100)},
+        backend="zarr",
+        num_proc=4,
+    )
+```
+
+!!! note "Warning about `fork()` on Linux with Python 3.12 or 3.13"
+    Python may warn that `use of fork() may lead to deadlocks in the child`. The dataset is
+    written normally, unless the script hangs, which is rare. To avoid both with `cgns`
+    and `zarr`, add these lines just before `save_to_disk`:
+
+    ```python
+    import multiprocessing
+    multiprocessing.set_start_method("forkserver")
+    ```
+
 On Windows, writing with the `cgns` backend occasionally crashes, see the
 [known issue](../quickstart.md#known-issue-on-windows).
 
