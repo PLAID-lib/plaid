@@ -9,6 +9,7 @@ import os
 import signal
 import subprocess
 import sys
+import tempfile
 
 import pytest
 
@@ -88,12 +89,16 @@ def _run(tmp_path, body, method=None):
     """Run ``body`` in the main guard of ``SCRIPT``, and stop its workers if it blocks."""
     script = tmp_path / "write.py"
     script.write_text(SCRIPT + "".join(f"    {line}\n" for line in body.splitlines()))
-    with open(tmp_path / "log", "w+") as log:
+    # Not in ``tmp_path``: on macOS, its path is too long for the sockets of multiprocessing.
+    with (
+        tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmpdir,
+        open(tmp_path / "log", "w+") as log,
+    ):
         process = subprocess.Popen(
             [sys.executable, script, method or mp.get_start_method()],
             stdout=log,
             stderr=log,
-            env={**os.environ, "TMPDIR": str(tmp_path), "HF_HUB_OFFLINE": "1"},
+            env={**os.environ, "TMPDIR": tmpdir, "HF_HUB_OFFLINE": "1"},
             start_new_session=True,
         )
         try:
