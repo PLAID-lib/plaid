@@ -74,10 +74,10 @@ if __name__ == "__main__":
     )
 ```
 
-!!! note "Warning about `fork()` on Linux with Python 3.12 or 3.13"
-    Python may warn that `use of fork() may lead to deadlocks in the child`. The dataset is
-    written normally, unless the script hangs, which is rare. To avoid both with `cgns`
-    and `zarr`, add these lines just before `save_to_disk`:
+!!! note "If a parallel write hangs on Linux"
+    This is rare, and does not concern Python 3.14. With `cgns` and `zarr`, add these
+    lines just before `save_to_disk`. They also remove the warning about `fork()` that
+    Python 3.12 and 3.13 show in some tools, such as pytest:
 
     ```python
     import multiprocessing
