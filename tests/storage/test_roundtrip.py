@@ -363,7 +363,7 @@ def test_indexers_reject_invalid_indices(tmp_path, backend, times):
         ([[0, 1]], ValueError),
     ]:
         # NumPy checks the features that hold several times.
-        message = "'Global/value'" if len(times) == 1 else ""
+        message = "'Global/value'" if len(times) == 1 else None
         with pytest.raises(error, match=message):
             converters["train"].to_dict(
                 datasets["train"], 0, indexers={"Global/value": indexer}
