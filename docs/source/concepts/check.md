@@ -10,6 +10,7 @@ It checks:
 
 - required on-disk files and directories;
 - `infos.yaml`, metadata and split sample counts;
+- missing chunks of `zarr` datasets, which would be read as zeros;
 - sample conversion through the declared storage backend;
 - invalid numeric values such as `None`, empty arrays, `NaN` and `Inf`, in globals,
   coordinates and fields at every time;
@@ -64,4 +65,7 @@ strict mode.
     - Without `--problem-definition`, all discovered problem definitions are checked.
     - An invalid global or coordinate that keeps the same value over time is reported
       once, with all its times.
+    - Missing `zarr` chunks are only detected in datasets whose arrays have the
+      attribute `plaid_all_chunks`. Older versions of PLAID did not write the chunks
+      full of zeros, so a missing chunk may be normal there.
     - In JSON mode, progress bars are disabled to keep the output parseable.

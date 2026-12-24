@@ -87,6 +87,8 @@ def write_sample(
         NUL-separated ``uint8`` arrays to ensure stable storage (notably for Zarr v3).
       - Chunk sizes are automatically determined using ``_auto_chunks`` with a
         target chunk size of approximately 5 million elements.
+      - All chunks are written, even those full of zeros, which the attribute
+        ``plaid_all_chunks`` of each array tells.
 
     Args:
         split_root:
@@ -135,6 +137,10 @@ def write_sample(
                 flatten_path(key),
                 data=value,
                 chunks=_auto_chunks(value.shape, 5_000_000),
+                # Else zero chunks are skipped, like lost ones. The attribute tells
+                # ``plaid-check`` that every chunk must be there.
+                config={"write_empty_chunks": True},
+                attributes={"plaid_all_chunks": True},
             )
 
 

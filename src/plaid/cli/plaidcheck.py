@@ -187,6 +187,31 @@ def _record_invalid_value(
         invalid_values.setdefault(key, []).append(float(time))
 
 
+def _check_zarr_chunks(
+    sample: dict[str, Any], location: str, report: CheckReport
+) -> None:
+    """Report the missing chunks of a stored zarr sample, without reading the others.
+
+    Args:
+        sample: Zarr array of each feature.
+        location: Location of the sample in the report.
+        report: Report updated with an error for each incomplete feature.
+    """
+    for feature, array in sample.items():
+        # Old versions of plaid did not write the chunks full of zeros
+        if not array.attrs.get("plaid_all_chunks"):
+            continue
+        missing = array.nchunks - array.nchunks_initialized
+        if missing > 0:
+            report.add(
+                "error",
+                "MISSING_CHUNK",
+                f"{location} {feature}",
+                f"{missing} of {array.nchunks} zarr chunks are missing and would be "
+                "read as zeros, please copy or download the dataset again",
+            )
+
+
 def _format_missing_split_message(split: object) -> str:
     """Return an actionable message for missing split declarations.
 
@@ -512,6 +537,7 @@ def check_dataset(
         5. For each checked split:
            - verify split-level schema/value consistency,
            - validate sample IDs,
+           - verify that no zarr chunk is missing,
            - convert each sample and validate values,
            - compute checksums for duplicate-data detection,
            - build scalar signatures to detect duplicated DOE-like inputs.
@@ -688,6 +714,8 @@ def check_dataset(
             total=actual_n,
         ):
             try:
+                if declared_backend_for_layout == "zarr":
+                    _check_zarr_chunks(dataset[idx], f"{split}[{idx}]", report)
                 sample = converter.to_plaid(dataset, idx)
             except Exception as exc:
                 report.add(

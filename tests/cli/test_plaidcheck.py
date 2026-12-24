@@ -351,7 +351,7 @@ class _FakeSampleForCheck:
 
 
 class _FakeDataset:
-    """Dataset-like object exposing only `__len__`."""
+    """Dataset-like object of samples without stored array."""
 
     def __init__(self, n: int) -> None:
         self._n = n
@@ -359,6 +359,10 @@ class _FakeDataset:
     def __len__(self) -> int:
         """Return dataset size."""
         return self._n
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        """Return no array."""
+        return {}
 
 
 class _FakeConverter:
@@ -1455,3 +1459,72 @@ def test_check_dataset_compares_shapes_of_late_globals(tmp_path, backend) -> Non
     assert [m[:2] for m in _messages(path)] == [
         ("GLOBAL_SHAPE_MISMATCH", "global/late")
     ]
+
+
+def _samples_with_zeros() -> list[Sample]:
+    """Samples with zero, empty, scalar and text features, stored by sample."""
+    samples = _transient_samples()
+    for index, sample in enumerate(samples):
+        for time in (0.0, 1.0, 2.0):
+            zeros = np.zeros(3) if index == 0 else np.array([0.0, 0.0, time])
+            sample.add_field("zeros", zeros, zone="Zone", base="Base", time=time)
+            sample.add_global("scalar", float(index), time=time)
+            sample.add_global("text", f"text {index}", time=time)
+    return samples
+
+
+def test_check_dataset_accepts_zero_chunks(tmp_path) -> None:
+    path = _write_dataset(tmp_path / "dataset", _samples_with_zeros(), "zarr")
+
+    zeros = path / "data/train/sample_000000000/Base__Zone__VertexFields__zeros"
+    assert (zeros / "c" / "0").is_file()
+    assert _messages(path) == []
+
+
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_check_dataset_reports_missing_chunk(tmp_path, num_proc) -> None:
+    samples = _samples_with_zeros()
+    path = tmp_path / "dataset"
+    ids = {"train": [0, 1], "test": [1, 0]}
+    save_to_disk(path, samples.__getitem__, ids, backend="zarr", num_proc=num_proc)
+    (path / "data/test/sample_000000001/Global__varying/c/0").unlink()
+
+    errors = [
+        (m.code, m.location, m.message)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.severity == "error"
+    ]
+
+    assert errors == [
+        (
+            "MISSING_CHUNK",
+            "test[1] Global/varying",
+            "1 of 1 zarr chunks are missing and would be read as zeros, please copy or "
+            "download the dataset again",
+        )
+    ]
+    assert main([str(path), "--split", "test"]) == 1
+    assert main([str(path), "--split", "train"]) == 0
+
+
+def test_check_dataset_accepts_empty_zarr_array(tmp_path) -> None:
+    """An array without element has no chunk."""
+    samples = _transient_samples()
+    samples[0].add_global("empty", np.zeros(0), time=0.0)
+    samples[1].add_global("empty", np.ones(2), time=0.0)
+    path = _write_dataset(tmp_path / "dataset", samples, "zarr")
+
+    assert "MISSING_CHUNK" not in _codes(path)
+
+
+def test_check_dataset_accepts_zero_chunks_missing_from_old_datasets(tmp_path) -> None:
+    """Before the ``plaid_all_chunks`` attribute, zero chunks were not written."""
+    path = _write_dataset(tmp_path / "dataset", _samples_with_zeros(), "zarr")
+    for metadata_path in path.glob("data/*/*/*/zarr.json"):
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        del metadata["attributes"]["plaid_all_chunks"]
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    zeros = path / "data/train/sample_000000000/Base__Zone__VertexFields__zeros"
+    (zeros / "c" / "0").unlink()
+
+    assert _messages(path) == []
