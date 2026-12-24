@@ -168,11 +168,13 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
         names = list(state.explore_names or [])
         selected = list(state.explore_selected_globals or [])
         # Scatter axes are chosen among the checked Globals (all when none is
-        # checked, as computed in the X/Y/Z selects); keep them valid.
+        # checked, as computed in the X/Y/Z selects); keep them valid and distinct.
         axis_names = selected or names
-        for key, index in (("explore_x", 0), ("explore_y", 1), ("explore_z", 2)):
-            if state[key] not in axis_names:
-                state[key] = axis_names[index] if len(axis_names) > index else None
+        used: list[str | None] = []
+        for key in ("explore_x", "explore_y", "explore_z"):
+            if state[key] not in axis_names or state[key] in used:
+                state[key] = next((n for n in axis_names if n not in used), None)
+            used.append(state[key])
         state.explore_columns_csv_url = (
             _publish_csv("columns", None, _selected_columns()) if selected else ""
         )

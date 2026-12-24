@@ -32,7 +32,8 @@ class ViewerConfig:
             back to the first Hub dataset.
         allow_dataset_change: When ``True`` (default), the trame UI exposes the
             dataset dropdown. Set to ``False`` to pin the selection configured
-            by ``initial_dataset_id`` / startup discovery.
+            by ``initial_dataset_id`` / startup discovery. The datasets root and
+            the Hub dataset list are then fixed too.
         host: Bind address of the server. Requests can be addressed to it, to
             ``localhost`` and to any IP address.
         allowed_hosts: Other names, without port, that browsers use to reach the
@@ -48,3 +49,12 @@ class ViewerConfig:
     allow_dataset_change: bool = True
     host: str = "127.0.0.1"
     allowed_hosts: tuple[str, ...] = ()
+
+    @property
+    def allow_source_change(self) -> bool:
+        """Whether the datasets root and the Hub dataset list can change.
+
+        Another root or list can replace the selected dataset, so both locks
+        fix them.
+        """
+        return self.allow_root_change and self.allow_dataset_change

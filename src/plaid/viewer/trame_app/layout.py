@@ -41,11 +41,12 @@ def build_layout(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                 # (``init_streaming_from_hub``). The tabs only drive which
                 # form is rendered; registered datasets from either
                 # source always land in ``dataset_ids`` together. The root
-                # controls can be hidden independently of dataset selection.
+                # controls can be hidden without hiding dataset selection, but
+                # a locked dataset hides both.
 
                 with html.Div(
                     classes="rounded-lg border pa-2 mb-3",
-                    v_if=("allow_root_change || allow_dataset_change",),
+                    v_if=("allow_dataset_change",),
                 ):
                     with html.Div(
                         classes="d-flex justify-center",

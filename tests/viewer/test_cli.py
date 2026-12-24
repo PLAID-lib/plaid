@@ -109,8 +109,10 @@ def test_main_wires_services_without_starting_real_runtime(
             calls.append(("artifact-cache", cache_path))
 
     class FakeServer:
-        def start(self, *, host: str, port: int, open_browser: bool) -> None:
-            calls.append(("start", (host, port, open_browser)))
+        def start(
+            self, *, host: str, port: int, open_browser: bool, timeout: int
+        ) -> None:
+            calls.append(("start", (host, port, open_browser, timeout)))
 
     def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "plaid.viewer.trame_app.server" and "_reroute_c_stderr" in fromlist:
@@ -167,7 +169,7 @@ def test_main_wires_services_without_starting_real_runtime(
     assert ("hub", "org/repo") in calls
     assert ("hub", "bad/repo") in calls
     assert ("artifact-cache", tmp_path / "cache-root") in calls
-    assert ("start", ("0.0.0.0", 9001, False)) in calls
+    assert ("start", ("0.0.0.0", 9001, False, 0)) in calls
 
 
 def test_main_keeps_the_log_when_c_libraries_are_silenced(tmp_path: Path) -> None:
@@ -192,3 +194,20 @@ def test_main_keeps_the_log_when_c_libraries_are_silenced(tmp_path: Path) -> Non
     assert "handler ran" in process.stderr
     assert "trame detail" not in process.stderr
     assert "from C" not in process.stderr
+
+
+@pytest.mark.parametrize("missing", ["trame", "trame_plotly", "trame_vtk", "vtk"])
+def test_main_tells_how_to_install_the_extra(missing: str) -> None:
+    """Without the ``viewer`` extra, the command gives no traceback."""
+    code = (
+        "import sys\n"
+        f"sys.modules[{missing!r}] = None\n"
+        "from plaid.viewer.cli import main\n"
+        "main([])\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert process.returncode == 1
+    assert 'pip install "plaid[viewer]"' in process.stderr
+    assert "Traceback" not in process.stderr

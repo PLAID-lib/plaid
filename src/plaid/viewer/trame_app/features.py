@@ -16,7 +16,7 @@ def register_features(
     server: Any,
     dataset_service: PlaidDatasetService,
     force_artifact_refresh: dict[str, bool],
-    refresh_samples: Callable[[], None],
+    refresh_samples: Callable[..., None],
 ) -> Callable[[], None]:
     """Register the feature selection handlers on ``server``.
 
@@ -27,23 +27,23 @@ def register_features(
         dataset_service: Lists the features and stores the active filter.
         force_artifact_refresh: Flag shared with the sample loader: its
             ``pending`` flag makes the next load rebuild the artifact.
-        refresh_samples: Reloads the samples of the active split.
+        refresh_samples: Reloads the samples of the active split, and keeps the
+            current one with ``keep_sample=True``.
 
     Returns:
         The function that resets the features for the active dataset.
     """
     state, ctrl = server.state, server.controller
     # Cached set of ``Globals/...`` paths for the current dataset,
-    # populated by ``_refresh_available_features`` so
-    # ``_apply_user_filter`` does not have to re-query the service on
-    # every toggle.
+    # populated by ``_refresh_available_features`` and updated by
+    # ``_apply_user_filter``.
     available_globals_paths: dict[str, list[str]] = {"paths": []}
     # Full list of user-visible field paths for the active dataset, kept
     # in a closure so ``_apply_user_filter`` can restrict the visible
     # subset to those declared under the currently-active base. The
     # checkbox panel binds to ``state.available_features`` (the *visible*
     # list); ``all_available_features`` is the un-filtered superset
-    # populated once per dataset by ``_refresh_available_features``.
+    # populated with it.
     all_available_features: dict[str, list[str]] = {"paths": []}
 
     def _refresh_available_features() -> None:
@@ -134,7 +134,7 @@ def register_features(
         state.has_features = bool(available)
 
     @ctrl.set("apply_features")
-    def _apply_features() -> None:
+    def _apply_features(*, keep_sample: bool = True) -> None:
         """Push ``selected_features`` to the service and reload the sample.
 
         The selection is forwarded verbatim to
@@ -145,6 +145,9 @@ def register_features(
         coloured array from the 3D view. To restore the full dataset
         the user can click the "Load all" shortcut or re-check every
         feature manually.
+
+        Args:
+            keep_sample: Stay on the current sample instead of the first one.
         """
         if not state.dataset_id:
             return
@@ -213,7 +216,7 @@ def register_features(
         # file; otherwise the cache would still return the pre-filter
         # artifact and the renderer's field list would not change.
         force_artifact_refresh["pending"] = True
-        refresh_samples()
+        refresh_samples(keep_sample=keep_sample)
 
     @ctrl.set("clear_features")
     def _clear_features() -> None:
@@ -289,7 +292,7 @@ def register_features(
             state.show_globals = False
         state.available_features = []
         state.selected_features = []
-        _apply_features()
+        _apply_features(keep_sample=False)
 
     def _apply_user_filter() -> None:
         """Translate (active_base, show_globals) into a feature filter.
@@ -304,6 +307,17 @@ def register_features(
         """
         if not state.dataset_id:
             return
+        # The samples shown since the last call may have added paths.
+        try:
+            with _silence_stderr():
+                all_available_features["paths"] = (
+                    dataset_service.list_available_features(state.dataset_id)
+                )
+                available_globals_paths["paths"] = dataset_service.list_globals_paths(
+                    state.dataset_id
+                )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to list features: %s", exc)
         # Expand the user's high-level pick (a base name and/or the
         # ``Globals`` switch) into the concrete PLAID feature paths
         # that :meth:`set_features` validates against the dataset
@@ -408,7 +422,7 @@ def register_features(
             state.status = f"Failed to set features: {exc}"
             return
         force_artifact_refresh["pending"] = True
-        refresh_samples()
+        refresh_samples(keep_sample=True)
 
     @state.change("active_base", "show_globals")
     def _on_user_filter(**_: object) -> None:

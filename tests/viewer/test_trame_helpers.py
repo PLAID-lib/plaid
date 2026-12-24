@@ -247,7 +247,7 @@ def test_dataset_field_helpers() -> None:
     )
     assert srv._list_point_and_cell_fields(dataset) == (["p"], ["c"])
     assert srv._compute_field_range(dataset, "p", "point") == (-1.0, 4.0)
-    assert srv._compute_field_range(dataset, "missing", "point") == (0.0, 1.0)
+    assert srv._compute_field_range(dataset, "missing", "point") is None
 
     class NoData:
         def GetPointData(self):
@@ -256,7 +256,7 @@ def test_dataset_field_helpers() -> None:
         def GetCellData(self):
             return _Data({})
 
-    assert srv._compute_field_range(_Blocks([NoData()]), "p", "point") == (0.0, 1.0)
+    assert srv._compute_field_range(_Blocks([NoData()]), "p", "point") is None
 
 
 def test_scalar_bar_helpers() -> None:

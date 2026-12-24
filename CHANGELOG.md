@@ -56,6 +56,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-serve) a connection blocked for 30 seconds while reading a request or sending a reply is closed. A client that reads less than a few KB/s is closed too.
 - (plaid-check) messages about globals give the time: `train[0][0.0] global/x`.
 - (ci) the test jobs have a maximum duration.
+- (dataset-viewer) with `--disable-dataset-change`, the datasets root and the Hub dataset list are fixed too, and the root panel is hidden.
+- (dataset-viewer) stopping the viewer also closes the ParaView that it launched.
+- (dataset-viewer) picking a base or fields keeps the current sample, and the camera frames the new base.
 
 ### Fixed
 
@@ -149,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (cgns_vtk) trees made by `VtkToCGNSTree` can be saved with `zarr` and `hf_datasets` without going through a CGNS file.
 - (storage) `format_version` is also set for `zarr` datasets with variable features whose paths plaid 1.1.0 misreads, such as `Global/a__b`.
 - (storage) the error for a dtype that `zarr` and `hf_datasets` cannot store gives the name of the feature.
+- (dataset-viewer) `plaid-viewer` no longer stops after 300 s without a browser.
+- (dataset-viewer) bases missing from the first sample can be displayed; with `cgns`, they are listed once a sample that has them is shown.
+- (dataset-viewer) fields that exist only at some times are offered at these times.
+- (dataset-viewer) a field with only NaN values shows a message and a readable legend.
+- (dataset-viewer) the axes of the Globals plot are different Globals by default.
+- (dataset-viewer) the temporary files given to ParaView are removed by the next viewer when the previous one was killed.
+- (dataset-viewer) without the `viewer` extra, `plaid-viewer` prints the installation command instead of a traceback.
 
 ### Removed
 

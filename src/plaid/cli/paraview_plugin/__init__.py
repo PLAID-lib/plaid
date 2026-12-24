@@ -86,7 +86,8 @@ def run_paraview_with_plugin_client_server(
     """
     my_env = os.environ.copy()
 
-    script_dir = tempfile.TemporaryDirectory()
+    # A killed process leaves this directory: the next viewer removes it by its name.
+    script_dir = tempfile.TemporaryDirectory(prefix=f"plaid-viewer-{os.getpid()}-")
     # Separate from the script, because ParaView may load every file in this path.
     plugin_dir = Path(script_dir.name) / "plugin"
     plugin_dir.mkdir()

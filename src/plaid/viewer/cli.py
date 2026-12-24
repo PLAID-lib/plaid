@@ -31,7 +31,8 @@ def _build_parser() -> argparse.ArgumentParser:
         help=(
             "Directory containing one subdirectory per PLAID dataset. "
             "When omitted, the viewer starts without a root and the user "
-            "selects one from the UI (unless --disable-root-change is set)."
+            "selects one from the UI (unless --disable-root-change or "
+            "--disable-dataset-change is set)."
         ),
     )
     parser.add_argument(
@@ -50,9 +51,10 @@ def _build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Hide the 'Datasets root' UI panel and 'Open in ParaView' "
-            "desktop launcher; the root stays fixed to "
-            "--datasets-root for the lifetime of the server. Recommended "
-            "for public deployments (e.g. Hugging Face Spaces)."
+            "desktop launcher; the root stays fixed to --datasets-root and the "
+            "Hub datasets to --hub-repo for the lifetime of the server. Users "
+            "can still select any of these datasets. Recommended for public "
+            "deployments (e.g. Hugging Face Spaces)."
         ),
     )
     parser.add_argument(
@@ -67,8 +69,10 @@ def _build_parser() -> argparse.ArgumentParser:
         "--disable-dataset-change",
         action="store_true",
         help=(
-            "Hide the 'Dataset' dropdown; the selected dataset stays fixed "
-            "for the lifetime of the server."
+            "Serve only the dataset selected at startup (--dataset-id, or the "
+            "first one found): hide the 'Dataset' dropdown and the 'Datasets "
+            "root' UI panel; the root and the Hub datasets stay fixed too. "
+            "'Open in ParaView' remains available."
         ),
     )
 
@@ -93,7 +97,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "Register a Hugging Face Hub repo id streamed through "
             "plaid.storage.init_streaming_from_hub. Repeat the flag to "
             "pre-register multiple repos. Additional repos can be added "
-            "at runtime from the UI (unless --disable-root-change is set)."
+            "at runtime from the UI (unless --disable-root-change or "
+            "--disable-dataset-change is set)."
         ),
     )
     return parser
@@ -109,6 +114,15 @@ def main(argv: list[str] | None = None) -> int:
         Process exit code.
     """
     args = _build_parser().parse_args(argv)
+    try:
+        import vtk  # noqa: F401
+        from trame.widgets import plotly, vuetify3  # noqa: F401
+        from trame.widgets import vtk as vtk_widgets  # noqa: F401
+    except ModuleNotFoundError as exc:
+        raise SystemExit(
+            f"plaid-viewer needs optional dependencies ({exc}). Install them with: "
+            'pip install "plaid[viewer]"'
+        ) from exc
 
     # Permanently silence the process's file-descriptor 2 so the HDF5 /
     # CGNS C libraries (used by both VTK's ``vtkCGNSReader`` and PLAID's
@@ -160,7 +174,8 @@ def main(argv: list[str] | None = None) -> int:
         from plaid.viewer.trame_app.server import build_server
 
         server = build_server(dataset_service, artifact_service)
-        server.start(host=args.host, port=args.port, open_browser=False)
+        # By default, trame stops a server that has no browser for 300 s.
+        server.start(host=args.host, port=args.port, open_browser=False, timeout=0)
     return 0
 
 

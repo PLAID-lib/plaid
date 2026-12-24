@@ -46,7 +46,7 @@ def test_component_options_and_multiblock_ranges():
     assert srv._compute_field_range(blocks, "U_y", "point") == (-3, 4)
     assert srv._compute_field_range(blocks, "force_0", "cell") == (-4, -4)
     assert srv._compute_field_range(blocks, "U", "point") == (1, 26**0.5)
-    assert srv._compute_field_range(blocks, "absent", "point") == (0, 1)
+    assert srv._compute_field_range(blocks, "absent", "point") is None
     assert srv._resolve_field_selection(blocks, "U_y", "point") == ("U", 1)
     assert srv._resolve_field_selection(blocks, "absent", "point") == ("absent", -1)
     assert srv._resolve_field_selection(None, "U", "point") == ("U", -1)

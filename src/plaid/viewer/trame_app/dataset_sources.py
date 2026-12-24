@@ -167,18 +167,8 @@ def register_dataset_sources(
         # Force ``dataset_id`` to change so ``@state.change('dataset_id')``
         # fires and cascades through splits / samples / view refresh.
         # Pick from the list that matches the active source tab.
-        if config.allow_dataset_change:
-            active_ids = hub_ids if state.source_tab == "hub" else local_ids
-            state.dataset_id = active_ids[0] if active_ids else None
-        else:
-            if dataset_service.pinned_dataset_id not in new_ids:
-                dataset_service.pin_dataset(
-                    _select_initial_dataset_id(
-                        config.initial_dataset_id, local_ids, hub_ids
-                    )
-                    or ""
-                )
-            state.dataset_id = dataset_service.pinned_dataset_id or None
+        active_ids = hub_ids if state.source_tab == "hub" else local_ids
+        state.dataset_id = active_ids[0] if active_ids else None
         if root_changed and not state.is_dirty("dataset_id"):
             # The ``dataset_id`` listener does not run for an unchanged name.
             _on_dataset()
@@ -200,7 +190,7 @@ def register_dataset_sources(
     @ctrl.set("apply_datasets_root")
     def _apply_datasets_root() -> None:
         """Change the datasets root from the text field."""
-        if not config.allow_root_change:
+        if not config.allow_source_change:
             return
         raw = (state.datasets_root_text or "").strip()
         if not raw:
@@ -222,7 +212,7 @@ def register_dataset_sources(
         state.status = f"Datasets root set to {resolved}"
 
     def _load_browse_view(path: str | None) -> None:
-        if not config.allow_root_change:
+        if not config.allow_source_change:
             return
         try:
             listing = dataset_service.list_subdirs(path)
@@ -235,7 +225,7 @@ def register_dataset_sources(
 
     @ctrl.set("open_browse_dialog")
     def _open_browse_dialog() -> None:
-        if not config.allow_root_change:
+        if not config.allow_source_change:
             return
         start = (state.datasets_root_text or "").strip() or None
         _load_browse_view(start)
@@ -265,7 +255,7 @@ def register_dataset_sources(
         the dataset list so the new entry is immediately selectable from
         the dropdown.
         """
-        if not config.allow_root_change:
+        if not config.allow_source_change:
             return
         raw = (state.hub_repo_input or "").strip()
         if not raw:
@@ -279,17 +269,15 @@ def register_dataset_sources(
         state.hub_repos = list(dataset_service.hub_repos)
         state.hub_repo_input = ""
         _reload_dataset_list()
-        # Select the newly added hub dataset to give immediate feedback when
-        # dataset selection is user-controlled. Pinned deployments keep their
-        # configured dataset.
-        if config.allow_dataset_change and normalised in (state.dataset_ids or []):
+        # Select the newly added hub dataset to give immediate feedback.
+        if normalised in (state.dataset_ids or []):
             state.dataset_id = normalised
         state.status = f"Streaming from {normalised}"
 
     @ctrl.set("remove_hub_repo")
     def _remove_hub_repo(repo_id: str) -> None:
         """Unregister a previously added hub repo."""
-        if not config.allow_root_change:
+        if not config.allow_source_change:
             return
         dataset_service.remove_hub_dataset(repo_id)
         state.hub_repos = list(dataset_service.hub_repos)

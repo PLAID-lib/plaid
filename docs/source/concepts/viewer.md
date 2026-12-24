@@ -37,14 +37,18 @@ Useful launch options:
 | `--hub-repo namespace/name` | Adds a Hugging Face Hub dataset to stream. Can be repeated. |
 | `--dataset-id name` | Selects this dataset when the viewer starts. |
 | `--browse-roots /path ...` | Limits the folders the root field and folder browser can open (home directory by default). |
-| `--disable-root-change` | Locks the datasets root and the Hub dataset list, and disables the desktop-only Open in ParaView launcher (for server deployments). |
-| `--disable-dataset-change` | Locks the selected dataset: the viewer refuses to read any other one. |
+| `--disable-root-change` | Fixes the datasets root and the Hub dataset list, and disables the desktop-only Open in ParaView launcher (for server deployments). Any dataset of the root or of the list can still be selected. |
+| `--disable-dataset-change` | Serves only the dataset selected at startup (`--dataset-id`, or the first one found). The datasets root and the Hub dataset list are fixed too. Open in ParaView stays available for this dataset. |
 | `--host 0.0.0.0` | Makes the viewer reachable from another machine. |
 | `--port 8080` | Changes the web server port. |
 | `--allowed-host NAME` | Machine name, without port, that browsers use to reach the viewer. Repeat the option for several names. |
 
 Without `--datasets-root`, the viewer reopens the last local root selected in
-the interface.
+the interface. With one of the two `--disable-...` options, give the source on the
+command line: it cannot be chosen in the interface.
+
+The viewer runs until you stop it with Ctrl+C or `SIGTERM`, even when no browser
+is connected.
 
 ## Open the viewer from another address
 
@@ -168,8 +172,8 @@ Choose where the datasets come from.
   as chips and can be removed from the same area.
 
 If you started the viewer with `--datasets-root` or `--hub-repo`, the source may
-already be filled in. The root controls and dataset selector are hidden by
-`--disable-root-change` and `--disable-dataset-change`.
+already be filled in. `--disable-root-change` hides the root controls, and
+`--disable-dataset-change` hides both the root controls and the dataset selector.
 
 Pick the **Dataset** you want to inspect.
 
@@ -177,7 +181,9 @@ For a **local** dataset, click **Open in ParaView** to launch ParaView with the
 PLAID plugin connected to a loopback-only `plaid-serve` data API. The viewer
 chooses the first available API port from **8081–8090**, keeping it close to the
 default viewer port (8080), and keeps the server running until that ParaView
-instance exits (or the viewer shuts down). If all ports in this range are in use
+instance exits. Stopping the viewer also closes this ParaView, so save your work
+first. If the viewer is killed (`kill -9`), ParaView stays open without its data
+API, and the next viewer removes the temporary files that were left. If all ports in this range are in use
 or denied, the launch reports an error instead of using a high-numbered port.
 Your firewall must allow the selected API port. ParaView must be installed
 and available as `paraview` on your `PATH`, or you must set `PARAVIEW_EXEC` to
@@ -206,7 +212,9 @@ the dataset.
 Choose which high-level part of the sample to load:
 
 - Click an **Available Bases** button to display its mesh. Click the active
-  button again to deselect it.
+  button again to deselect it. The current sample and time are kept, and the
+  camera frames the new base. While a sample is displayed, only the bases that it
+  has are listed.
 - Enable **Sample Globals** to load global values associated with the sample.
   Loaded values appear in the **Sample Globals Output** card.
 
@@ -247,6 +255,8 @@ The **3D Rendering options** card appears when a base is selected. Choose a
 
 If no field is selected, the viewer still shows the mesh, but without scalar
 coloring. When a field is selected, a color legend appears in the 3D view.
+The list follows the current time step. A message appears under the color limits
+when the field has no valid value at this time, for example only NaN.
 
 Vector fields also expose individual components in **Field to plot**. For
 example, when the CGNS reader groups `U_x` and `U_y` into `U`, select

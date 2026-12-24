@@ -71,10 +71,11 @@ _sessions: set[ParaViewSession] = set()
 
 
 def _close_sessions() -> None:
-    """Close all data API servers when the viewer exits."""
+    """Stop every ParaView and its data API server when the viewer exits."""
     with _sessions_lock:
         sessions = list(_sessions)
     for session in sessions:
+        session.process.terminate()
         session.close()
 
 

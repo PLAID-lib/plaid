@@ -256,6 +256,20 @@ def _advance_reader_time(reader, time_value: float) -> None:
                 executive = reader.GetExecutive()
                 executive.SetUpdateTimeStep(0, time_value)
             reader.Update()
+            # Arrays that the previous times did not have start disabled.
+            cgns = _cgns_reader_of(reader)
+            selections = (
+                cgns.GetPointDataArraySelection(),
+                cgns.GetCellDataArraySelection(),
+            )
+            if any(
+                selection.GetNumberOfArraysEnabled() < selection.GetNumberOfArrays()
+                for selection in selections
+            ):
+                for selection in selections:
+                    selection.EnableAllArrays()
+                reader.Modified()
+                reader.Update()
     except Exception as exc:  # noqa: BLE001 - defensive, VTK may be strict
         logger.warning("Failed to advance reader to time %s: %s", time_value, exc)
 
@@ -354,8 +368,11 @@ def _resolve_field_selection(dataset, field: str, association: str) -> tuple[str
 
 def _compute_field_range(
     dataset, field_name: str, association: str
-) -> tuple[float, float]:
-    """Return the (min, max) range of ``field_name`` across ``dataset``."""
+) -> tuple[float, float] | None:
+    """Return the (min, max) range of ``field_name`` across ``dataset``.
+
+    ``None`` means that the field is absent or has only NaN values.
+    """
     lo = float("inf")
     hi = float("-inf")
 
@@ -380,9 +397,8 @@ def _compute_field_range(
         hi = max(hi, r[1])
 
     _visit(dataset)
-    if lo == float("inf"):
-        return 0.0, 1.0
-    return lo, hi
+    # The range of an array full of NaN is inverted.
+    return (lo, hi) if lo <= hi else None
 
 
 def _resolve_color_limit(
@@ -547,8 +563,8 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
         self.renderer.AddViewProp(self.scalar_bar)
 
         self._current_dataset = None
-        # Datasets root and id of the mesh that the camera was last framed on.
-        self.camera_dataset: tuple[object, object] | None = None
+        # Datasets root, dataset and base that the camera was last framed on.
+        self.camera_base: tuple[object, object, object] | None = None
 
     def load(self, cgns_path: Path) -> None:
         """Load a new CGNS/series file without moving the current camera."""

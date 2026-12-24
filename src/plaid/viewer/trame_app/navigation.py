@@ -16,7 +16,7 @@ def register_navigation(
     empty_vtk_scene: Callable[[], None],
     clear_scene: Callable[..., None],
     refresh_sample_view: Callable[[], None],
-) -> tuple[Callable[[], None], Callable[[], None]]:
+) -> tuple[Callable[[], None], Callable[..., None]]:
     """Register the split and sample handlers on ``server``.
 
     Args:
@@ -27,7 +27,8 @@ def register_navigation(
         refresh_sample_view: Reloads the selected sample.
 
     Returns:
-        The functions that refresh the splits and the samples.
+        The functions that refresh the splits and the samples. The second one
+        returns to the first sample, except with ``keep_sample=True``.
     """
     state, ctrl = server.state, server.controller
 
@@ -68,7 +69,7 @@ def register_navigation(
         if same_split:
             _refresh_samples()
 
-    def _refresh_samples() -> None:
+    def _refresh_samples(*, keep_sample: bool = False) -> None:
         if not state.dataset_id:
             # No dataset selected: clear everything, including the 3D
             # scene. This matters when the user switches to the Hub tab
@@ -144,8 +145,11 @@ def register_navigation(
         state.sample_ids = ids
         state.sample_count = len(ids)
         state.sample_max_index = max(0, len(ids) - 1)
-        state.sample_index = 0
-        new_sample_id = ids[0] if ids else None
+        index = (
+            ids.index(state.sample_id) if keep_sample and state.sample_id in ids else 0
+        )
+        state.sample_index = index
+        new_sample_id = ids[index] if ids else None
         # Switching dataset/split may leave ``state.sample_id`` unchanged
         # (e.g. both new and old first sample are "0"); in that case the
         # ``@state.change("sample_id")`` hook would not fire and the 3D

@@ -700,12 +700,15 @@ def test_pinned_dataset_is_restored(server, calls) -> None:
     assert state.dataset_id == "two"
     calls.clear()
 
-    # "two" does not exist in the new root: another dataset is pinned.
-    state.datasets_root_text = "/b"
+    # The datasets root and the Hub list are fixed too.
+    state.update({"datasets_root_text": "/b", "hub_repo_input": "org/t"})
     ctrl.apply_datasets_root()
+    ctrl.open_browse_dialog()
+    ctrl.add_hub_repo()
     state.flush()
-    assert state.dataset_id == service.pinned_dataset_id == "one"
-    assert calls == CASCADE
+    assert (service.root, service.hub_repos) == ("/a", ())
+    assert state.dataset_id == service.pinned_dataset_id == "two"
+    assert (state.browse_dialog, calls) == (False, [])
 
 
 def test_locked_root_ignores_every_handler(server, calls) -> None:

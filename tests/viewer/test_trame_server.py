@@ -6,12 +6,18 @@ import asyncio
 import json
 import shutil
 import sys
+import threading
 import types
 from collections.abc import Callable
 from html.parser import HTMLParser
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
+import numpy as np
 import pytest
+
+if TYPE_CHECKING:
+    from plaid import Sample
 
 
 @pytest.fixture
@@ -172,7 +178,7 @@ def test_sample_change_preserves_closest_time(
         def __init__(self) -> None:
             self.render_window = None
             self.reader = None
-            self.camera_dataset = None
+            self.camera_base = None
             self.mapper = types.SimpleNamespace(
                 RemoveAllInputConnections=lambda _port: None,
                 ScalarVisibilityOff=lambda: None,
@@ -348,6 +354,7 @@ def test_dataset_selector_is_independent_of_root_controls(
             super().__init__()
             self.conditions: list[str] = []
             self.selector_conditions: list[str] | None = None
+            self.root_conditions: list[str] | None = None
             self.paraview_conditions: list[str] | None = None
             self.tooltip_conditions: list[str] | None = None
             self.status_conditions: list[str] | None = None
@@ -361,6 +368,8 @@ def test_dataset_selector_is_independent_of_root_controls(
                 self.conditions.append(attributes.get("v-if", ""))
             if tag == "vselect" and attributes.get("label") == "Dataset":
                 self.selector_conditions = list(self.conditions)
+            if tag == "vtextfield" and attributes.get("label") == "Datasets root":
+                self.root_conditions = list(self.conditions)
             if tag == "vtooltip" and attributes.get("text", "").startswith(
                 "Open a local dataset in ParaView."
             ):
@@ -394,7 +403,12 @@ def test_dataset_selector_is_independent_of_root_controls(
     assert parser.selector_conditions is not None
     assert "allow_dataset_change" in parser.selector_conditions
     assert "allow_root_change" not in parser.selector_conditions
+    # A locked dataset fixes the root too, but can still be opened in ParaView.
+    assert parser.root_conditions is not None
+    assert "allow_dataset_change" in parser.root_conditions
+    assert "allow_root_change" in parser.root_conditions
     assert parser.paraview_conditions is not None
+    assert "allow_dataset_change" not in parser.paraview_conditions
     assert "allow_root_change" in parser.paraview_conditions
     assert parser.tooltip_conditions is not None
     assert "allow_root_change" in parser.tooltip_conditions
@@ -1224,12 +1238,13 @@ def test_dataset_lock_ignores_client_state(
     assert launched == []
     assert "other" not in service._feature_metadata
 
-    # A root change re-pins a dataset of the new root.
+    # The datasets root is fixed too.
     state.datasets_root_text = str(tmp_path / "b")
     ctrl.apply_datasets_root()
     state.flush()
+    assert service.datasets_root == tmp_path / "a"
     assert state.dataset_id == service.pinned_dataset_id == "ds"
-    assert state.sample_count == 3
+    assert state.sample_count == 1
 
 
 @pytest.mark.usefixtures("headless_trame_view")
@@ -1360,44 +1375,67 @@ def test_started_server_selects_the_configured_dataset(
     asyncio.run(start_and_stop())
 
 
-@pytest.mark.usefixtures("headless_trame_view")
-@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
-def test_base_of_any_name_and_globals_are_displayed(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
-) -> None:
-    """Globals alone fill their panel; a ``Fluid`` base shows mesh and fields."""
+def _square_sample(
+    index: int,
+    fields: dict[tuple[str, float], dict[str, list[float]]],
+) -> Sample:
+    """Return a sample with a unit square, at ``(index, index)``, per base and time.
+
+    Args:
+        index: Position of the squares, and value of the Global ``load``.
+        fields: Values of the point fields of each base and time.
+    """
     import CGNS.PAT.cgnslib as CGL
-    import numpy as np
+
+    from plaid import Sample
+
+    sample = Sample()
+    square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
+    for (base, time), values in fields.items():
+        sample.init_base(2, 2, base, time=time)
+        sample.init_zone(np.array([[4, 1, 0]]), base=base, time=time)
+        sample.set_nodes(square + index, base=base, time=time)
+        CGL.newElements(
+            sample.get_zone(base=base, time=time),
+            "Elements_QUAD_4",
+            "QUAD_4",
+            np.array([1, 1]),
+            np.array([1, 2, 3, 4]),
+        )
+        for name, value in values.items():
+            sample.add_field(name, np.array(value), base=base, time=time)
+        sample.add_global("load", float(index), time=time)
+    return sample
+
+
+def _build_mesh_server(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    samples: list[Sample],
+    backend: str = "cgns",
+) -> tuple[Any, Any]:
+    """Save a dataset ``ds`` and build a server that really loads its meshes.
+
+    Args:
+        tmp_path: Parent of the datasets root and of the artifact cache.
+        monkeypatch: Pytest fixture replacing the pipeline and the server name.
+        samples: Samples of the split ``train``.
+        backend: Storage backend of the dataset.
+
+    Returns:
+        The trame server and its VTK pipeline, which has no render window.
+    """
     import vtk
     from trame import app
 
-    from plaid import Sample
     from plaid.storage import save_to_disk
     from plaid.viewer.config import ViewerConfig
     from plaid.viewer.services import ParaviewArtifactService, PlaidDatasetService
     from plaid.viewer.trame_app import server as module
     from plaid.viewer.trame_app.vtk_pipeline import _VtkPipeline
 
-    def constructor(index: int) -> Sample:
-        sample = Sample()
-        sample.init_base(2, 2, "Fluid", time=0.0)
-        sample.init_zone(np.array([[4, 1, 0]]), base="Fluid")
-        square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
-        sample.set_nodes(square + index, base="Fluid")
-        CGL.newElements(
-            sample.get_zone(base="Fluid"),
-            "Elements_QUAD_4",
-            "QUAD_4",
-            np.array([1, 1]),
-            np.array([1, 2, 3, 4]),
-        )
-        sample.add_field("p", np.arange(4.0) + index, base="Fluid")
-        sample.add_global("load", float(index))
-        return sample
-
-    # The real pipeline, without its render window.
     pipeline = _VtkPipeline.__new__(_VtkPipeline)
-    pipeline.render_window = pipeline.reader = pipeline.camera_dataset = None
+    pipeline.render_window = pipeline.reader = pipeline.camera_base = None
     pipeline.renderer = vtk.vtkRenderer()
     pipeline.mapper = vtk.vtkCompositePolyDataMapper()
     pipeline.actor = vtk.vtkActor()
@@ -1410,18 +1448,33 @@ def test_base_of_any_name_and_globals_are_displayed(
     monkeypatch.setattr(
         app,
         "get_server",
-        lambda **kwargs: get_server(name=f"any-base-{backend}", **kwargs),
+        lambda **kwargs: get_server(name=str(tmp_path), **kwargs),
     )
-
     save_to_disk(
-        tmp_path / "root" / "ds", constructor, {"train": [0, 1]}, backend=backend
+        tmp_path / "root" / "ds",
+        samples.__getitem__,
+        {"train": list(range(len(samples)))},
+        backend=backend,
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path / "root"))
     server = module.build_server(
         service, ParaviewArtifactService(service, tmp_path / "cache")
     )
+    server.state.ready()
+    return server, pipeline
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_base_of_any_name_and_globals_are_displayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Globals alone fill their panel; a ``Fluid`` base shows mesh and fields."""
+    fields = {("Fluid", 0.0): {"p": [0.0, 1.0, 2.0, 3.0]}}
+    server, pipeline = _build_mesh_server(
+        tmp_path, monkeypatch, [_square_sample(i, fields) for i in range(2)], backend
+    )
     state = server.state
-    state.ready()
     assert state.base_options == ["Fluid"]
 
     state.show_globals = True
@@ -1437,3 +1490,266 @@ def test_base_of_any_name_and_globals_are_displayed(
     assert (state.base_options, state.active_base) == (["Fluid"], "Fluid")
     assert state.field_options == ["point:p"]
     assert pipeline.actor.GetBounds()[:4] == (0.0, 1.0, 0.0, 1.0)
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_base_missing_from_the_first_sample_is_displayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Picking a base or a field keeps the current sample."""
+    ramp = {"p": [0.0, 1.0, 2.0, 3.0]}
+    fluid, solid = {("Fluid", 0.0): ramp}, {("Solid", 0.0): ramp}
+    samples = [
+        _square_sample(index, fields)
+        for index, fields in enumerate([fluid, fluid | solid, solid])
+    ]
+    server, pipeline = _build_mesh_server(tmp_path, monkeypatch, samples, backend)
+    state = server.state
+
+    state.sample_index = 2
+    state.flush()
+    assert "Solid" in state.base_options
+    state.active_base = "Solid"
+    state.flush()
+    assert state.status == "Loaded sample ds:train:2"
+    assert (state.sample_index, state.active_base) == (2, "Solid")
+    assert pipeline.actor.GetBounds()[:4] == (2.0, 3.0, 2.0, 3.0)
+    server.controller.select_all_features()
+    state.flush()
+    assert (state.sample_index, state.field_options) == (2, ["point:p"])
+
+    # The base is released by a sample without it, and offered again after.
+    state.sample_index = 0
+    state.flush()
+    assert (state.sample_index, state.active_base) == (0, None)
+    state.active_base = "Fluid"
+    state.flush()
+    assert state.status == "Loaded sample ds:train:0"
+    state.active_base = None
+    state.flush()
+    state.sample_index = 1
+    state.flush()
+    assert state.base_options == ["Fluid", "Solid"]
+
+    # A dataset is still opened at its first sample.
+    state.dataset_id = None
+    state.flush()
+    state.dataset_id = "ds"
+    state.flush()
+    assert state.sample_index == 0
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_field_of_a_later_time_is_offered_at_that_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """The list of fields follows the time, and the chosen field is kept."""
+    p, late = [0.0, 1.0, 2.0, 3.0], [5.0, 6.0, 7.0, 9.0]
+    sample = _square_sample(
+        0,
+        {
+            ("Fluid", 0.0): {"p": p},
+            ("Fluid", 1.0): {"late": late, "p": p},
+            ("Fluid", 2.0): {"p": p},
+        },
+    )
+    server, _pipeline = _build_mesh_server(tmp_path, monkeypatch, [sample], backend)
+    state = server.state
+    state.active_base = "Fluid"
+    state.flush()
+    server.controller.select_all_features()
+    state.flush()
+    assert (state.field_options, state.field) == (["point:p"], "point:p")
+
+    state.time_index = 1
+    state.flush()
+    assert (state.field_options, state.field) == (["point:late", "point:p"], "point:p")
+    state.field = "point:late"
+    state.flush()
+    assert state.field_range == [5.0, 9.0]
+
+    state.time_index = 2
+    state.flush()
+    assert (state.field_options, state.field) == (["point:p"], "point:late")
+    state.time_index = 1
+    state.flush()
+    assert (state.field, state.field_range) == ("point:late", [5.0, 9.0])
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_camera_frames_each_base_and_stays_between_samples(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fields = {("Fluid", 0.0): {"p": [0.0] * 4}, ("Solid", 0.0): {"p": [0.0] * 4}}
+    samples = [_square_sample(index, fields) for index in range(2)]
+    # The bases are far from each other.
+    for sample in samples:
+        sample.set_nodes(sample.get_nodes(base="Solid") + 100.0, base="Solid")
+    server, pipeline = _build_mesh_server(tmp_path, monkeypatch, samples)
+    state, camera = server.state, pipeline.renderer.GetActiveCamera()
+    state.active_base = "Fluid"
+    state.flush()
+    assert camera.GetFocalPoint() == pytest.approx((0.5, 0.5, 0.0))
+    state.sample_index = 1
+    state.flush()
+    assert state.status == "Loaded sample ds:train:1"
+    assert camera.GetFocalPoint() == pytest.approx((0.5, 0.5, 0.0))
+    state.active_base = "Solid"
+    state.flush()
+    assert camera.GetFocalPoint() == pytest.approx((101.5, 101.5, 0.0))
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_field_without_any_number_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The legend of a field full of NaN is readable, and the next field too."""
+    values = {"empty": [float("nan")] * 4, "p": [float("nan"), 1.0, 2.0, 3.0]}
+    server, pipeline = _build_mesh_server(
+        tmp_path, monkeypatch, [_square_sample(0, {("Fluid", 0.0): values})]
+    )
+    state = server.state
+    state.active_base = "Fluid"
+    state.flush()
+    server.controller.select_all_features()
+    state.flush()
+    assert (state.field, state.field_range) == ("point:empty", [0.0, 1.0])
+    assert state.color_range_error == (
+        "No valid value of empty in this sample and time (missing or NaN)"
+    )
+    assert pipeline.lut.GetTableRange() == (0.0, 1.0)
+    state.field = "point:p"
+    state.flush()
+    assert (state.field_range, state.color_range_error) == ([1.0, 3.0], "")
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_point_and_cell_fields_reach_the_mapper(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fields of the same name are coloured with their own support and range."""
+    import vtk
+
+    sample = _square_sample(0, {("Fluid", 0.0): {"v": [0.0, 1.0, 2.0, 3.0]}})
+    sample.add_field("v", np.array([7.0]), base="Fluid", location="CellCenter")
+    server, pipeline = _build_mesh_server(tmp_path, monkeypatch, [sample])
+    state, mapper = server.state, pipeline.mapper
+    state.active_base = "Fluid"
+    state.flush()
+    assert state.field_options == ["point:v", "cell:v"]
+    assert mapper.GetScalarMode() == vtk.VTK_SCALAR_MODE_USE_POINT_FIELD_DATA
+    assert mapper.GetScalarRange() == (0.0, 3.0)
+    state.field = "cell:v"
+    state.flush()
+    assert mapper.GetScalarMode() == vtk.VTK_SCALAR_MODE_USE_CELL_FIELD_DATA
+    assert mapper.GetScalarRange() == (7.0, 7.0)
+    state.color_min_mode = state.color_max_mode = "Fix"
+    state.color_min, state.color_max = "-1", "10"
+    state.flush()
+    assert mapper.GetScalarRange() == (-1.0, 10.0)
+    assert pipeline.lut.GetTableRange() == (-1.0, 10.0)
+
+
+def _pending_extraction(
+    monkeypatch: pytest.MonkeyPatch, service: Any
+) -> tuple[list[Any], threading.Event, threading.Event]:
+    """Make extractions of Globals start, then wait for the test.
+
+    Returns:
+        The extraction tasks to run, the event set when an extraction starts and
+        the one that lets it end.
+    """
+    from trame.app import asynchronous
+
+    tasks: list[Any] = []
+    started, release = threading.Event(), threading.Event()
+    monkeypatch.setattr(asynchronous, "create_task", tasks.append)
+
+    def extract(*_args: object, **_kwargs: object) -> dict:
+        started.set()
+        assert release.wait(30)
+        values = {f"Global/{name}": index for index, name in enumerate("abc")}
+        return {"train": [{"sample_id": "0", "values": values}]}
+
+    monkeypatch.setattr(service, "extract_globals", extract)
+    return tasks, started, release
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_only_one_globals_extraction_runs_at_a_time(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, service = _build_limited_server(tmp_path, monkeypatch, "one-extraction")
+    tasks, started, release = _pending_extraction(monkeypatch, service)
+
+    async def scenario() -> None:
+        server.controller.extract_globals()
+        running = asyncio.create_task(tasks[0])
+        assert await asyncio.to_thread(started.wait, 30)
+        server.controller.extract_globals()
+        assert len(tasks) == 1
+        release.set()
+        await running
+
+    asyncio.run(scenario())
+    assert len(server.state.explore_names) == 3
+    server.controller.extract_globals()
+    assert len(tasks) == 2
+    tasks[1].close()
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize(
+    ("key", "value"), [("dataset_id", "other"), ("explore_time_step", "first")]
+)
+def test_globals_of_a_previous_selection_are_not_shown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, key: str, value: str
+) -> None:
+    """The dataset or time step changes while the extraction is running."""
+    server, service = _build_limited_server(tmp_path, monkeypatch, f"stale-{key}")
+    tasks, started, release = _pending_extraction(monkeypatch, service)
+    server.controller.extract_globals()
+
+    async def scenario() -> None:
+        running = asyncio.create_task(tasks[0])
+        assert await asyncio.to_thread(started.wait, 30)
+        server.state[key] = value
+        server.state.flush()
+        release.set()
+        await running
+
+    asyncio.run(scenario())
+    assert server.state.explore_names == []
+    assert server.state.explore_csv_url == ""
+    assert server.state.explore_extracting is False
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+def test_plot_axes_are_different_globals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server, service = _build_limited_server(tmp_path, monkeypatch, "plot-axes")
+    tasks, _started, release = _pending_extraction(monkeypatch, service)
+    release.set()
+    server.controller.extract_globals()
+    asyncio.run(tasks[0])
+    state = server.state
+    a, b, c = state.explore_names
+
+    def axes() -> tuple[str | None, ...]:
+        return state.explore_x, state.explore_y, state.explore_z
+
+    assert axes() == (a, b, c)
+    # Globals are checked one by one.
+    state.explore_selected_globals = [b]
+    state.flush()
+    assert axes() == (b, None, None)
+    state.explore_selected_globals = [b, c]
+    state.flush()
+    assert axes() == (b, c, None)
+    state.explore_x, state.explore_y = c, b
+    state.explore_selected_globals = [a, b, c]
+    state.flush()
+    assert axes() == (c, b, a)

@@ -25,9 +25,10 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Ephemeral tempdir naming: ``plaid-viewer-{pid}-{uuid4.hex}``.
+# Ephemeral tempdir naming: ``plaid-viewer-{pid}-{uuid4.hex}``. The files given to
+# ParaView have the same prefix, followed by a token of ``tempfile``.
 _EPHEMERAL_PREFIX = "plaid-viewer-"
-_EPHEMERAL_PATTERN = re.compile(r"^plaid-viewer-(?P<pid>\d+)-(?P<token>[0-9a-f]+)$")
+_EPHEMERAL_PATTERN = re.compile(r"^plaid-viewer-(?P<pid>\d+)-(?P<token>[0-9a-z_]+)$")
 
 
 def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover

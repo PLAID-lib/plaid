@@ -439,12 +439,16 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
             state.status = status
         _update_view(server, ctrl)
 
-    def _refresh_field_options() -> None:
+    def _refresh_field_options(*, keep_field: bool = False) -> None:
         """Restrict the field dropdown to arrays present in the active base.
 
         ``_list_point_and_cell_fields`` walks the reader's current output,
         which reflects the currently enabled base selection, so fields
         belonging to unselected bases are hidden.
+
+        Args:
+            keep_field: Keep the selected field even if it is absent, because
+                another time of the sample has it.
         """
         if pipeline.reader is None:
             state.field_options = []
@@ -454,7 +458,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         options = [f"point:{n}" for n in points] + [f"cell:{n}" for n in cells]
         state.field_options = options
         # Preserve the previously selected field if it is still available.
-        if state.field not in options:
+        if state.field not in options and not (keep_field and state.field):
             state.field = options[0] if options else None
 
     def _refresh_sample_view() -> None:
@@ -495,10 +499,23 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         # canvas is left empty until the user opts in by ticking a
         # ``Base_X_Y`` and/or a field path.
         try:
+            with _silence_stderr():
+                dataset_service.discover_sample_features(ref)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Failed to list the features of the sample: %s", exc)
+        try:
             current_features = dataset_service.get_features(state.dataset_id)
         except Exception:  # noqa: BLE001
             current_features = None
         if current_features is not None and len(current_features) == 0:
+            # The last loaded sample may have fewer bases than the dataset.
+            try:
+                with _silence_stderr():
+                    state.base_options = dataset_service.list_available_bases(
+                        state.dataset_id
+                    )
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Failed to list bases: %s", exc)
             _clear_scene(
                 status="Pick a Base or enable Globals to load the sample",
                 preserve_samples=True,
@@ -680,10 +697,10 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                 )
             else:
                 state.status = f"Loaded sample {ref.encode()}"
-            # Samples and times of a dataset share the camera, datasets do not.
-            dataset = (dataset_service.datasets_root, state.dataset_id)
-            _apply_pipeline(reset_camera=pipeline.camera_dataset != dataset)
-            pipeline.camera_dataset = dataset
+            # Samples and times of a base share the camera, bases do not.
+            base = (dataset_service.datasets_root, state.dataset_id, state.active_base)
+            _apply_pipeline(reset_camera=pipeline.camera_base != base)
+            pipeline.camera_base = base
         except Exception as exc:
             # "Missing features" errors bubble up from the PLAID converter
             # when a feature path selected by the user does not exist in
@@ -724,8 +741,16 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         if state.field:
             association, name = state.field.split(":", 1)
         if name is not None:
-            field_range = _compute_field_range(
+            computed_range = _compute_field_range(
                 pipeline.reader.GetOutput(), name, association
+            )
+            field_range = (
+                computed_range
+                or (
+                    color_range_history["field"] == state.field
+                    and color_range_history["range"]
+                )
+                or (0.0, 1.0)
             )
             if color_range_history["field"] != state.field:
                 color_range_history["field"] = state.field
@@ -791,8 +816,14 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                     state.color_max_mode,
                 )
             else:
-                state.color_range_error = ""
-                color_range_history["range"] = (lo, hi)
+                if computed_range is None:
+                    state.color_range_error = (
+                        f"No valid value of {name} in this sample and time "
+                        "(missing or NaN)"
+                    )
+                else:
+                    state.color_range_error = ""
+                    color_range_history["range"] = (lo, hi)
                 last_color_modes["min"] = state.color_min_mode
                 last_color_modes["max"] = state.color_max_mode
                 state.color_min = lo
@@ -823,8 +854,14 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     refresh_splits, refresh_samples = register_navigation(
         server, dataset_service, _empty_vtk_scene, _clear_scene, _refresh_sample_view
     )
+
+    def _redraw_time_step() -> None:
+        """Redraw the mesh and list the fields of the new time."""
+        _refresh_field_options(keep_field=True)
+        _apply_pipeline()
+
     register_time_axis(
-        server, dataset_service, pipeline, globals_snapshot, _apply_pipeline
+        server, dataset_service, pipeline, globals_snapshot, _redraw_time_step
     )
     refresh_available_features = register_features(
         server,

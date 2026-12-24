@@ -609,11 +609,9 @@ class PlaidDatasetService:
         catalogue shape as metadata-backed datasets; this keeps the existing
         base/path helpers unchanged for callers.
 
-        shortcut: a base absent from the first sample of every split is not
-        found, read the tree of every sample if such datasets must be supported.
+        Reading every sample would be slow: :meth:`discover_sample_features` adds
+        the paths of the other samples when they are displayed.
         """
-        from plaid.utils.cgns_helper import flatten_cgns_tree
-
         datasetdict, converterdict = self._open(dataset_id)
         per_split: dict[str, set[str]] = {}
         all_paths: set[str] = set()
@@ -623,14 +621,7 @@ class PlaidDatasetService:
                     per_split[split] = set()
                     continue
                 sample = converterdict[split].to_plaid(dataset, 0)
-                paths: set[str] = set()
-                for tree in sample.data.values():
-                    flat_tree, cgns_types = flatten_cgns_tree(tree)
-                    paths.update(
-                        path
-                        for path in flat_tree
-                        if cgns_types[path.split("/", 1)[0]] == "CGNSBase_t"
-                    )
+                paths = self._cgns_sample_paths(sample)
                 per_split[split] = paths
                 all_paths.update(paths)
             except Exception:
@@ -639,6 +630,49 @@ class PlaidDatasetService:
                 )
                 per_split[split] = set()
         return (sorted(all_paths), []), per_split
+
+    @staticmethod
+    def _cgns_sample_paths(sample: Any) -> set[str]:
+        """Return the paths of every base of a sample, at any time."""
+        from plaid.utils.cgns_helper import flatten_cgns_tree
+
+        paths: set[str] = set()
+        for tree in sample.data.values():
+            flat_tree, cgns_types = flatten_cgns_tree(tree)
+            paths.update(
+                path
+                for path in flat_tree
+                if cgns_types[path.split("/", 1)[0]] == "CGNSBase_t"
+            )
+        return paths
+
+    def discover_sample_features(self, ref: SampleRef) -> None:
+        """Add the paths that only this sample has to the feature catalogue.
+
+        Only for local ``cgns`` datasets: the metadata of the other backends
+        already describes every sample.
+
+        Args:
+            ref: The sample about to be displayed.
+        """
+        # The catalogue is built from the first sample of every split.
+        if ref.sample_id == "0" or self._is_hub_dataset(ref.dataset_id):
+            return
+        _, converters = self._open(ref.dataset_id)
+        split = ref.split if ref.split is not None else "__default__"
+        if split not in converters and len(converters) == 1:
+            split = next(iter(converters))
+        if getattr(converters.get(split), "backend", None) != "cgns":
+            return
+        constant_keys, variable_keys = self._load_feature_metadata(ref.dataset_id)
+        paths = self._cgns_sample_paths(self.load_sample(ref))
+        self._split_feature_metadata[ref.dataset_id].setdefault(split, set()).update(
+            paths
+        )
+        self._feature_metadata[ref.dataset_id] = (
+            sorted(paths.union(constant_keys)),
+            variable_keys,
+        )
 
     def _split_feature_keys(self, dataset_id: str, split_key: str) -> set[str]:
         """Return the feature catalogue of a single split.
