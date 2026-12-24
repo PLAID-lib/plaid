@@ -1075,6 +1075,14 @@ def test_run_server_until_process_exits_starts_and_stops_server(caplog, return_c
     assert main_thread_calls == ["wait", "shutdown", "server_close"]
 
 
+def test_signal_group_does_nothing_on_windows(monkeypatch):
+    """Windows has no process groups, nor ``os.killpg``."""
+    monkeypatch.setattr(serve.sys, "platform", "win32")
+    monkeypatch.delattr(serve.os, "killpg", raising=False)
+
+    assert not serve._signal_group(SimpleNamespace(pid=1), 0)
+
+
 def test_run_server_until_process_exits_terminates_on_keyboard_interrupt(monkeypatch):
     """KeyboardInterrupt should terminate ParaView and still close the server."""
     calls = []

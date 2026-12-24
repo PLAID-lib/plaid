@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from plaid.containers.sample import Sample
+from plaid.storage import save_to_disk
 from plaid.viewer.config import ViewerConfig
 from plaid.viewer.models import SampleRef
 from plaid.viewer.services import PlaidDatasetService
@@ -2247,3 +2248,20 @@ def test_cgns_bases_of_every_time_are_offered(tmp_path: Path) -> None:
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     assert service.list_available_bases("ds") == list(bases)
+
+
+def test_discover_sample_features_without_split_name(tmp_path: Path) -> None:
+    """A reference without split name designates the only split."""
+    samples = [Sample(), Sample()]
+    samples[0].add_global("common", 1.0)
+    samples[1].add_global("common", 2.0)
+    samples[1].add_global("rare", 3.0)
+    save_to_disk(
+        tmp_path / "ds", samples.__getitem__, {"train": [0, 1]}, backend="cgns"
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert "Global/rare" not in service.list_globals_paths("ds")
+
+    service.discover_sample_features(SampleRef("ds", None, "1"))
+
+    assert "Global/rare" in service.list_globals_paths("ds")

@@ -211,3 +211,11 @@ def test_main_tells_how_to_install_the_extra(missing: str) -> None:
     assert process.returncode == 1
     assert 'pip install "plaid[viewer]"' in process.stderr
     assert "Traceback" not in process.stderr
+
+
+def test_main_without_the_extra_exits_with_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "vtk", None)
+    with pytest.raises(SystemExit, match=r'pip install "plaid\[viewer\]"'):
+        cli_mod.main([])

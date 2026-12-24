@@ -1165,6 +1165,40 @@ def test_zarr_missing_chunk_of_old_dataset_is_zero(tmp_path):
     assert sample.get_global("large")[4_999_999:].tolist() == [5_000_000.0] + [0.0] * 10
 
 
+def test_zarr_missing_chunk_after_reading_many_old_arrays(tmp_path):
+    datasets, converters = _dataset_with_chunks(tmp_path / "ds")
+    dataset, converter = datasets["train"], converters["train"]
+    old = tmp_path / "ds/data/train/sample_000000000/Global__large"
+    metadata = json.loads((old / "zarr.json").read_text())
+    del metadata["attributes"]["plaid_all_chunks"]
+    (old / "zarr.json").write_text(json.dumps(metadata))
+    (old / "c/1").unlink()
+    (tmp_path / "ds/data/train/sample_000000001/Global__large/c/1").unlink()
+
+    unmarked = dataset.zarr_group.store._unmarked
+    unmarked.update(f"array_{index}" for index in range(10_001))
+    assert converter.to_plaid(dataset, 0).get_global("large")[-1] == 0.0
+    assert len(unmarked) < 10
+    with pytest.raises(FileNotFoundError, match="'Global/large'.*sample_000000001"):
+        converter.to_plaid(dataset, 1)
+
+
+@pytest.mark.skipif(
+    not hasattr(zarr.core.codec_pipeline, "FusedCodecPipeline"),
+    reason="this version of zarr has no synchronous reads",
+)
+def test_zarr_missing_chunk_with_synchronous_reads(tmp_path):
+    path = "zarr.core.codec_pipeline.FusedCodecPipeline"
+    with zarr.config.set({"codec_pipeline.path": path}):
+        datasets, converters = _dataset_with_chunks(tmp_path / "ds")
+        dataset, converter = datasets["train"], converters["train"]
+        (tmp_path / "ds/data/train/sample_000000001/Global__large/c/1").unlink()
+
+        assert converter.to_plaid(dataset, 0).get_global("large")[-1] == 5_000_009.0
+        with pytest.raises(FileNotFoundError, match="'Global/large'.*sample_000000001"):
+            converter.to_plaid(dataset, 1)
+
+
 def test_zarr_streaming_missing_chunk(fake_hub):
     _save_and_load(fake_hub, {"train": _make_samples([1.0, 2.0])}, "zarr")
     (fake_hub / "data/train/sample_000000001/Global__value/c/0").unlink()
