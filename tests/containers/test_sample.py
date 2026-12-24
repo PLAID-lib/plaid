@@ -2200,7 +2200,7 @@ class Test_Sample:
         monkeypatch.setattr("plaid.containers.sample.CGNS_WORKER", worker)
         with pytest.raises(subprocess.CalledProcessError):
             sample.save_to_dir(tmp_path / "sample", memory_safe=True)
-        assert not list((tmp_path / "sample/meshes").iterdir())
+        assert not (tmp_path / "sample").exists()
 
     def test_save_unicode_string(self, sample, tmp_path):
         sample.add_global("value", np.array(["abc"]))
@@ -2208,7 +2208,28 @@ class Test_Sample:
         loaded = Sample.load_from_dir(tmp_path / "sample")
         assert loaded.get_feature_by_path("Global/value").tobytes() == b"abc"
 
-    @pytest.mark.parametrize("dtype", ["bool", "int16", "float16", ">f8"])
+    @pytest.mark.parametrize("memory_safe", [False, True])
+    def test_save_longlong(self, sample, tmp_path, memory_safe):
+        """NumPy says that longlong equals int64, but pyCGNS does not write it."""
+        value = np.array([[1, 2, 3], [4, 5, 6]], dtype=np.longlong)
+        sample.add_global("value", value)
+        sample.save_to_dir(tmp_path / "sample", memory_safe=memory_safe)
+        loaded = Sample.load_from_dir(tmp_path / "sample").get_global("value")
+        assert loaded.dtype == "int64"
+        assert loaded.tolist() == [[1, 2, 3], [4, 5, 6]]
+
+    @pytest.mark.parametrize("folder_exists", [False, True])
+    def test_refused_save_leaves_nothing(self, sample, tmp_path, folder_exists):
+        path = tmp_path / "sample"
+        if folder_exists:
+            path.mkdir()
+        sample.add_global("value", 1.0, time=0.0)
+        sample.add_global("bad", np.array([True]), time=1.0)
+        with pytest.raises(TypeError, match="bad"):
+            sample.save_to_dir(path)
+        assert list(tmp_path.rglob("*")) == ([path] if folder_exists else [])
+
+    @pytest.mark.parametrize("dtype", ["bool", "int16", "float16", ">f8", "ulonglong"])
     def test_save_unsupported_dtype(self, sample, tmp_path, dtype):
         sample.add_global("value", np.ones(3, dtype=dtype))
         with pytest.raises(TypeError, match="value"):

@@ -143,6 +143,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) the status line no longer stays on "Preparing Globals..." after a very fast extraction with Python 3.14.
 - (dataset-viewer) the temporary cache directory is only accessible to its owner.
 - (ci) the release checksum workflow uses the tag of the release that triggered it, or the one given to a manual run, and fails if the download fails.
+- (sample) `Sample.save_to_dir` keeps `np.longlong` arrays, such as the connectivity of meshes converted from VTK, instead of losing them without a message. `zarr` and `hf_datasets` accept them too.
+- (sample) a `Sample.save_to_dir` that fails removes what it wrote, instead of leaving a sample with only some of its times.
+- (cgns_vtk) CGNS/VTK round trips no longer add a global named `Time`.
+- (cgns_vtk) trees made by `VtkToCGNSTree` can be saved with `zarr` and `hf_datasets` without going through a CGNS file.
+- (storage) `format_version` is also set for `zarr` datasets with variable features whose paths plaid 1.1.0 misreads, such as `Global/a__b`.
+- (storage) the error for a dtype that `zarr` and `hf_datasets` cannot store gives the name of the feature.
 
 ### Removed
 

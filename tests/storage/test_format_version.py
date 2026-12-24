@@ -116,6 +116,19 @@ CASES = {
     "node_constant": (_one(None, None, name="Node"), set()),
     "node_in_some_samples": (_one(None, MISSING, name="Node"), FLAT),
     "missing_array": (_one(_array(3), MISSING), {"hf_datasets"}),
+    # plaid 1.1.0 reads any "__" of a zarr key as "/". Constants are not zarr keys.
+    "double_underscore": (_one(_array(3), _array(3, start=1), name="a__b"), {"zarr"}),
+    "double_underscore_constant": (_one(_array(3), _array(3), name="a__b"), set()),
+    "double_underscore_constant_with_variable_times": (
+        [{0.0: {"a__b": _array(3)}}, {1.0: {"a__b": _array(3)}}],
+        {"zarr"},
+    ),
+    "first_underscore": (_one(_array(3), _array(3, start=1), name="_a"), set()),
+    "last_underscore": (_one(_array(3), _array(3, start=1), name="a_"), set()),
+    "last_underscore_with_variable_times": (
+        [{0.0: {"a_": _array(3)}}, {1.0: {"a_": _array(3)}}],
+        {"zarr"},
+    ),
     "missing_array_at_a_time": ([{0.0: {"x": _array(3)}, 1.0: {}}] * 2, set()),
 }
 
@@ -128,6 +141,21 @@ def test_version_written_only_for_new_storage(tmp_path, backend, case):
     expected = FORMAT_VERSION if backend in new_backends else None
     assert _version(tmp_path / "ds") == expected
     init_from_disk(tmp_path / "ds")
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_version_with_an_underscore_before_a_child(tmp_path, backend):
+    """The zarr key ``B___Zone`` is read as ``B/_Zone`` by plaid 1.1.0."""
+    samples = []
+    for size in (3, 4):
+        sample = Sample()
+        sample.init_base(2, 2, "B_")
+        sample.init_zone(np.array([[size, 0, 0]]), zone="Zone", base="B_")
+        samples.append(sample)
+    ids = {"train": [0, 1]}
+    save_to_disk(tmp_path / "ds", samples.__getitem__, ids, backend=backend)
+    expected = FORMAT_VERSION if backend == "zarr" else None
+    assert _version(tmp_path / "ds") == expected
 
 
 @pytest.mark.parametrize("backend", sorted(FLAT))

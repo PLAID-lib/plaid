@@ -316,6 +316,9 @@ def build_sample_dict(
             if path not in flat:
                 continue
             value = flat[path]
+            if isinstance(value, np.ndarray):
+                # The storage libraries do not take longlong for int64.
+                value = value.view(value.dtype.str)
 
             # Handle byte-array encoded strings
             if (
@@ -467,6 +470,12 @@ def uses_new_format(
                 return True
 
     is_zarr = backend == "zarr"
+    # Paths such as "Global/a__b": plaid 1.1.0 reads any "__" of their zarr key as "/"
+    if is_zarr and any(
+        path.replace("/", "__").replace("__", "/") != path for path in variable_schema
+    ):
+        return True
+
     for path, found in traits.items():
         is_constant = path not in variable_schema
         # UTF-8 text, and blocks of 3D+ arrays joined along their last axis
@@ -589,7 +598,12 @@ def process_shard(
             )
             if value is None:
                 continue
-            inferred_dtype = infer_dtype(value)
+            try:
+                inferred_dtype = infer_dtype(value)
+            except ValueError as error:
+                raise ValueError(
+                    f"Feature '{path}' cannot be stored: {error}"
+                ) from error
             if path not in shard_global_feature_types:
                 shard_global_feature_types[path] = inferred_dtype
             elif shard_global_feature_types[path] != inferred_dtype:

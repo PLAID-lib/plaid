@@ -2082,6 +2082,10 @@ def test_cgns_vtk_round_trip_groups_zones_by_stored_base_metadata():
     assert [zone[0] for zone in restored[2][1][2]] == ["PlanarZone"]
 
 
+def _chars(text):
+    return np.array(list(text), dtype="S1")
+
+
 def _structured_test_zone(name, shape):
     """Return a structured zone with X varying fastest and one field per location."""
     axes = [np.arange(size, dtype=np.float64) for size in reversed(shape)]
@@ -2099,13 +2103,13 @@ def _structured_test_zone(name, shape):
                 ],
                 label="GridCoordinates_t",
             ),
-            _node("ZoneType", "Structured", label="ZoneType_t"),
+            _node("ZoneType", _chars("Structured"), label="ZoneType_t"),
             *[
                 _node(
                     f"{location}Fields",
                     None,
                     [
-                        _node("GridLocation", location, label="GridLocation_t"),
+                        _node("GridLocation", _chars(location), label="GridLocation_t"),
                         _node("field", np.arange(size, dtype=np.float64)),
                     ],
                     label="FlowSolution_t",
@@ -2317,6 +2321,73 @@ def test_cgns_vtk_round_trip_preserves_globals(zones_per_base):
     restored = cgns_vtk.VtkToCGNSTree(cgns_vtk.CGNSTreeToVtk(tree))
 
     assert compare_cgns_trees(tree, restored)
+
+
+@pytest.mark.parametrize("times", [[0.0], [0.0, 1.5]])
+def test_cgns_vtk_round_trip_keeps_global_names(times):
+    """The nodes of the Global base that are not globals do not become globals."""
+    pytest.importorskip("vtk")
+    from plaid import Sample
+
+    sample, restored = Sample(), Sample()
+    for time in times:
+        sample.init_base(2, 2, "Base", time=time)
+        sample.get_base("Base", time=time)[2].append(
+            _structured_test_zone("Zone", (3, 4))
+        )
+        sample.add_global("g", 1.0, time=time)
+        vtk_object = cgns_vtk.CGNSTreeToVtk(sample.get_tree(time))
+        restored.add_tree(cgns_vtk.VtkToCGNSTree(vtk_object), time=time)
+
+    assert restored.get_all_time_values() == times
+    for time in [None, *times]:
+        assert restored.get_global_names(time=time) == ["g"]
+
+
+class _TwoQuadsFromVtk:
+    """Picklable constructor of samples whose mesh comes from VTK."""
+
+    def __call__(self, index):
+        import vtk
+
+        from plaid import Sample
+
+        grid = vtk.vtkUnstructuredGrid()
+        points = vtk.vtkPoints()
+        for x, y in [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]:
+            points.InsertNextPoint(x, y, 0)
+        grid.SetPoints(points)
+        quads = [[0, 1, 4, 3], [1, 2, 5, 4]]
+        for quad in quads if index == 0 else quads[::-1]:
+            grid.InsertNextCell(vtk.VTK_QUAD, 4, quad)
+        sample = Sample()
+        sample.add_tree(cgns_vtk.VtkToCGNSTree(grid))
+        return sample
+
+
+@pytest.mark.parametrize("backend", [None, "cgns", "zarr", "hf_datasets"])
+def test_connectivity_from_vtk_survives_saving(tmp_path, backend):
+    """VTK gives cells as longlong, which pyCGNS does not write."""
+    pytest.importorskip("vtk")
+    from plaid import Sample
+    from plaid.storage import init_from_disk, save_to_disk
+
+    if backend is None:
+        for index in range(2):
+            _TwoQuadsFromVtk()(index).save_to_dir(tmp_path / str(index))
+        samples = [Sample.load_from_dir(tmp_path / str(index)) for index in range(2)]
+    else:
+        ids = {"train": [0, 1]}
+        save_to_disk(tmp_path / "ds", _TwoQuadsFromVtk(), ids, backend=backend)
+        datasets, converters = init_from_disk(tmp_path / "ds")
+        samples = [
+            converters["train"].to_plaid(datasets["train"], index) for index in range(2)
+        ]
+
+    # ``get_elements`` counts nodes from 0
+    quads = [[0, 1, 4, 3], [1, 2, 5, 4]]
+    assert samples[0].get_elements()["QUAD_4"].tolist() == quads
+    assert samples[1].get_elements()["QUAD_4"].tolist() == quads[::-1]
 
 
 def test_vtk_to_cgns_tree_skips_strings_without_cgns_equivalent():

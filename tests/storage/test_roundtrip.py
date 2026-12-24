@@ -82,11 +82,11 @@ def _assert_same_array(actual, expected) -> None:
 
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("constant", [True, False])
-@pytest.mark.parametrize("dtype", ["float32", "float64", "int32", "int64"])
+@pytest.mark.parametrize("dtype", ["float32", "float64", "int32", "int64", "longlong"])
 @pytest.mark.parametrize("order", ["C", "F"])
 @pytest.mark.parametrize("shape", [(6,), (2, 3)])
 def test_roundtrip_numeric(tmp_path, backend, constant, dtype, order, shape):
-    base = np.arange(1, 7).reshape(shape)
+    base = np.arange(1.0, 7.0).reshape(shape)  # ``np.array`` keeps int64 for longlong
     values = [
         np.array(base * (1 if constant else 1 + i), dtype=dtype, order=order)
         for i in range(2)
@@ -98,6 +98,14 @@ def test_roundtrip_numeric(tmp_path, backend, constant, dtype, order, shape):
         _assert_same_array(sample.get_global("value"), value)
         zone = sample.get_zone("Zone", "Base")
         _assert_same_array(np.asarray(zone[1]), ZONE_SHAPE)
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_unsupported_dtype_is_refused_with_its_name(tmp_path, backend):
+    samples = _make_samples([np.arange(3, dtype=np.ulonglong)] * 2, name="counts")
+    with pytest.raises((TypeError, ValueError), match="counts.*uint64"):
+        _roundtrip(samples, backend, tmp_path)
+    assert not (tmp_path / "dataset").exists()
 
 
 @pytest.mark.parametrize("backend", BACKENDS)

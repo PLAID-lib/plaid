@@ -234,7 +234,10 @@ def _vtk_flow_solution(
     return [
         name or f"{location}Data",
         None,
-        [["GridLocation", location, [], "GridLocation_t"], *arrays],
+        [
+            ["GridLocation", _cgns_character_value(location), [], "GridLocation_t"],
+            *arrays,
+        ],
         "FlowSolution_t",
     ]
 
@@ -546,7 +549,7 @@ def _vtk_dataset_to_zone(
         )
         children.extend(elements)
 
-    children.append(["ZoneType", zone_type, [], "ZoneType_t"])
+    children.append(["ZoneType", _cgns_character_value(zone_type), [], "ZoneType_t"])
     point_solution = _vtk_flow_solution(
         data_object, "GetPointData", "Vertex", numpy_support, flowNames.get("Vertex")
     )
@@ -1324,6 +1327,8 @@ def _cgns_unstructured_zone_to_vtk(zoneNode: list, physicalDim: int):
 def CGNSBaseExtractGlobals(baseNode: list) -> dict:
     """Extract global fields from a CGNSBase_t node as a dictionary of name -> numpy array.
 
+    Only DataArray_t nodes are globals: others, such as ``Time``, are ignored.
+
     Arguments:
         baseNode (list): CGNS ``CGNSBase_t`` node.
 
@@ -1333,7 +1338,7 @@ def CGNSBaseExtractGlobals(baseNode: list) -> dict:
     """
     globals = {}
     for xNode in baseNode[2]:
-        if xNode[1] is not None:
+        if xNode[3] == "DataArray_t" and xNode[1] is not None:
             globals[xNode[0]] = np.asarray(xNode[1])
     return globals
 

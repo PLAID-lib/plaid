@@ -149,6 +149,8 @@ def _to_saveable_tree(node: CGNSNode) -> CGNSNode:
     _check_names(name)
     if value is not None:
         value = np.asfortranarray(value)
+        # NumPy says that longlong equals int64, but pyCGNS drops it.
+        value = value.view(value.dtype.str)
         if value.dtype.kind == "U" and value.size == 1:
             value = np.frombuffer(value.item().encode("utf-8"), dtype="S1")
         if value.dtype not in _CGNS_DTYPES:
@@ -331,6 +333,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
 
         Note:
+            If the save fails, everything it wrote is removed, including `path` if it did
+            not exist.
+
             CGNS files cannot store zero-length arrays: the node is kept, but its value
             is None once loaded. A warning is logged for each of them.
         """
@@ -369,30 +374,39 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                     f"directory {path} already exists and is not empty. Set `overwrite` to True if needed."
                 )
 
-        path.mkdir(exist_ok=True)
-
         mesh_dir = path / "meshes"
+        created = mesh_dir if path.exists() else path
+        path.mkdir(exist_ok=True)
 
         if self.data:
             mesh_dir.mkdir()
-            for i, time in enumerate(self.data.keys()):
-                outfname = mesh_dir / f"mesh_{i:09d}.cgns"
-                tree = _to_saveable_tree(self.data[time])
-                if memory_safe:
-                    tmpfile = mesh_dir / f"mesh_{i:09d}.pkl"
-                    cmd = [sys.executable, str(CGNS_WORKER), tmpfile, str(outfname)]
-                    try:
-                        with open(tmpfile, "wb") as f:
-                            pickle.dump(tree, f)
-                        subprocess.run(cmd, check=True)
-                    finally:
-                        tmpfile.unlink(missing_ok=True)
-                    logger.debug(f"save -> {outfname}")
+            try:
+                self._save_meshes(mesh_dir, memory_safe)
+            except BaseException:
+                # The times already written would be read as a complete sample.
+                shutil.rmtree(created, ignore_errors=True)
+                raise
 
-                else:
-                    with _CGNS_IO_LOCK:
-                        status = CGM.save(str(outfname), tree)
-                    logger.debug(f"save -> {status=}")
+    def _save_meshes(self, mesh_dir: Path, memory_safe: bool) -> None:
+        """Write one CGNS file per time in `mesh_dir`, see `save_to_dir`."""
+        for i, time in enumerate(self.data.keys()):
+            outfname = mesh_dir / f"mesh_{i:09d}.cgns"
+            tree = _to_saveable_tree(self.data[time])
+            if memory_safe:
+                tmpfile = mesh_dir / f"mesh_{i:09d}.pkl"
+                cmd = [sys.executable, str(CGNS_WORKER), tmpfile, str(outfname)]
+                try:
+                    with open(tmpfile, "wb") as f:
+                        pickle.dump(tree, f)
+                    subprocess.run(cmd, check=True)
+                finally:
+                    tmpfile.unlink(missing_ok=True)
+                logger.debug(f"save -> {outfname}")
+
+            else:
+                with _CGNS_IO_LOCK:
+                    status = CGM.save(str(outfname), tree)
+                logger.debug(f"save -> {status=}")
 
     @classmethod
     def load_from_dir(cls, path: str | Path) -> Self:
