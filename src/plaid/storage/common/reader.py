@@ -51,11 +51,13 @@ def load_infos_from_disk(path: str | Path) -> Infos:
         Infos: Validated dataset infos object.
 
     Raises:
-        FileNotFoundError: If ``infos.yaml`` is missing. It is written last, so this is
-            the case of a dataset whose writing was interrupted.
+        FileNotFoundError: If the directory or its ``infos.yaml`` is missing. This file is
+            written last, so this is the case of a dataset whose writing was interrupted.
     """
     path = Path(path)
-    if path.is_dir() and not (path / "infos.yaml").exists():
+    if not path.is_dir():
+        raise FileNotFoundError(f"No PLAID dataset in {path}: it is not a directory.")
+    if not (path / "infos.yaml").exists():
         raise FileNotFoundError(
             f"{path} has no infos.yaml: it is not a PLAID dataset, or it is incomplete "
             "because its writing or download was interrupted and must be done again."

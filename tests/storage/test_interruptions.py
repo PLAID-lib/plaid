@@ -301,3 +301,8 @@ def test_sample_overwrite_survives_failed_cleanup(tmp_path, monkeypatch, caplog)
 
     assert Sample.load_from_dir(path).get_global("value") == 2.0
     assert "Cannot remove the previous sample" in caplog.text
+
+
+def test_missing_dataset_is_named(tmp_path):
+    with pytest.raises(FileNotFoundError, match="No PLAID dataset in .*absent"):
+        init_from_disk(tmp_path / "absent")

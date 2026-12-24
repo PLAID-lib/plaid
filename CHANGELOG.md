@@ -43,7 +43,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (cgns_vtk) globals of trees with several bases are stored on the root multiblock instead of its first block.
 - (ci) the "Tests passed" check sums up the tests of a pull request, which run on its merge with `main`; branches without a pull request are no longer tested. On macOS, Python 3.12 and 3.13 are tested every night only.
 - (packaging) declare the license as the SPDX expression `BSD-3-Clause` (PEP 639); building from source requires `setuptools>=77`.
-- (CI) pass PR titles and release tags through environment variables, pin the publishing actions to commit SHAs, use the locked dependencies, and cancel superseded runs.
+- (CI) pass PR titles and release tags through environment variables (#375), pin the publishing actions to commit SHAs, use the locked dependencies, and cancel superseded runs.
 - (tests) run the test suite in parallel with `pytest-xdist` in CI and in the pytest hook, which runs at pre-push instead of pre-commit. Existing clones must sync the development environment and run `pre-commit install` again.
 - (typing) ship `py.typed`, so that type checkers use the annotations of plaid.
 - (typing) `Sample.get_nodes`, `get_elements`, `get_nodal_tags` and `get_element_tags` are annotated with `np.ndarray`.
@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `indexers` are applied to each time instead of the concatenated times; negative indices work with `hf_datasets`.
 - (storage) samples with different features, bases or times are read back identically with `zarr` and `hf_datasets`, which also support zero-length arrays and datasets whose features are all constant.
 - (storage) `save_to_disk` and `download_from_hub` with `overwrite=True` replace the existing dataset only once the new one is complete; both need disk space meanwhile. If the replacement itself fails, both are kept: Windows cannot replace a dataset that is still loaded.
+- (storage) `init_from_disk` names the folder that has no PLAID dataset (#369).
 - (storage) a dataset whose first writing or download was interrupted raises a clear `FileNotFoundError` when loaded, instead of passing for a smaller complete dataset. Datasets interrupted with older versions are not detected: check them with `plaid-check`.
 - (storage) `save_to_disk` removes what it wrote when a first write fails, so that a retry does not need `overwrite=True`.
 - (storage) `save_to_disk` with `num_proc > 1` no longer waits forever when a worker process dies (crash in a library, lack of memory) or when `worker_initializer` fails: it raises a `RuntimeError`, removes an incomplete new dataset and keeps an existing one.
