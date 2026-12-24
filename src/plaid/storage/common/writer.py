@@ -127,6 +127,22 @@ def write_split(
 # ------------------------------------------------------
 
 
+def check_split_name(name: str) -> None:
+    """Check that a split name can be stored by all backends.
+
+    Args:
+        name: Name of the split.
+
+    Raises:
+        ValueError: If the name does not follow the rule of ``datasets``.
+    """
+    if not re.fullmatch(r"\w+(\.\w+)*", name):
+        raise ValueError(
+            f"Invalid split name: {name!r}. Use only letters, digits and underscores, "
+            "or several such words separated by single dots."
+        )
+
+
 @contextmanager
 def prepare_folder(output_folder: Path, overwrite: bool) -> Iterator[Path]:
     """Provide the folder to write a dataset into, replacing an existing one on success.

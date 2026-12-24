@@ -58,8 +58,8 @@ subset; unselected samples are not copied. Choose either positive ratios summing
 to one or positive integer counts summing to the number of selected samples.
 Ratios use largest-remainder rounding (ties follow argument order), so every
 selected sample appears exactly once. Every output split must be nonempty.
-Output split names must be unique and cannot contain `/`, `\`, or `:` or equal
-`.` or `..`.
+Output split names must be unique, and can only have letters, digits and underscores,
+or several such words separated by single dots.
 
 Samples are shuffled using a local NumPy generator with the nonnegative seed
 `42` by default. Supply `--seed` for reproducibility or `--no-shuffle` to preserve

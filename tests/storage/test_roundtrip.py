@@ -9,6 +9,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import call, create_autospec
 
+import CGNS.PAT.cgnsutils as CGU
 import fsspec
 import numpy as np
 import pytest
@@ -34,7 +35,7 @@ from plaid.storage.hf_datasets.writer import _compute_num_shards
 from plaid.storage.registry import get_backend
 from plaid.storage.writer import _SampleFuncGenerator
 from plaid.storage.zarr.bridge import to_var_sample_dict
-from plaid.utils.cgns_helper import compare_cgns_trees
+from plaid.utils.cgns_helper import compare_cgns_trees, flatten_cgns_tree
 
 BACKENDS = ["cgns", "zarr", "hf_datasets"]
 FLAT_BACKENDS = ["zarr", "hf_datasets"]
@@ -1147,6 +1148,78 @@ def test_parallel_generation_requires_shards(tmp_path, module):
         module.generate_datasetdict_to_disk(
             tmp_path, {"train": lambda: iter(())}, {}, num_proc=2
         )
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("overwrite", [False, True])
+@pytest.mark.parametrize(
+    "split", ["", ".", "..", "../../out", "tr/x", "tr\\x", "tr x", "tr-x", "train\n"]
+)
+def test_invalid_split_name_writes_nothing(tmp_path, backend, overwrite, split):
+    called = []
+    ids = {"train": [0], split: [1]}
+    path = tmp_path / "parent" / "ds"
+    if overwrite:
+        path.mkdir(parents=True)
+        (path / "old").touch()
+    before = sorted(tmp_path.rglob("*"))
+
+    with pytest.raises(ValueError, match="Invalid split name"):
+        save_to_disk(path, called.append, ids, backend=backend, overwrite=overwrite)
+
+    assert not called
+    assert sorted(tmp_path.rglob("*")) == before
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("split", ["\u00e9t\u00e9", "train_1", "a.b", "0"])
+def test_valid_split_name(tmp_path, backend, split):
+    samples = _make_samples([1.0, 2.0])
+    save_to_disk(tmp_path / "ds", samples.__getitem__, {split: [0, 1]}, backend=backend)
+    datasets, converters = init_from_disk(tmp_path / "ds")
+    assert list(datasets) == [split]
+    assert converters[split].to_plaid(datasets[split], 1).get_global("value") == 2.0
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+@pytest.mark.parametrize("path", ["Global/value", "Base/Zone", "Base"])
+@pytest.mark.parametrize("name", ["", ".", "..", " a", "a\\b", "a\tb", "a\nb"])
+def test_name_lost_by_a_backend_is_not_written(tmp_path, backend, path, name):
+    """Trees given to ``Sample(data=...)`` are only checked when written."""
+    samples = _make_samples([1.0, 2.0])
+    for sample in samples:
+        CGU.getNodeByPath(sample.get_tree(), path)[0] = name
+    samples = [Sample(data=sample.data) for sample in samples]
+
+    with pytest.raises(ValueError, match="cannot be empty"):
+        _roundtrip(samples, backend, tmp_path)
+    assert not (tmp_path / "dataset").exists()
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("name", ["n\u00e9", "x" * 33])
+def test_names_only_refused_by_cgns_are_kept(tmp_path, backend, name):
+    samples = _make_samples([1.0, 2.0])
+    for sample in samples:
+        CGU.getNodeByPath(sample.get_tree(), "Global/value")[0] = name
+    loaded = _roundtrip(samples, backend, tmp_path)
+    values = [flatten_cgns_tree(s.get_tree())[0][f"Global/{name}"] for s in loaded]
+    assert values == [1.0, 2.0]
+
+
+def test_read_zarr_dataset_with_a_name_now_refused(tmp_path, monkeypatch):
+    samples = _make_samples([1.0, 2.0])
+    for sample in samples:
+        CGU.getNodeByPath(sample.get_tree(), "Global/value")[0] = " a"
+    with monkeypatch.context() as patch:  # as written by an older version
+        patch.setattr("plaid.storage.common.preprocessor._check_lost_name", lambda _: 0)
+        loaded = _roundtrip(samples, "zarr", tmp_path)
+    assert [sample.get_global(" a") for sample in loaded] == [1.0, 2.0]
+
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+    sample = converters["train"].to_plaid(datasets["train"], 0)
+    assert sample.get_global(" a") == 1.0
+    assert " a" in str(list(converters["train"].plaid_to_dict(sample)))
 
 
 def test_invalid_arguments(tmp_path):

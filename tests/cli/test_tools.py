@@ -181,10 +181,27 @@ def test_empty_or_repeated_selection(source, tmp_path, selection):
         tools.subset(source, tmp_path / "output", select=selection)
 
 
-@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\\b", "a:b"])
-def test_split_name(name):
+@pytest.mark.parametrize("name", ["", ".", "..", "a/b", "a\\b", "a:b", "a-b"])
+def test_split_name(source, tmp_path, name):
     with pytest.raises(ValueError, match="Invalid split"):
-        tools._split_name(name)
+        tools.partition(source, tmp_path / "new" / "output", counts=[f"{name}=6"])
+    assert not (tmp_path / "new").exists()
+
+
+def test_source_with_a_split_name_now_refused(source, tmp_path):
+    """Datasets of older versions stay readable, and can be given valid names."""
+    (source / "data" / "train").rename(source / "data" / "old-train")
+    infos = source / "infos.yaml"
+    infos.write_text(infos.read_text().replace("train:", "old-train:"))
+
+    tools.partition(
+        source, tmp_path / "output", select=["old-train"], counts=["train=4"]
+    )
+    assert list(init_from_disk(tmp_path / "output")[0]) == ["train"]
+
+    with pytest.raises(ValueError, match="Invalid split name: 'old-train'"):
+        tools.subset(source, tmp_path / "refused")
+    assert not (tmp_path / "refused").exists()
 
 
 @pytest.mark.parametrize(

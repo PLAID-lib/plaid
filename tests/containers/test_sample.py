@@ -150,6 +150,54 @@ def test_check_names():
         _check_names(["ok", "n\u00e9"])
 
 
+_LOST_NAMES = ["", ".", "..", " a", "a\\b", "a\tb", "a\nb", "a\0b", "a\x7fb"]
+
+
+@pytest.mark.parametrize("name", _LOST_NAMES)
+def test_names_lost_by_a_backend_are_refused(small_sample, tmp_path, name):
+    tree = small_sample.get_tree()
+    refused = pytest.raises(ValueError, match="cannot be empty")
+
+    with refused:
+        small_sample.add_global(name, 1.0)
+    with refused:
+        small_sample.add_field(name, np.zeros(2))
+    with refused:
+        small_sample.init_base(2, 2, name)
+    with refused:
+        small_sample.init_zone(np.array([[2, 1, 0]]), zone=name)
+    assert small_sample.get_global_names() == ["g"]
+    assert small_sample.get_field_names() == ["f"]
+
+    CGU.getNodeByPath(tree, "/Base/Zone/VertexFields/f")[0] = name
+    with refused:
+        Sample().add_tree(tree)
+    with refused:
+        Sample().set_trees({0.0: tree})
+    # As read from an existing dataset
+    with refused:
+        Sample(data={0.0: tree}).save_to_dir(tmp_path / "refused")
+
+
+@pytest.mark.parametrize("name", ["a b", "a ", "a.b", ".a", "a:b", "a-b", "a*[?]", "_"])
+def test_other_names_are_kept(small_sample, tmp_path, name):
+    small_sample.add_global(name, 1.5)
+    small_sample.add_field(name, np.array([1.0, 2.0]))
+    small_sample.save_to_dir(tmp_path / "sample")
+    loaded = Sample.load_from_dir(tmp_path / "sample")
+    assert loaded.get_global(name) == 1.5
+    assert loaded.get_field(name).tolist() == [1.0, 2.0]
+
+
+def test_load_sample_with_a_name_now_refused(small_sample, tmp_path, monkeypatch):
+    CGU.getNodeByPath(small_sample.get_tree(), "/Base/Zone/VertexFields/f")[0] = "a\\b"
+    with monkeypatch.context() as patch:  # as written by an older version
+        patch.setattr("plaid.containers.sample._check_names", lambda _: None)
+        small_sample.save_to_dir(tmp_path / "sample")
+    loaded = Sample.load_from_dir(tmp_path / "sample")
+    assert loaded.get_field("a\\b").tolist() == [0.0, 0.0]
+
+
 def test_add_tree_invalid_name_length(sample: Sample, tree):
     invalid_tree = copy.deepcopy(tree)
     base_path = CGU.getPathsByTypeSet(invalid_tree, ["CGNSBase_t"])[0]

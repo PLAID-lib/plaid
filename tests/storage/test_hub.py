@@ -159,6 +159,17 @@ def _save(path, ids, backend, constructor=_sample):
     return path
 
 
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_push_refuses_invalid_split_name(tmp_path, hub, backend):
+    path = _save(tmp_path / "ds", {"train": [0, 1]}, backend)
+    infos = path / "infos.yaml"  # as written by an older version
+    infos.write_text(infos.read_text().replace("train:", "tr-x:"))
+
+    with pytest.raises(ValueError, match="Invalid split name: 'tr-x'"):
+        push_to_hub("org/ds", path)
+    assert not hub.commits
+
+
 # ------------------------------------------------------
 # Streaming
 # ------------------------------------------------------

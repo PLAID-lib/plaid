@@ -12,6 +12,7 @@ import numpy as np
 from plaid.containers.sample import Sample
 from plaid.infos import Infos
 from plaid.storage import init_from_disk, save_to_disk
+from plaid.storage.common.writer import check_split_name
 from plaid.storage.registry import available_backends
 
 SampleId = tuple[int, str, int]
@@ -33,13 +34,6 @@ def _load(sources: Sequence[str | Path]) -> list[tuple[dict, dict, Infos]]:
                 stacklevel=2,
             )
     return loaded
-
-
-def _split_name(name: str) -> str:
-    """Validate and return a split name safe for all storage backends."""
-    if not name or name in {".", ".."} or any(c in name for c in "/\\:"):
-        raise ValueError(f"Invalid split name: {name!r}")
-    return name
 
 
 def _indices(expression: str, size: int) -> list[int]:
@@ -69,7 +63,6 @@ def _selection(datasets: dict, select: Sequence[str] | None) -> dict[str, list[i
     result: dict[str, list[int]] = {}
     for selector in select if select is not None else list(datasets):
         split, separator, expression = selector.partition(":")
-        _split_name(split)
         if split not in datasets:
             raise ValueError(f"Unknown split {split!r}; available: {list(datasets)}")
         indices = (
@@ -96,7 +89,7 @@ def _write(
     if not ids or any(not values for values in ids.values()):
         raise ValueError("The output must contain nonempty splits")
     for split in ids:
-        _split_name(split)
+        check_split_name(split)
     backend = backend if backend is not None else loaded[0][2].storage_backend
     if backend not in available_backends():
         raise ValueError(f"Unknown backend {backend!r}: {available_backends()}")
@@ -198,7 +191,7 @@ def _sizes(specification: Sequence[str], total: int, ratios: bool) -> dict[str, 
     values = {}
     for entry in specification:
         name, separator, value = entry.partition("=")
-        _split_name(name)
+        check_split_name(name)
         if not separator or name in values:
             raise ValueError(f"Expected unique NAME=VALUE entries, got {entry!r}")
         number = float(value) if ratios else int(value)

@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from plaid.storage.common.writer import (
+    check_split_name,
     find_stale_files_on_hub,
     prepare_folder,
     push_infos_to_hub,
@@ -154,7 +155,8 @@ def save_to_disk(
             support ``__getitem__`` and ``__len__`` (list, tuple, numpy array,
             …).  The identifiers can be of any type: integers, file paths,
             strings, tuples, etc.  Only the ``'cgns'`` backend accepts empty
-            splits.
+            splits.  Split names can only have letters, digits and underscores, or
+            several such words separated by single dots.
         backend: Storage backend to use (``'cgns'``, ``'hf_datasets'``, or
             ``'zarr'``).
         infos: Dataset information to save with the dataset. If ``None``, a
@@ -183,9 +185,9 @@ def save_to_disk(
             method, and always with the ``'hf_datasets'`` backend.
 
     Raises:
-        ValueError: If ``backend`` is unknown, if a split is empty and the backend does
-            not support it, or if ``output_folder`` is not empty and ``overwrite`` is
-            False.
+        ValueError: If ``backend`` is unknown, if a split name or the name of a node is
+            invalid, if a split is empty and the backend does not support it, or if
+            ``output_folder`` is not empty and ``overwrite`` is False.
         TypeError: If the identifiers of a split are not a sliceable sequence.
         NotImplementedError: If ``sample_callback`` is used without the ``'cgns'``
             backend.
@@ -202,6 +204,7 @@ def save_to_disk(
         )
     # ---- validate ids: must be sliceable sequences ---------------------------
     for split_name, split_ids in ids.items():
+        check_split_name(split_name)
         if not (hasattr(split_ids, "__getitem__") and hasattr(split_ids, "__len__")):
             raise TypeError(
                 f"ids for split '{split_name}' must be a sliceable sequence "
@@ -346,8 +349,9 @@ def push_to_hub(
             push a dataset without a split of the repository.
 
     Raises:
-        ValueError: If ``local_dir`` is a partial copy of its dataset and
-            ``delete_stale`` is True, or if the ``'hf_datasets'`` backend would delete
+        ValueError: If a split name is invalid, see :func:`save_to_disk`, if
+            ``local_dir`` is a partial copy of its dataset and ``delete_stale`` is
+            True, or if the ``'hf_datasets'`` backend would delete
             something else than shards to replace. Nothing is uploaded in these cases.
     """
     infos = load_infos_from_disk(local_dir)
@@ -355,6 +359,9 @@ def push_to_hub(
     backend = infos.storage_backend
     if backend is None:
         raise ValueError("Missing 'storage_backend' in persisted infos")
+
+    for split_name in infos.num_samples or {}:
+        check_split_name(split_name)
 
     backend_spec = get_backend(backend)
     # Before the upload, to change nothing on the Hub when it raises.

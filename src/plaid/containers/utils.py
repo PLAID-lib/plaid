@@ -47,6 +47,26 @@ def _check_ascii(name: str) -> None:
         )
 
 
+def _check_lost_name(name: str) -> None:
+    """Check that no storage backend loses a name, or fails to read it.
+
+    Args:
+        name (str): The name of a CGNS node to check.
+
+    Raises:
+        ValueError: If the name is empty, ``.`` or ``..``, starts with a space, or
+            contains a backslash or a control character, such as a tab or a newline.
+    """
+    if (
+        name in ("", ".", "..")
+        or name.startswith(" ")
+        or any(c < " " or c in "\\\x7f" for c in name)
+    ):
+        raise ValueError(
+            f"CGNS names cannot be empty, `.` or `..`, start with a space, or contain `\\` or control characters (tab, newline, ...), but got {name=}. Rename it (for a node already in a tree: `node[0] = new_name`)."
+        )
+
+
 def _check_names(names: str | Sequence[str | None] | None):
     """Check that names are valid CGNS names.
 
@@ -54,8 +74,8 @@ def _check_names(names: str | Sequence[str | None] | None):
         names (Union[str, Sequence[Optional[str]], None]): The names to check.
 
     Raises:
-        ValueError: If any name contains ``/`` or characters outside ASCII, or is
-            longer than 32 characters.
+        ValueError: If any name contains ``/`` or characters outside ASCII, is
+            longer than 32 characters, or is refused by ``_check_lost_name``.
     """
     if names is None:
         names = [None]
@@ -64,6 +84,7 @@ def _check_names(names: str | Sequence[str | None] | None):
     for name in names:
         if name is not None:
             _check_ascii(name)
+            _check_lost_name(name)
         if (name is not None) and ("/" in name):
             raise ValueError(
                 f"feature_names containing `/` are not allowed, but {name=}, you should first replace any occurrence of `/` with something else, for example: `name.replace('/','__')`"

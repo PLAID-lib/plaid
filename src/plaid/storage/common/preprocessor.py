@@ -24,6 +24,7 @@ from tqdm import tqdm
 from plaid.utils.cgns_helper import flatten_cgns_tree
 
 from ...containers.sample import Sample
+from ...containers.utils import _check_lost_name
 
 logger = logging.getLogger(__name__)
 
@@ -547,7 +548,7 @@ def process_shard(
 
     Raises:
         ValueError: If inconsistent feature types or CGNS types are detected for the same path
-            within the shard.
+            within the shard, or if a backend would lose the name of a node.
     """
     split_constant_leaves = {}
     split_all_paths = set()
@@ -563,6 +564,10 @@ def process_shard(
     n_samples = 0
     for sample in generator:
         sample_dict, all_paths, sample_cgns_types = build_sample_dict(sample)
+
+        for path in all_paths - split_all_paths:
+            for name in path.split("/"):
+                _check_lost_name(name)
 
         split_all_paths.update(sample_dict.keys())
         _merge_cgns_types(shard_global_cgns_types, sample_cgns_types)

@@ -30,7 +30,9 @@ Datasets are written with `save_to_disk`.  The user
 provides:
 
 - `sample_constructor(id) -> Sample`, a callable returning one `Sample`;
-- `ids`, a dictionary mapping split names to sliceable sequences of identifiers;
+- `ids`, a dictionary mapping split names to sliceable sequences of identifiers. Split
+  names can only have letters, digits and underscores, or several such words separated by
+  single dots;
 - a persistent backend: `"hf_datasets"`, `"cgns"`, or `"zarr"`.
 
 ```python
