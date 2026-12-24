@@ -39,7 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
 - (storage) `huggingface_hub>=2.7,<3` is now a declared dependency. `num_workers` has no effect in `push_to_hub` with the `cgns` and `zarr` backends. `plaid.storage.common.reader.prepare_local_folder_for_download` is removed.
 - (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
-- (docs) add the "Datasets to regenerate" page, which lists the data that older versions may have written wrongly.
+- (docs) add the "Datasets from older versions" page, which lists the data that older versions may have written wrongly.
 - (dataset-viewer) split `viewer/trame_app/server.py` into `layout`, `vtk_pipeline`, `globals_explorer`, `globals_helpers`, `navigation`, `time_axis`, `features` and `dataset_sources`, without behaviour change.
 - (cgns_vtk) globals of trees with several bases are stored on the root multiblock instead of its first block.
 - (packaging) declare the license as the SPDX expression `BSD-3-Clause` (PEP 639); building from source requires `setuptools>=77`.

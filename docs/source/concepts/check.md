@@ -14,7 +14,7 @@ It checks:
 - invalid numeric values such as `None`, empty arrays, `NaN` and `Inf`;
 - duplicated samples;
 - traces of data damaged by older versions of `plaid`, where they can be recognized
-  (see [Datasets to regenerate](damaged_datasets.md));
+  (see [Datasets from older versions](damaged_datasets.md));
 - optional `problem_definitions/` feature names, splits and indices.
 
 ## Basic usage

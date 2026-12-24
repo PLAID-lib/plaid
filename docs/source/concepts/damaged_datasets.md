@@ -1,103 +1,99 @@
 ---
-title: Datasets to regenerate
+title: Datasets from older versions
 ---
 
-# Datasets to regenerate
+# Datasets from older versions
 
-Versions of `plaid` before the version following 1.1.0 could write wrong data for some
-features, most often without any error. Upgrading `plaid` does not repair these files:
-regenerate the dataset from its original source with an up-to-date version.
+**Most datasets written with `plaid` 1.1.0 or older are fine: keep using them.** Usual
+meshes, fields, scalars and vectors are read correctly, even when they change with time.
 
-A dataset that uses none of the features below is not affected. Copying or converting a
-damaged dataset, for example with `plaid-tools`, keeps the damage and may remove the
-traces that `plaid-check` looks for.
+Older versions stored a few less common kinds of data wrongly. This page helps you find
+out whether your dataset has some. Upgrading `plaid` does not modify your files: it
+neither damages nor repairs them.
+
+## Is my dataset concerned?
+
+1. Run the checker:
+
+    ```bash
+    plaid-check /path/to/plaid_dataset
+    ```
+
+2. Look for your backend below. `plaid-check` cannot see every problem, so also read the
+   lines marked "no message".
+
+If nothing matches your data, you have nothing to do.
+
+## `hf_datasets` and `zarr`
+
+| Your dataset has | What happens | `plaid-check` |
+| --- | --- | --- |
+| A name starting with `Time`, such as `TimeStep` | The data is missing | `DROPPED_FEATURES` |
+| Arrays with 3 or more dimensions that change with time | Error when reading | `SAMPLE_CONVERSION_ERROR` |
+| Texts that change with time (with `hf_datasets`, only if they are the same in all samples) | Error when reading | `SAMPLE_CONVERSION_ERROR` |
+| Matrices whose number of rows changes with time | Error when reading | `SAMPLE_CONVERSION_ERROR` |
+| A name ending with `_times` | Error when reading | `SAMPLE_CONVERSION_ERROR` |
+| Arrays with the same content but different shapes, such as zeros of shapes `(2, 3)` and `(3, 2)` | They all get the same shape | no message |
+| Values whose type changes with time, such as integers then floats | They all get the same type | no message |
+| Zones that only some samples have (`hf_datasets` only) | The other samples get them too, empty | no message |
+
+**What to do:** write the dataset again from its source. The last two lines only
+matter if your code relies on the exact type, or on the zones of each sample.
+
+### Downloaded from the Hub with `hf_datasets`
+
+If the name of a split starts with the name of another, such as `test` and `test_ood`, your
+local copy of `test` may also contain the samples of `test_ood`. `plaid-check` reports
+`SPLIT_COUNT_MISMATCH` or `DUPLICATED_DATA`.
+
+**What to do:** download the dataset again. The files on the Hub do
+not have this problem.
 
 ## `cgns`
 
-| Data written by an older version | How it shows up | When to regenerate |
+This also applies to samples saved with `Sample.save_to_dir`.
+
+| Your dataset has | What happens | `plaid-check` |
 | --- | --- | --- |
-| Arrays with 2 or more dimensions in C order, the default of NumPy | No error. The array is transposed: `(2, 3)` is read as `(3, 2)`. | Always, unless the arrays were in Fortran order. |
-| Samples read from `zarr` or `hf_datasets`, then saved as `cgns` | No error. Same as above, including the sizes of 2D and 3D structured zones. `plaid-check` warns with `TRANSPOSED_ZONE` for these zones only. | If a sample has an array with 2 or more dimensions, or a 2D or 3D structured zone. |
-| Dtypes that CGNS files cannot store (e.g. `bool`, `int16`, `uint8`, `float16`) | No error. The value is read as `None`, or may be corrupted. | Always, after converting the arrays to a supported dtype. |
-| Samples built with `Sample.set_trees` with several times | No error. Times are missing, because several files hold the same one. `plaid-check` warns with `DUPLICATED_TIME`. | Always. |
+| Matrices, or arrays with more dimensions, including globals | They are transposed: `(2, 3)` is read as `(3, 2)` | no message |
+| 2D or 3D structured zones read from `zarr` or `hf_datasets` | Their sizes are transposed | `TRANSPOSED_ZONE` |
+| The same tree added at several times | Some times are missing | `DUPLICATED_TIME` |
+| `bool`, `int16`, `uint8` or `float16` values | The value is missing or wrong | `INVALID_DATA_VALUE`, if missing |
 
-A transposed array cannot be told apart from an array that was meant to have this shape,
-so compare a few arrays with their source. `Sample.save_to_dir` writes the same files,
-and is affected in the same way.
+**What to do for matrices:** no value is lost, so you can transpose them back after reading:
 
-## `zarr` and `hf_datasets`
+```python
+matrix = sample.get_global("my_matrix").T
+```
 
-### Without a read error
+Compare one matrix with its source first: those in Fortran order, such as the result of
+`.T` in NumPy, were stored correctly. Vectors, symmetric matrices and matrices with a
+single row or column are not affected.
 
-| Data written by an older version | Backends | How it shows up | When to regenerate |
-| --- | --- | --- | --- |
-| Arrays with the same bytes but different shapes between samples or times, such as zeros of shapes `(2, 3)` and `(3, 2)` | both | The first shape is returned everywhere. | If the shape of a feature varies while its number of bytes does not. |
-| Names starting with `Time` anywhere in the path, such as `Global/TimeStep` | both | The feature is missing. `plaid-check` warns with `DROPPED_FEATURES`. | Always, if you need the feature. |
-| Features whose dtype changes between the times of a sample | both | All times are returned with a common dtype. | If the dtype matters. The new version refuses such features: use a single dtype. |
-| Zones or other nodes that only some samples have | `hf_datasets` | Every sample has all of these nodes, some of them empty. | If your code relies on the nodes of each sample. |
-
-### With a read error
-
-These features raise a `ValueError` when a sample is read, which `plaid-check` reports as
-`SAMPLE_CONVERSION_ERROR`. Regenerate the dataset in all cases.
-
-| Data written by an older version | Backends |
-| --- | --- |
-| Strings that vary with time within a sample | `zarr`; `hf_datasets` only if the string is the same in all samples |
-| Arrays with 3 or more dimensions that vary with time within a sample | both |
-| Arrays whose leading dimensions change between the times of a sample | both; the new version refuses them |
-| Names ending with `_times` | both; the new version refuses them, rename the feature |
-
-Older versions of `plaid` read some of these datasets without an error, but return wrong
-values. Strings and arrays with 3 or more dimensions that do not vary with time are
-stored correctly.
+**What to do for the other lines:** write the dataset again from its source.
 
 ## All backends
 
-**Duplicated fields.** When a zone had several solution nodes at the same location,
-`Sample.add_field` wrote the field to each of them. The values are correct, but
-`Sample.get_field` raises `Multiple fields found with name ...`. `plaid-check` warns with
-`DUPLICATED_FIELD`, also when the duplicates come from the original CGNS file. There is
-no need to regenerate if you read the field by its full path; otherwise, remove the
-unwanted copies.
+- **`Multiple fields found with name ...`:** the field was written in several places of the
+  zone (`DUPLICATED_FIELD` in `plaid-check`). Its values are correct: read it by its full
+  path, or remove the extra copies.
+- **Problem definitions with a dot in their name:** `pb_0.5` and `pb_0.7` were both saved as
+  `pb_0.yaml`, so only the last one remains. Save them again; the samples are fine.
 
-**Problem definitions with a dot in their name.** The text after the last dot was
-removed from the file name: `pb_0.5` and `pb_0.7` were both saved as `pb_0.yaml`, and only
-the last one remains. Nothing in the dataset tells that a definition was lost. If you used
-such names, save the problem definitions again; the samples are not affected.
+## With an up-to-date version
+
+All of this is fixed for the datasets that you write now: the data is read back as it was
+written, or `plaid` refuses to write it and tells you what to change.
+
+Do not convert or copy a damaged dataset, for example with `plaid-tools`: the damage stays,
+and `plaid-check` may no longer see it.
 
 ## Reading new datasets with plaid 1.1.0
 
-Datasets written by an older version are still read, apart from the damaged data above.
-The other way round, plaid 1.1.0 would misread some of the data that newer versions store.
-`save_to_disk` then adds `format_version: 2` to `infos.yaml`, and plaid 1.1.0 refuses the
-dataset with an error that names this field: upgrade `plaid` to read it. All other
-datasets have no `format_version`, and plaid 1.1.0 reads them as its own.
+Most new datasets can also be read with `plaid` 1.1.0 or older. Some cannot, for example
+when they have texts with accents, zones or fields that only some samples have, or arrays
+with 3 or more dimensions that change with time. `plaid` then adds `format_version: 2` to
+`infos.yaml`, and older versions stop with an error that names this field.
 
-The field is added when a dataset has:
-
-| Data | Backends |
-| --- | --- |
-| Text with characters outside ASCII, such as accents | both `zarr` and `hf_datasets` |
-| Nodes that exist without a value in some samples or at some times only, or arrays without a value | both |
-| Arrays with 3 or more dimensions that vary with time within a sample | both |
-| Strings that vary with time within a sample | `zarr`; `hf_datasets` only if they are the same in all samples |
-| Nodes or arrays that only some samples have | `hf_datasets`; `zarr` only for nodes other than arrays that a whole split does not have |
-| Empty one-dimensional arrays or empty texts that vary between samples | `zarr` |
-
-`cgns` datasets never have the field: their samples are standard CGNS files.
-
-You never have to set `format_version`: `save_to_disk` and `plaid-tools` compute it from
-the written data, and it is kept by `push_to_hub` and `download_from_hub`. If you change
-`infos.yaml` yourself, for example after adding a split, keep it. A dataset with a
-`format_version` that your version of `plaid` does not know is refused with a request to
-upgrade.
-
-## Checking a dataset
-
-```bash
-plaid-check /path/to/plaid_dataset
-```
-
-`plaid-check` only warns about what it can recognize for sure. The absence of a warning
-does not prove that a dataset is intact: also look for the cases above that show no error.
+**What to do:** upgrade `plaid` where the dataset is read. Never remove `format_version`
+yourself: older versions would then read wrong values.
