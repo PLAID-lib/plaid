@@ -115,8 +115,9 @@ class CacheRoot:
     """Context-manager-friendly ephemeral artifact cache directory.
 
     Creates a new tempdir named ``plaid-viewer-{pid}-{token}`` under the OS
-    temp root. The directory is removed at process exit (``atexit``), on
-    ``SIGINT`` / ``SIGTERM``, and when the context manager is closed.
+    temp root, accessible to its owner only. The directory is removed at
+    process exit (``atexit``), on ``SIGINT`` / ``SIGTERM``, and when the
+    context manager is closed.
     """
 
     def __init__(
@@ -130,7 +131,9 @@ class CacheRoot:
         token = uuid.uuid4().hex[:12]
         base = Path(tempfile.gettempdir())
         self._path = base / f"{_EPHEMERAL_PREFIX}{os.getpid()}-{token}"
-        self._path.mkdir(parents=True, exist_ok=False)
+        self._path.mkdir(mode=0o700, parents=True, exist_ok=False)
+        # The umask can also remove the owner's rights from the mkdir mode.
+        self._path.chmod(0o700)
         atexit.register(self._safe_cleanup)
         if install_signal_handlers:
             self._install_signal_handlers()
