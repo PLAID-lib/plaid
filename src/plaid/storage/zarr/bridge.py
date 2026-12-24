@@ -10,7 +10,11 @@ from typing import Any
 import numpy as np
 from zarr.storage import LocalStore
 
-from plaid.storage.common.bridge import decode_strings, flatten_path
+from plaid.storage.common.bridge import (
+    _as_integer_indexer,
+    decode_strings,
+    flatten_path,
+)
 
 
 def to_var_sample_dict(
@@ -80,11 +84,7 @@ def _apply_indexer(arr: Any, indexer: Any, feat_name: str) -> np.ndarray:
     if isinstance(indexer, slice):
         return np.asarray(arr[selector_prefix + (indexer,)])
 
-    idx = np.asarray(indexer, dtype=np.int64)
-    if idx.ndim != 1:
-        raise ValueError(
-            f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
-        )
+    idx = _as_integer_indexer(indexer, feat_name)
 
     axis_size = int(arr.shape[-1])
     if np.any(idx >= axis_size) or np.any(idx < -axis_size):

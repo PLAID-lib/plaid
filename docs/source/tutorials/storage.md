@@ -374,6 +374,8 @@ sample = converter.to_plaid(
 
 !!! info "Indexer behavior"
     - `indexers` is a mapping `feature_path -> indexer` (list/array of indices or slice).
+    - Indices must be integers: booleans and floats raise a `TypeError`. Convert a
+      boolean mask with `np.flatnonzero(mask)`.
     - Indexing is applied on the **last axis** of each indexed feature.
     - This enables a “read less + one gathered output copy” behavior:
         - **zarr**: partial chunk reads + gathered output

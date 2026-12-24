@@ -294,6 +294,57 @@ def test_indexers_reject_invalid_indices(tmp_path, backend, times):
             )
 
 
+@pytest.mark.parametrize("times", [(0.0,), (0.0, 1.0)])
+@pytest.mark.parametrize("shape", [(4,), (2, 4)])
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_indexers_accept_only_integers(tmp_path, backend, shape, times):
+    base = np.arange(1.0, 1 + np.prod(shape)).reshape(shape)
+    _roundtrip(_make_samples([base, 5 * base], times=times), backend, tmp_path)
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+
+    def read(indexer):
+        return converters["train"].to_plaid(
+            datasets["train"], 0, indexers={"Global/value": indexer}
+        )
+
+    for indexer, expected in [
+        ([], []),
+        (np.array([]), []),
+        ((3, -1), [3, -1]),
+        (range(2), [0, 1]),
+        (np.array([-1, 0], dtype=np.int8), [-1, 0]),
+        (np.array([3, 0], dtype=np.uint64), [3, 0]),
+        ([np.uint64(3), np.int64(-1)], [3, -1]),
+        ([np.array(3), 0], [3, 0]),
+        (np.array([3, 0], dtype=object), [3, 0]),
+    ]:
+        sample = read(indexer)
+        for k, time in enumerate(times):
+            np.testing.assert_array_equal(
+                sample.get_global("value", time=time),
+                (1 + k) * base[..., np.array(expected, dtype=np.int64)],
+            )
+
+    for indexer in [
+        [True, False, False, True],
+        np.array([True, False, False, True]),
+        [True, 2],
+        [np.True_, 2],
+        [1.7],
+        [1.0],
+        np.array([1.0], dtype=np.float32),
+        np.array([1, 1.5], dtype=object),
+        np.array([True, 2], dtype=object),
+        ["1"],
+    ]:
+        with pytest.raises(TypeError, match="'Global/value' must contain integers"):
+            read(indexer)
+
+    for indexer in [np.array([2**64 - 1], dtype=np.uint64), [np.uint64(2**64 - 1)]]:
+        with pytest.raises(IndexError, match="out-of-bounds"):
+            read(indexer)
+
+
 def test_read_rejects_old_interleaved_layout():
     """Older versions joined 3D arrays along axis 1 but stored last-axis intervals."""
     flat = {

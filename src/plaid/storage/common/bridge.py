@@ -74,17 +74,44 @@ def decode_strings(raw: bytes) -> np.ndarray:
     return np.array(raw.decode("utf-8").split("\0"))
 
 
+def _as_integer_indexer(indexer: Any, feat_name: str) -> np.ndarray:
+    """Convert a sequence of integers to a 1D int64 array, refusing other types."""
+    idx = np.asarray(indexer)
+    if isinstance(indexer, (list, tuple)) or idx.dtype == object:
+        # NumPy hides mixed types: [True, 2] gives integers, [np.uint64(1), -1] floats.
+        idx = np.asarray(indexer, dtype=object)
+        is_integer = all(
+            type(i) is int or np.asarray(i).dtype.kind in "iu" for i in idx.flat
+        )
+    else:
+        is_integer = idx.size == 0 or np.issubdtype(idx.dtype, np.integer)
+
+    if idx.ndim != 1:
+        raise ValueError(
+            f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
+        )
+    if not is_integer:
+        raise TypeError(
+            f"Indexer for feature '{feat_name}' must contain integers only, not "
+            "booleans, floats or other types. Convert a boolean mask with "
+            "np.flatnonzero(mask)."
+        )
+    bounds = np.iinfo(np.int64)
+    if idx.size and (int(idx.min()) < bounds.min or int(idx.max()) > bounds.max):
+        raise IndexError(
+            f"Indexer for feature '{feat_name}' contains out-of-bounds values "
+            "that do not fit in int64"
+        )
+    return idx.astype(np.int64)
+
+
 def _apply_indexer(arr: np.ndarray, indexer: Any, feat_name: str) -> np.ndarray:
     """Apply a last-axis indexer to a numpy array."""
     if arr.ndim == 0:
         raise ValueError(f"Cannot apply indexer to scalar feature '{feat_name}'")
 
     if not isinstance(indexer, slice):
-        indexer = np.asarray(indexer, dtype=np.int64)
-        if indexer.ndim != 1:
-            raise ValueError(
-                f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
-            )
+        indexer = _as_integer_indexer(indexer, feat_name)
     return np.asarray(arr[..., indexer])
 
 

@@ -17,7 +17,7 @@ import pyarrow as pa
 from datasets import Dataset, DatasetDict, Features, Sequence, Value
 from multiprocess.process import BaseProcess, parent_process
 
-from plaid.storage.common.bridge import _apply_indexer
+from plaid.storage.common.bridge import _apply_indexer, _as_integer_indexer
 from plaid.storage.common.preprocessor import (
     build_sample_dict,
     exit_with_parent,
@@ -284,11 +284,7 @@ def _extract_indexed_arrow(value: Any, indexer: Any, feat_name: str) -> np.ndarr
     if isinstance(indexer, slice):
         return _apply_indexer(_to_numpy_arrow(value), indexer, feat_name)
 
-    idx = np.asarray(indexer, dtype=np.int64)
-    if idx.ndim != 1:
-        raise ValueError(
-            f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
-        )
+    idx = _as_integer_indexer(indexer, feat_name)
 
     # Best effort: for primitive arrays, gather directly with Arrow before numpy conversion.
     if isinstance(value, pa.Array) and not isinstance(value, pa.ListArray):
