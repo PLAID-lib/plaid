@@ -73,7 +73,8 @@ PLAIN = _one(_array(3), _array(3, start=1))
 NEW = _one(_chars("été"), _chars("abcde"))
 
 # Samples, and the backends in which plaid 1.1.0 misreads what is written. All cases were
-# checked against its real code.
+# checked against its real code. See ``uses_new_format`` for two exceptions, which are
+# "text" with zarr and "empty_array" with hf_datasets.
 CASES = {
     "plain": (PLAIN, set()),
     "single_sample": (_one(_array(3)), set()),
@@ -81,7 +82,13 @@ CASES = {
         _two((_array(2, 3), _array(2, 4)), (_array(2, 1),) * 2),
         set(),
     ),
-    "3d": (_two((_array(2, 3, 4),) * 2, (_array(2, 3, 4, start=1),) * 2), set()),
+    "3d": (_one(_array(2, 2, 2), _array(2, 2, 2, start=1)), {"hf_datasets"}),
+    "3d_single_sample": (_one(_array(2, 3, 4)), {"hf_datasets"}),
+    "3d_same_at_each_time": (
+        _two((_array(2, 3, 4),) * 2, (_array(2, 3, 4, start=1),) * 2),
+        {"hf_datasets"},
+    ),
+    "3d_constant": (_one(_array(2, 3, 4)) * 2, set()),
     "3d_varying_with_time": (
         _two((_array(2, 3, 4), _array(2, 3, 4, start=1)), (_array(2, 3, 4),) * 2),
         FLAT,
