@@ -21,6 +21,7 @@ from plaid.cli.plaidcheck import (
 )
 from plaid.containers.sample import Sample
 from plaid.infos import Infos
+from plaid.problem_definition import ProblemDefinition
 from plaid.storage import init_from_disk, save_to_disk
 
 _REFERENCE_DATASETS = ("dataset_cgns", "dataset_hf")
@@ -193,7 +194,7 @@ def test_main_strict_fails_on_warning(tmp_path: Path, dataset_name: str) -> None
 class _FakeSample:
     """Minimal sample-like object exposing `get_tree` for helper tests."""
 
-    def get_tree(self) -> dict[str, str]:
+    def get_tree(self, time: float | None = None) -> dict[str, str]:  # noqa: ARG002
         """Return a sentinel tree object used by monkeypatched CGU access."""
         return {"tree": "sentinel"}
 
@@ -284,11 +285,11 @@ class _FakeSampleForCheck:
         """Return an unstructured zone node."""
         return [zone, np.array([[3, 1, 0]]), [], "Zone_t"]
 
-    def get_global_names(self) -> list[str]:
+    def get_global_names(self, time: float | None = None) -> list[str]:  # noqa: ARG002
         """Return configured global names."""
         return self._global_names
 
-    def get_feature_by_path(self, path: str) -> Any:
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return configured global value.
 
         Args:
@@ -301,7 +302,7 @@ class _FakeSampleForCheck:
             return self._features[path]
         return self._global_value
 
-    def get_tree(self):
+    def get_tree(self, time: float | None = None):  # noqa: ARG002
         """Return no CGNS tree to disable branch skipping."""
         return self._tree
 
@@ -398,7 +399,7 @@ class _FakeSampleWithFeatureFailure:
         self._values = values
         self._failing_features = failing_features
 
-    def get_feature_by_path(self, path: str) -> Any:
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return configured values or raise for configured paths.
 
         Args:
@@ -418,7 +419,7 @@ class _FakeSampleWithFeatureFailure:
 class _StrictFakeSampleForCheck(_FakeSampleForCheck):
     """Fake checker sample that raises for unknown problem-definition features."""
 
-    def get_feature_by_path(self, path: str) -> Any:
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return only configured features, plus normal checker globals."""
         if path in self._features:
             return self._features[path]
@@ -543,11 +544,11 @@ def test_is_branch_without_data_false_variants(monkeypatch) -> None:
     """Branch helper should return False for missing tree/node/children layout."""
 
     class _SampleNoTree:
-        def get_tree(self):
+        def get_tree(self, time: float | None = None):  # noqa: ARG002
             return None
 
     class _SampleWithTree:
-        def get_tree(self):
+        def get_tree(self, time: float | None = None):  # noqa: ARG002
             return {"tree": 1}
 
     assert not _is_branch_without_data(_SampleNoTree(), "any")
@@ -1348,3 +1349,109 @@ def test_check_dataset_reports_duplicated_time(tmp_path) -> None:
     messages = check_dataset(path, show_progress=False).messages
 
     assert [(m.code, m.location) for m in messages] == [("DUPLICATED_TIME", "train[1]")]
+
+
+def _messages(path: Path) -> list[tuple[str, str, str]]:
+    messages = check_dataset(path, show_progress=False).messages
+    return [(m.code, m.location, m.message) for m in messages]
+
+
+def _transient_samples() -> list[Sample]:
+    """Two valid samples with a moving node and the same globals at times 0, 1 and 2."""
+    samples = []
+    for index in range(2):
+        sample = Sample()
+        for time in (0.0, 1.0, 2.0):
+            sample.init_base(2, 2, "Base", time=time)
+            sample.init_zone(np.array([[3, 1, 0]]), zone="Zone", base="Base", time=time)
+            nodes = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0 + index + time]])
+            sample.set_nodes(nodes, zone="Zone", base="Base", time=time)
+            sample.add_global("varying", 1.0 + index + time, time=time)
+            sample.add_global("constant", np.array([2.0, 3.0 + index]), time=time)
+        samples.append(sample)
+    return samples
+
+
+_BACKENDS = ["cgns", "hf_datasets", "zarr"]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_nan_in_globals_at_each_time(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    samples[1].add_global("varying", np.nan, time=1.0)
+    samples[1].add_global("partial", np.array([0.0, np.nan]), time=1.0)
+    samples[1].add_global("partial", np.array([1.0, np.nan]), time=2.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert sorted(_messages(path)) == [
+        ("INVALID_DATA_VALUE A", "train[1][1.0] global/partial", "contains NaN"),
+        ("INVALID_DATA_VALUE A", "train[1][1.0] global/varying", "contains NaN"),
+        ("INVALID_DATA_VALUE A", "train[1][2.0] global/partial", "contains NaN"),
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_nan_in_coordinates(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    nodes = np.array([[0.0, 0.0], [np.nan, 0.0], [0.0, 5.0]])
+    samples[1].set_nodes(nodes, zone="Zone", base="Base", time=1.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    location = "train[1][1.0] Base/Zone/GridCoordinates/CoordinateX"
+    assert _messages(path) == [("INVALID_DATA_VALUE A", location, "contains NaN")]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_value_kept_over_time_once(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    for time in (0.0, 1.0, 2.0):
+        samples[1].add_global("constant", np.array([2.0, np.nan]), time=time)
+        nodes = np.array([[0.0, 0.0], [np.inf, 0.0], [0.0, 5.0 + time]])
+        samples[1].set_nodes(nodes, zone="Zone", base="Base", time=time)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    kept = "(same value at times [0.0, 1.0, 2.0])"
+    coordinate = "train[1][0.0] Base/Zone/GridCoordinates/CoordinateX"
+    assert sorted(_messages(path)) == [
+        ("INVALID_DATA_VALUE A", coordinate, f"contains Inf {kept}"),
+        (
+            "INVALID_DATA_VALUE A",
+            "train[1][0.0] global/constant",
+            f"contains NaN {kept}",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_accepts_global_absent_at_some_times(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    for index, sample in enumerate(samples):
+        sample.add_global("late", 7.0 + index, time=1.0)
+    path = tmp_path / "dataset"
+    problem = ProblemDefinition(
+        input_features=["Global/late"],
+        output_features=["Global/varying"],
+        train_split={"train": "all"},
+        test_split={},
+    )
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": range(2)},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    assert _messages(path) == []
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_compares_shapes_of_late_globals(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    samples[0].add_global("late", np.arange(2.0), time=1.0)
+    samples[1].add_global("late", np.arange(3.0), time=1.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert [m[:2] for m in _messages(path)] == [
+        ("GLOBAL_SHAPE_MISMATCH", "global/late")
+    ]

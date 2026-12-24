@@ -11,7 +11,8 @@ It checks:
 - required on-disk files and directories;
 - `infos.yaml`, metadata and split sample counts;
 - sample conversion through the declared storage backend;
-- invalid numeric values such as `None`, empty arrays, `NaN` and `Inf`;
+- invalid numeric values such as `None`, empty arrays, `NaN` and `Inf`, in globals,
+  coordinates and fields at every time;
 - duplicated samples;
 - optional `problem_definitions/` feature names, splits and indices.
 
@@ -61,4 +62,6 @@ strict mode.
     - For CGNS datasets, only `infos.yaml` and `data/` are required at the root.
     - For other backends, metadata files and `constants/` are checked as well.
     - Without `--problem-definition`, all discovered problem definitions are checked.
+    - An invalid global or coordinate that keeps the same value over time is reported
+      once, with all its times.
     - In JSON mode, progress bars are disabled to keep the output parseable.

@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import pickle
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
@@ -165,6 +166,27 @@ def _check_numeric_content(value: Any) -> str | None:
     return None
 
 
+def _record_invalid_value(
+    invalid_values: dict[tuple[str, str, int], list[float]],
+    name: str,
+    value: Any,
+    time: float,
+) -> None:
+    """Record the time of a value with invalid content.
+
+    Args:
+        invalid_values: Times of each invalid value, by name, issue and hash of the
+            value. Updated if the value is invalid.
+        name: Name of the feature in the report.
+        value: Feature value to validate.
+        time: Time of the value.
+    """
+    issue = _check_numeric_content(value)
+    if issue is not None:
+        key = (name, issue, hash(pickle.dumps(value)))
+        invalid_values.setdefault(key, []).append(float(time))
+
+
 def _format_missing_split_message(split: object) -> str:
     """Return an actionable message for missing split declarations.
 
@@ -240,17 +262,18 @@ def _discover_split_names_from_disk(
     return {str(split) for split in split_names}
 
 
-def _is_branch_without_data(sample: Any, path: str) -> bool:
+def _is_branch_without_data(sample: Any, path: str, time: float | None = None) -> bool:
     """Return True when `path` points to a branch node with no direct value.
 
     Args:
         sample: Sample-like object exposing `get_tree()`.
         path: CGNS path to inspect.
+        time: Time of the tree to inspect. If None, the default time is used.
 
     Returns:
         bool: True if node exists, node value is None, and node has children.
     """
-    tree = sample.get_tree()
+    tree = sample.get_tree(time)
     if tree is None:
         return False
     node = CGU.getNodeByPath(tree, path)
@@ -435,7 +458,11 @@ def _check_problem_definition_first_sample_feature_keys(
     ]:
         for feature in features:
             try:
-                value = sample.get_feature_by_path(feature)
+                # A feature may exist at some times only
+                has_value = any(
+                    sample.get_feature_by_path(feature, time=time) is not None
+                    for time in sample.get_all_time_values()
+                )
             except Exception as exc:
                 report.add(
                     "error",
@@ -444,7 +471,7 @@ def _check_problem_definition_first_sample_feature_keys(
                     str(exc),
                 )
                 continue
-            if value is None:
+            if not has_value:
                 report.add(
                     "error",
                     f"PB_DEF_{kind}_FEATURE_NOT_IN_SAMPLE",
@@ -463,7 +490,6 @@ def compute_checksum(sample: Any) -> str:
         str: Hexadecimal SHA-256 digest of the pickled sample.
     """
     import hashlib
-    import pickle
 
     sha256 = hashlib.sha256()
     sha256.update(pickle.dumps(sample))
@@ -677,33 +703,6 @@ def check_dataset(
             sample_checksum = compute_checksum(sample)
             checksum_report[(idx, split)] = sample_checksum
 
-            for global_name in sample.get_global_names():
-                global_path = "Global/" + global_name
-                value = sample.get_feature_by_path(global_path)
-
-                if _is_branch_without_data(sample, global_path):
-                    continue
-
-                issue = _check_numeric_content(value)
-                if issue is not None:
-                    report.add(
-                        "warning",
-                        "INVALID_DATA_VALUE A",
-                        f"{split}[{idx}] global/{global_name}",
-                        issue,
-                    )
-
-                # Record the observed shape of this Global so we can later
-                # detect dimension mismatches across all checked samples
-                # (across splits). At this point ``_check_numeric_content``
-                # already coerced ``value`` through ``np.asarray`` without
-                # error, so the same call here is safe.
-                if value is not None:
-                    shape = tuple(np.asarray(value).shape)
-                    global_shape_observations.setdefault(global_name, {}).setdefault(
-                        shape, []
-                    ).append(f"{split}[{idx}]")
-
             times = sample.get_all_time_values()
             if declared_backend_for_layout == "cgns":
                 # One file is written per time, whose value is read from the file.
@@ -718,7 +717,34 @@ def check_dataset(
                         "with the same time hide each other",
                     )
 
+            # Times of each invalid global or coordinate, to report once a value that
+            # does not change with time.
+            invalid_values: dict[tuple[str, str, int], list[float]] = {}
+            seen_globals = set()
             for time in times:
+                for global_name in sample.get_global_names(time=time):
+                    global_path = "Global/" + global_name
+                    value = sample.get_feature_by_path(global_path, time=time)
+
+                    if _is_branch_without_data(sample, global_path, time):
+                        continue
+
+                    _record_invalid_value(
+                        invalid_values, f"global/{global_name}", value, time
+                    )
+
+                    # Record the first observed shape of this Global so we can later
+                    # detect dimension mismatches across all checked samples
+                    # (across splits). At this point ``_check_numeric_content``
+                    # already coerced ``value`` through ``np.asarray`` without
+                    # error, so the same call here is safe.
+                    if value is not None and global_name not in seen_globals:
+                        seen_globals.add(global_name)
+                        shape = tuple(np.asarray(value).shape)
+                        global_shape_observations.setdefault(
+                            global_name, {}
+                        ).setdefault(shape, []).append(f"{split}[{idx}]")
+
                 local_bases = sample.get_base_names(time=time)
                 for base in local_bases:
                     zone_names = sample.get_zone_names(base=base, time=time)
@@ -733,6 +759,14 @@ def check_dataset(
                                 "of plaid: other arrays with 2 or more dimensions may "
                                 "be transposed too, please regenerate the dataset",
                             )
+                        for grid in CGU.hasChildType(
+                            zone_node or [], "GridCoordinates_t"
+                        ):
+                            for array in CGU.hasChildType(grid, "DataArray_t"):
+                                name = f"{base}/{zone}/{grid[0]}/{array[0]}"
+                                _record_invalid_value(
+                                    invalid_values, name, array[1], time
+                                )
                         for location in CGNS_FIELD_LOCATIONS:
                             field_names = sample.get_field_names(
                                 location=location,
@@ -768,6 +802,16 @@ def check_dataset(
                                         field_location,
                                         issue,
                                     )
+
+            for (name, issue, _), issue_times in invalid_values.items():
+                if len(issue_times) > 1:
+                    issue += f" (same value at times {issue_times})"
+                report.add(
+                    "warning",
+                    "INVALID_DATA_VALUE A",
+                    f"{split}[{idx}][{issue_times[0]}] {name}",
+                    issue,
+                )
 
     # Report Globals whose dimension/shape is not consistent across all
     # checked samples (across splits).
