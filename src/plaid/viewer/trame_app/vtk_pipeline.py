@@ -39,7 +39,7 @@ def _reroute_c_stderr() -> None:  # pragma: no cover - process fd manipulation
     """
     if "c_stderr" in _INSTALLED:
         return
-    import sys  # noqa: PLC0415
+    import sys
 
     try:
         saved_fd = os.dup(2)
@@ -76,28 +76,26 @@ def _install_vtk_log_router() -> None:
     if "vtk_log_router" in _INSTALLED:
         return
     try:
-        import vtk  # noqa: PLC0415
+        import vtk
     except ImportError:
         return
 
     # ``vtkPythonStdStreamCaptureHelper`` is not available in every VTK wheel,
     # so we subclass ``vtkOutputWindow`` in Python and forward all messages.
     class _LoggingOutputWindow(vtk.vtkOutputWindow):  # type: ignore[misc]
-        def DisplayText(self, text: str) -> None:  # noqa: N802 - VTK API
+        def DisplayText(self, text: str) -> None:
             logger.debug("vtk: %s", text.rstrip())
 
-        def DisplayErrorText(self, text: str) -> None:  # noqa: N802 - VTK API
+        def DisplayErrorText(self, text: str) -> None:
             logger.debug("vtk error: %s", text.rstrip())
 
-        def DisplayWarningText(self, text: str) -> None:  # noqa: N802 - VTK API
+        def DisplayWarningText(self, text: str) -> None:
             logger.debug("vtk warning: %s", text.rstrip())
 
-        def DisplayGenericWarningText(  # noqa: N802 - VTK API
-            self, text: str
-        ) -> None:
+        def DisplayGenericWarningText(self, text: str) -> None:
             logger.debug("vtk warning: %s", text.rstrip())
 
-        def DisplayDebugText(self, text: str) -> None:  # noqa: N802 - VTK API
+        def DisplayDebugText(self, text: str) -> None:
             logger.debug("vtk debug: %s", text.rstrip())
 
     vtk.vtkOutputWindow.SetInstance(_LoggingOutputWindow())
@@ -186,7 +184,7 @@ def _load_reader(cgns_path: Path):
     All bases, point arrays and cell arrays are enabled by default; the
     side drawer lets the user narrow the selection later.
     """
-    import vtk  # noqa: PLC0415
+    import vtk
 
     if cgns_path.suffix == ".series":
         payload = json.loads(cgns_path.read_text())
@@ -482,7 +480,7 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
     """Minimal reader -> (cut) -> (threshold) -> geometry -> actor pipeline."""
 
     def __init__(self) -> None:
-        import vtk  # noqa: PLC0415
+        import vtk
 
         self.render_window = vtk.vtkRenderWindow()
         # Off-screen rendering is required on headless servers (no X
@@ -569,7 +567,7 @@ class _VtkPipeline:  # pragma: no cover - requires real VTK rendering/display st
         """Rebuild the downstream pipeline with the current options."""
         if self.reader is None:
             return
-        import vtk  # noqa: PLC0415
+        import vtk
 
         pipeline_output = self.reader.GetOutputPort()
 
@@ -640,7 +638,7 @@ def _build_lut(cmap: str, lo: float, hi: float, n_colors: int = CONTINUOUS_COLOR
     A small ``n_colors`` splits the range into equal bands of solid colour.
     Unknown names fall back to a blue-to-red hue ramp.
     """
-    import vtk  # noqa: PLC0415
+    import vtk
 
     lut = vtk.vtkLookupTable()
     lut.SetTableRange(lo, hi)
@@ -649,7 +647,7 @@ def _build_lut(cmap: str, lo: float, hi: float, n_colors: int = CONTINUOUS_COLOR
         lut.SetHueRange(0.667, 0.0)
         lut.Build()
         return lut
-    import matplotlib  # noqa: PLC0415
+    import matplotlib
 
     colormap = matplotlib.colormaps[cmap].resampled(n_colors)
     lut.Build()

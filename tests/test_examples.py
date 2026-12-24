@@ -26,7 +26,7 @@ _OUTPUT = "Base_2_2/Zone/VertexFields/U"
 class _SquareHandler(serve._Handler):
     """``plaid-serve`` with a ``/process`` route that sets ``U = P**2``."""
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         if self.path != "/process":
             super().do_POST()
             return

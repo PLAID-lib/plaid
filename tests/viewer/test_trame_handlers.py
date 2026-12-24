@@ -731,7 +731,7 @@ def test_locked_root_ignores_every_handler(server, calls) -> None:
 
 
 def test_open_in_paraview_reports_the_result(server, calls, monkeypatch) -> None:
-    from plaid.viewer import paraview_session  # noqa: PLC0415
+    from plaid.viewer import paraview_session
 
     monkeypatch.setenv("PARAVIEW_EXEC", "/opt/paraview")
     session = types.SimpleNamespace(port=8123)

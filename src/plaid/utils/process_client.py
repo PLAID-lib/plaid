@@ -66,7 +66,7 @@ class PlaidClient:
                 print(f"Received data: {data}")
                 return False
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - any failure means no usable server
             print(f"Connection check failed: {e}")
             return False
 

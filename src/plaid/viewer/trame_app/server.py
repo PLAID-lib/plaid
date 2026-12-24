@@ -116,7 +116,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         Server: The configured ``trame.app.Server``. Call
             ``.start(host=..., port=...)`` to run it.
     """
-    from trame.app import get_server  # noqa: PLC0415
+    from trame.app import get_server
 
     _install_vtk_log_router()
 
@@ -644,7 +644,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
             dataset = (dataset_service.datasets_root, state.dataset_id)
             _apply_pipeline(reset_camera=pipeline.camera_dataset != dataset)
             pipeline.camera_dataset = dataset
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             # "Missing features" errors bubble up from the PLAID converter
             # when a feature path selected by the user does not exist in
             # the current split's schema (constant/variable features are

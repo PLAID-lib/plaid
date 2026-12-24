@@ -81,7 +81,7 @@ def _array_preview(value, *, max_items: int = 6) -> str | None:
     if value is None:
         return None
     try:
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
     except ImportError:  # pragma: no cover - numpy is a transitive dep
         return None
     try:
@@ -108,7 +108,7 @@ def _collect_data_arrays(cgns_node) -> list[dict[str, object]]:
     string, and a short string preview of the values.
     """
     try:
-        from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
+        from CGNS.PAT import cgnskeywords as CK
     except ImportError:  # pragma: no cover
         return []
 
@@ -138,7 +138,7 @@ def _collect_data_arrays(cgns_node) -> list[dict[str, object]]:
 
 def _time_spec(times: Any) -> Any:
     """Return stored ``[time, start, end]`` triplets as an ``(n, 3)`` array."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.asarray(times, dtype=np.float64).reshape((-1, 3))
 
@@ -156,7 +156,7 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
         The Global at ``time`` (a scalar when it has one element, CGNS
         character arrays for text), or ``None`` if absent at that time.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     if not isinstance(value, np.ndarray):
         value = np.asarray(value)
@@ -347,7 +347,7 @@ class PlaidDatasetService:
         # Deferred import so the service module stays importable without
         # write access to the user config directory (e.g. in read-only
         # CI sandboxes that don't touch ``set_datasets_root`` anyway).
-        from plaid.viewer.preferences import (  # noqa: PLC0415
+        from plaid.viewer.preferences import (
             set_last_datasets_root,
         )
 
@@ -464,16 +464,16 @@ class PlaidDatasetService:
                         ).is_dir(),
                     )
                 )
-        for repo_id in self._hub_repos:
-            infos.append(
-                DatasetInfo(
-                    dataset_id=repo_id,
-                    is_streaming=True,
-                    path=f"hf://{repo_id}",
-                    has_infos=False,
-                    has_problem_definitions=False,
-                )
+        infos.extend(
+            DatasetInfo(
+                dataset_id=repo_id,
+                is_streaming=True,
+                path=f"hf://{repo_id}",
+                has_infos=False,
+                has_problem_definitions=False,
             )
+            for repo_id in self._hub_repos
+        )
 
         return infos
 
@@ -499,7 +499,7 @@ class PlaidDatasetService:
             ValueError: If ``repo_id`` is empty or is not a valid
                 ``namespace/name`` pair.
         """
-        from huggingface_hub.utils import validate_repo_id  # noqa: PLC0415
+        from huggingface_hub.utils import validate_repo_id
 
         normalised = (repo_id or "").strip()
         if not normalised:
@@ -545,7 +545,7 @@ class PlaidDatasetService:
         if dataset_id in self._feature_metadata:
             return self._feature_metadata[dataset_id]
         # Deferred imports so the module stays importable without PLAID.
-        from plaid.storage.common.reader import (  # noqa: PLC0415
+        from plaid.storage.common.reader import (
             load_infos_from_disk,
             load_infos_from_hub,
             load_metadata_from_disk,
@@ -562,8 +562,8 @@ class PlaidDatasetService:
                 infos = load_infos_from_hub(dataset_id)
             else:
                 infos = load_infos_from_disk(str(self._dataset_dir(dataset_id)))
-        except Exception:  # pragma: no cover - defensive
-            pass
+        except Exception as exc:  # noqa: BLE001 # pragma: no cover - defensive
+            logger.warning("Cannot read the infos of %s: %s", dataset_id, exc)
         if infos is not None and infos.storage_backend == "cgns":
             # CGNS samples are self-contained and the backend deliberately
             # does not write the derived feature metadata used by the other
@@ -610,7 +610,7 @@ class PlaidDatasetService:
         catalogue shape as metadata-backed datasets; this keeps the existing
         base/path helpers unchanged for callers.
         """
-        from plaid.utils.cgns_helper import flatten_cgns_tree  # noqa: PLC0415
+        from plaid.utils.cgns_helper import flatten_cgns_tree
 
         datasetdict, converterdict = self._open(dataset_id)
         per_split: dict[str, set[str]] = {}
@@ -634,7 +634,7 @@ class PlaidDatasetService:
                         paths.add(path)
                 per_split[split] = paths
                 all_paths.update(paths)
-            except Exception:  # noqa: BLE001 - discovery must not break dataset listing
+            except Exception:
                 logger.exception(
                     "Failed to discover CGNS paths for %s/%s", dataset_id, split
                 )
@@ -675,7 +675,7 @@ class PlaidDatasetService:
         toggle.
         """
         # Deferred import - the helper lives in PLAID's containers module.
-        from plaid.containers.utils import (  # noqa: PLC0415
+        from plaid.containers.utils import (
             get_feature_details_from_path,
         )
 
@@ -763,7 +763,7 @@ class PlaidDatasetService:
         return sorted(
             p
             for p in set(constant_keys) | set(variable_keys)
-            if p.startswith(prefix) or p.startswith(prefix_times)
+            if p.startswith((prefix, prefix_times))
         )
 
     def list_globals_paths(self, dataset_id: str) -> list[str]:
@@ -779,7 +779,7 @@ class PlaidDatasetService:
         return sorted(
             p
             for p in set(constant_keys) | set(variable_keys)
-            if p.startswith("Global/") or p.startswith("Global_times/")
+            if p.startswith(("Global/", "Global_times/"))
         )
 
     def set_features(
@@ -937,14 +937,10 @@ class PlaidDatasetService:
                     )
                 )
                 continue
-            for index in range(len(ds)):
-                refs.append(
-                    SampleRef(
-                        dataset_id=dataset_id,
-                        split=split_key,
-                        sample_id=str(index),
-                    )
-                )
+            refs.extend(
+                SampleRef(dataset_id=dataset_id, split=split_key, sample_id=str(index))
+                for index in range(len(ds))
+            )
         return [SampleRefDTO.from_ref(ref) for ref in refs]
 
     def extract_globals(
@@ -1329,8 +1325,7 @@ class PlaidDatasetService:
             for p in split_keys
             if p == "Global"
             or p == "Global_times"
-            or p.startswith("Global/")
-            or p.startswith("Global_times/")
+            or p.startswith(("Global/", "Global_times/"))
         }
         always_keep = split_keys - user_visible_linked - globals_paths
         augmented = sorted(selected_linked | always_keep)
@@ -1506,8 +1501,8 @@ class PlaidDatasetService:
         if not times:
             return {}
         try:
-            from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
-            from CGNS.PAT import cgnsutils as CU  # noqa: PLC0415
+            from CGNS.PAT import cgnskeywords as CK
+            from CGNS.PAT import cgnsutils as CU
         except ImportError:  # pragma: no cover - defensive
             return {}
         tree = sample.data[times[0]]
@@ -1526,7 +1521,7 @@ class PlaidDatasetService:
         errors: list[str] = []
         try:
             sample = self.load_sample(ref)
-        except Exception as exc:  # noqa: BLE001 - surface error to API caller
+        except Exception as exc:
             # Always log the full traceback: ``str(exc)`` can be empty
             # for some C-extension exceptions (VTK / CGNS / HDF5), in
             # which case the API response would otherwise reduce to a
@@ -1540,7 +1535,7 @@ class PlaidDatasetService:
             )
         try:
             report = sample.check_completeness()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Completeness check failed for sample %s", ref.encode())
             message = str(exc) or exc.__class__.__name__
             return ValidationResult(
@@ -1593,8 +1588,8 @@ class PlaidDatasetService:
             return store_cache[dataset_id]
         if self._is_hub_dataset(dataset_id):
             # Deferred import so the module can be loaded without PLAID present.
-            from plaid.storage import init_streaming_from_hub  # noqa: PLC0415
-            from plaid.utils.cgns_helper import (  # noqa: PLC0415
+            from plaid.storage import init_streaming_from_hub
+            from plaid.utils.cgns_helper import (
                 update_features_for_CGNS_compatibility,
             )
 
@@ -1635,7 +1630,7 @@ class PlaidDatasetService:
                 # ``columns``. Constants are loaded separately from the
                 # dataset metadata; they are not Parquet columns. Requesting
                 # them here fails only when the first row is fetched.
-                from plaid.storage.common.reader import (  # noqa: PLC0415
+                from plaid.storage.common.reader import (
                     load_infos_from_hub,
                 )
 
@@ -1660,7 +1655,7 @@ class PlaidDatasetService:
                     datasetdict, converterdict = init_streaming_from_hub(dataset_id)
         else:
             # Deferred import so the module can be loaded without PLAID present.
-            from plaid.storage import init_from_disk  # noqa: PLC0415
+            from plaid.storage import init_from_disk
 
             base = self._dataset_dir(dataset_id)
             datasetdict, converterdict = init_from_disk(str(base))
@@ -1696,7 +1691,7 @@ class PlaidDatasetService:
                 except json.JSONDecodeError:
                     return None
             try:
-                import yaml  # type: ignore  # noqa: PLC0415
+                import yaml  # type: ignore
             except ImportError:  # pragma: no cover - pyyaml is transitive
                 return None
             try:
@@ -1723,8 +1718,8 @@ class PlaidDatasetService:
         tree = sample.data[times[0]]
         # Deferred import - CGNS helpers live inside pyCGNS.
         try:
-            from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
-            from CGNS.PAT import cgnsutils as CU  # noqa: PLC0415
+            from CGNS.PAT import cgnskeywords as CK
+            from CGNS.PAT import cgnsutils as CU
         except ImportError:  # pragma: no cover - defensive
             return bases, zones_by_base, fields_by_base
         for base_node in CU.hasChildType(tree, CK.CGNSBase_ts) or []:

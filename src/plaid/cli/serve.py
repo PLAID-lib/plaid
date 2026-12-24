@@ -507,7 +507,7 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         """Handle GET serve API discovery requests."""
         parsed = urlparse(self.path)
 
@@ -521,7 +521,7 @@ class _Handler(BaseHTTPRequestHandler):
 
         self._send_json({"GET error": "Not Found"}, status=HTTPStatus.NOT_FOUND)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         """Handle POST serve API requests."""
         parsed = urlparse(self.path)
 

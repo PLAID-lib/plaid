@@ -64,15 +64,15 @@ class CgnsBackend:
         sample_callback: SampleCallback | None = None,
         worker_initializer: Callable[[], None] | None = None,
     ) -> None:
-        kwargs: dict[str, Any] = dict(
-            output_folder=output_folder,
-            generators=generators,
-            variable_schema=variable_schema,
-            gen_kwargs=gen_kwargs,
-            num_proc=num_proc,
-            verbose=verbose,
-            sample_callback=sample_callback,
-        )
+        kwargs: dict[str, Any] = {
+            "output_folder": output_folder,
+            "generators": generators,
+            "variable_schema": variable_schema,
+            "gen_kwargs": gen_kwargs,
+            "num_proc": num_proc,
+            "verbose": verbose,
+            "sample_callback": sample_callback,
+        }
         if worker_initializer is not None:  # pragma: no cover
             kwargs["worker_initializer"] = worker_initializer
         return generate_datasetdict_to_disk(**kwargs)

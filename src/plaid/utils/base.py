@@ -49,16 +49,10 @@ def safe_len(obj):
 class NotAllowedError(Exception):
     """Exception for not allowed usage."""
 
-    pass
-
 
 class ShapeError(Exception):
     """Exception for badly shaped tensors."""
 
-    pass
-
 
 class DeprecatedError(Exception):
     """Exception for deprecated methods."""
-
-    pass

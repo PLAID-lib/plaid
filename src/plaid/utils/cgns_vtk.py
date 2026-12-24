@@ -715,7 +715,7 @@ def VtkToCGNSTree(data_object, ensure_3D_points=False) -> list:
     """
     try:
         from paraview.vtk.util import numpy_support  # pyright: ignore[reportMissingImports]
-    except Exception:
+    except ImportError:
         from vtkmodules.util import numpy_support
 
     if not data_object.IsA("vtkDataSet") and not data_object.IsA(
@@ -813,7 +813,7 @@ def _import_vtk_for_direct_cgns():
             vtkUnstructuredGrid,
         )
         from paraview.vtk.util import numpy_support  # pyright: ignore[reportMissingImports]
-    except Exception:
+    except ImportError:
         from vtkmodules.util import numpy_support
         from vtkmodules.vtkCommonCore import vtkPoints
         from vtkmodules.vtkCommonDataModel import (

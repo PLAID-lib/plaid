@@ -50,7 +50,7 @@ def save_preferences(data: dict[str, object]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, sort_keys=True))
-    except OSError as exc:  # noqa: BLE001
+    except OSError as exc:
         logger.debug("Failed to persist viewer preferences to %s: %s", path, exc)
 
 

@@ -332,7 +332,7 @@ def _arrow_block(
     Returns:
         A ``pyarrow.Table`` with ``split``, ``sample_id`` and ``columns``.
     """
-    import pyarrow as pa  # noqa: PLC0415
+    import pyarrow as pa
 
     split_columns = prepared.splits[split]
     rows = np.asarray(indices, dtype=np.int64)
@@ -382,10 +382,10 @@ def iter_globals_csv(
     Yields:
         CSV bytes: a UTF-8 BOM and header, then blocks of rows.
     """
-    import csv  # noqa: PLC0415
-    import io  # noqa: PLC0415
+    import csv
+    import io
 
-    import pyarrow.csv as pa_csv  # noqa: PLC0415
+    import pyarrow.csv as pa_csv
 
     prepared = _prepared(records)
     columns = prepared.label_names if columns is None else columns
@@ -420,7 +420,7 @@ def globals_dataframe(
     Returns:
         A pandas DataFrame with split, sample_id and expanded Global columns.
     """
-    import pandas as pd  # noqa: PLC0415
+    import pandas as pd
 
     prepared = _prepared(records)
     columns = prepared.label_names if columns is None else columns

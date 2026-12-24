@@ -24,6 +24,12 @@ select = [
   "B",
   "UP",
   "SIM",
+  "BLE", # `except Exception` hides errors: justify each one
+  "C4",
+  "PERF",
+  "PIE",
+  "RET",
+  "RUF100", # useless `noqa`
 ]
 ignore = [
   "E501",
@@ -41,3 +47,5 @@ convention = "google"
 [lint.per-file-ignores]
 "*tests/*" = ["D", "S101"]
 "__init__.py" = ["F401"]
+# Each error becomes a line of the report.
+"src/plaid/cli/plaidcheck.py" = ["BLE001"]

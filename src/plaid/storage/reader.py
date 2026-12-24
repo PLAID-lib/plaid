@@ -182,8 +182,7 @@ class Converter:
         if self.backend != "cgns":
             sample_dict = self.to_dict(dataset, idx, features, indexers=indexers)
             return to_plaid_sample(sample_dict, self.cgns_types)
-        else:
-            return dataset[idx]
+        return dataset[idx]
 
     def sample_to_dict(self, sample: Any) -> dict[float, dict[str, Any]]:
         """Convert a PLAID Sample to dictionary format.
@@ -220,8 +219,7 @@ class Converter:
         if self.backend != "cgns":
             sample_dict = self.sample_to_dict(sample)
             return to_plaid_sample(sample_dict, self.cgns_types)
-        else:
-            return sample
+        return sample
 
     def plaid_to_dict(self, plaid_sample: Sample) -> dict[str, Any]:
         """Convert a PLAID Sample to dictionary format for storage.

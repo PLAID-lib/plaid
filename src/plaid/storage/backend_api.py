@@ -36,7 +36,7 @@ class BackendModule(Protocol):
         repo_id: str,
         local_dir: str | Path,
         split_ids: dict[str, Iterable[int]] | None = None,
-        features: list[str] | None = None,  # noqa: ARG001
+        features: list[str] | None = None,
         overwrite: bool = False,
     ) -> Path:
         """Download a dataset dictionary from a remote hub into a local folder."""
@@ -46,7 +46,7 @@ class BackendModule(Protocol):
     def init_datasetdict_streaming_from_hub(
         repo_id: str,
         split_ids: dict[str, Iterable[int]] | None = None,
-        features: list[str] | None = None,  # noqa: ARG001
+        features: list[str] | None = None,
     ) -> dict[str, "IterableDataset"]:
         """Initialize a streaming dataset dictionary from a remote hub."""
         ...
@@ -55,7 +55,7 @@ class BackendModule(Protocol):
     def generate_to_disk(
         output_folder: str | Path,
         generators: dict[str, Callable[..., Generator["Sample", None, None]]],
-        variable_schema: dict[str, dict] | None = None,  # noqa: ARG001
+        variable_schema: dict[str, dict] | None = None,
         gen_kwargs: dict[str, dict[str, Any]] | None = None,
         num_proc: int = 1,
         verbose: bool = False,

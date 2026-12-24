@@ -27,9 +27,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     for filename in args.filenames:
         with open(filename, encoding="utf-8", errors="ignore") as f:
             for lineno, line in enumerate(f, 1):
-                for host in URL_PATTERN.findall(line):
-                    if host.lower() not in ALLOWED_HOSTS:
-                        violations.append((filename, lineno, host))
+                violations.extend(
+                    (filename, lineno, host)
+                    for host in URL_PATTERN.findall(line)
+                    if host.lower() not in ALLOWED_HOSTS
+                )
 
     if violations:
         hosts = sorted({host for _, _, host in violations})

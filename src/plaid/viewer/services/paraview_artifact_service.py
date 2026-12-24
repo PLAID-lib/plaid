@@ -76,10 +76,9 @@ def _build_cache_key(
     }
     if extra:
         payload["extra"] = dict(sorted(extra.items()))
-    digest = hashlib.sha256(
+    return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    return digest
 
 
 def _artifact_layout(cache_root: Path, cache_key: str) -> _ArtifactLayout:

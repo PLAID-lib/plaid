@@ -32,7 +32,7 @@ _EPHEMERAL_PATTERN = re.compile(r"^plaid-viewer-(?P<pid>\d+)-(?P<token>[0-9a-f]+
 
 def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
     """Return process liveness on Windows without sending a signal."""
-    import ctypes  # noqa: PLC0415
+    import ctypes
 
     error_access_denied = 5
     process_query_limited_information = 0x1000
@@ -161,7 +161,7 @@ class CacheRoot:
     def _safe_cleanup(self) -> None:
         try:
             shutil.rmtree(self._path, ignore_errors=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - must not prevent the exit
             logger.warning("Failed to clean viewer cache %s: %s", self._path, exc)
 
     def _install_signal_handlers(self) -> None:

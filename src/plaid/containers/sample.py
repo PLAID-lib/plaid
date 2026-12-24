@@ -364,7 +364,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                         f"Cannot remove the previous sample {old_path}: {error}"
                     )
                 return
-            elif any(path.iterdir()):
+            if any(path.iterdir()):
                 raise ValueError(
                     f"directory {path} already exists and is not empty. Set `overwrite` to True if needed."
                 )
@@ -507,9 +507,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         if str_repr[-2:] == ", ":
             str_repr = str_repr[:-2]
-        str_repr = str_repr + ")"
-
-        return str_repr
+        return str_repr + ")"
 
     __repr__ = __str__
 
@@ -1114,8 +1112,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return CGH.get_base_names(
                 self.data[time], full_path=full_path, unique=unique
             )
-        else:
-            return []
+        return []
 
     def has_base(self, base: str, time: float | None = None) -> bool:
         """Check if a CGNS tree contains a Base with a given name at a specified time.
@@ -1203,8 +1200,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             while CGU.hasChildName(base_node, zone):
                 zone = f"Zone_{suffix}"
                 suffix += 1
-        zone_node = CGL.newZone(base_node, zone, zone_shape, zone_type)
-        return zone_node
+        return CGL.newZone(base_node, zone, zone_shape, zone_type)
 
     def del_zone(self, zone: str, base: str, time: float) -> CGNSTree:
         """Delete a zone within a CGNS base.
@@ -1272,8 +1268,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         if unique:
             return list(set(zone_paths))
-        else:
-            return zone_paths
+        return zone_paths
 
     def has_zone(
         self,
@@ -1400,9 +1395,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             if _read_grid_location(ZSRNode) == "Vertex":
                 nodal_tags[ZSRNode[0]] = indices - 1
 
-        sorted_nodal_tags = {key: np.sort(value) for key, value in nodal_tags.items()}
-
-        return sorted_nodal_tags
+        return {key: np.sort(value) for key, value in nodal_tags.items()}
 
     def get_element_tags(
         self,
@@ -1485,11 +1478,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                         familyName = CGU.getValueAsString(fn)
                         element_tags[familyName] = bulk_ids
 
-        sorted_element_tags = {
-            key: np.sort(value) for key, value in element_tags.items()
-        }
-
-        return sorted_element_tags
+        return {key: np.sort(value) for key, value in element_tags.items()}
 
     # -------------------------------------------------------------------------#
     def get_global(
@@ -1617,9 +1606,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 base_node = self.get_base("Global", time=time)
                 if base_node is not None:
                     global_paths = CGU.getAllNodesByTypeSet(base_node, ["DataArray_t"])
-                    for path in global_paths:
-                        if not path.startswith("Global/Time/"):
-                            global_names.append(_get_node(base_node, path)[0])
+                    global_names.extend(
+                        _get_node(base_node, path)[0]
+                        for path in global_paths
+                        if not path.startswith("Global/Time/")
+                    )
         return list(dict.fromkeys(global_names))
 
     # -------------------------------------------------------------------------#
@@ -1657,11 +1648,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
             if name == "CoordinateX":
                 return CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateX")
-            elif name == "CoordinateY":
+            if name == "CoordinateY":
                 return CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateY")
-            elif name == "CoordinateZ":
+            if name == "CoordinateZ":
                 return CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateZ")
-            elif name is not None:
+            if name is not None:
                 raise ValueError(f"Unknown coordinate name: {name}")
 
             coordinates = [
@@ -1670,10 +1661,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             ]
             arrays = [c.reshape((-1, 1)) for c in coordinates if c is not None]
             return np.concatenate(arrays, axis=1) if arrays else None
-        elif len(grid_paths) > 1:  # pragma: no cover
+        if len(grid_paths) > 1:  # pragma: no cover
             raise TypeError(
                 f"Found {len(grid_paths)} <GridCoordinates> nodes, should find only one"
             )
+        return None
 
     def set_nodes(
         self,
@@ -1863,9 +1855,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                             )
                         )
 
-        field_names = sorted(set(field_names))
-
-        return field_names
+        return sorted(set(field_names))
 
     def get_field(
         self,
@@ -1971,7 +1961,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             raise ValueError(
                 f"field has {field.shape[0]} nodes but zone has {n_nodes} nodes (based on the zone node metadata)"
             )
-        elif location == "CellCenter" and field.shape[0] != n_elems:
+        if location == "CellCenter" and field.shape[0] != n_elems:
             raise ValueError(
                 f"field has {field.shape[0]} nodes but zone has {n_elems} elements (based on the zone node metadata)"
             )

@@ -36,7 +36,7 @@ class HFBackend:
         repo_id: str,
         local_dir: str | Path,
         split_ids: dict[str, Iterable[int]] | None = None,
-        features: list[str] | None = None,  # noqa: ARG001
+        features: list[str] | None = None,
         overwrite: bool = False,
     ) -> Path:
         return download_datasetdict_from_hub(

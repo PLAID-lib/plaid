@@ -75,8 +75,7 @@ def tree3d(nodes3d, triangles, vertex_field, cell_center_field):
     Mesh.nodeFields["test_node_field_1"] = vertex_field
     Mesh.nodeFields["big_node_field"] = np.random.randn(50)
     Mesh.elemFields["test_elem_field_1"] = cell_center_field
-    tree = MeshToCGNS(Mesh)
-    return tree
+    return MeshToCGNS(Mesh)
 
 
 @pytest.fixture()

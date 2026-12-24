@@ -181,8 +181,7 @@ def muscat_mesh(nodes, triangles, vertex_field, cell_center_field, nodal_tags):
 
 @pytest.fixture()
 def tree(muscat_mesh):
-    tree = MeshToCGNS(muscat_mesh)
-    return tree
+    return MeshToCGNS(muscat_mesh)
 
 
 @pytest.fixture()
@@ -196,10 +195,7 @@ def sample_with_tree(tree: CGNSTree) -> Sample:
 @pytest.fixture()
 def samples_with_tree(nb_samples: int, sample_with_tree: Sample) -> list[Sample]:
     """Generate a list of Sample objects with a tree."""
-    sample_list = []
-    for _ in range(nb_samples):
-        sample_list.append(copy.deepcopy(sample_with_tree))
-    return sample_list
+    return [copy.deepcopy(sample_with_tree) for _ in range(nb_samples)]
 
 
 @pytest.fixture()

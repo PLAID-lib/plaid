@@ -126,7 +126,7 @@ def _read_index_array(
         if data[1] is None or data[0] == "InwardNormalList":
             continue
         # One row per index of a structured zone; a single row is already linear.
-        elif len(dim) > 1 and data[1].ndim == 2 and data[1].shape[0] == len(dim):
+        if len(dim) > 1 and data[1].ndim == 2 and data[1].shape[0] == len(dim):
             res.extend(
                 np.ravel_multi_index(tuple(data[1] - 1), dim, order=order).ravel() + 1
             )

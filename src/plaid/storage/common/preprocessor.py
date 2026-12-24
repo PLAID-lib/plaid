@@ -80,7 +80,7 @@ def infer_dtype(value: Any) -> dict[str, int | str]:
         raise ValueError("CGNS should return arrays")
 
     # Arrays / lists
-    elif isinstance(value, (list, tuple, np.ndarray)):
+    if isinstance(value, (list, tuple, np.ndarray)):
         arr = np.array(value)
         dtype = arr.dtype
         if np.issubdtype(dtype, np.floating):
@@ -867,8 +867,7 @@ def preprocess(
                 _check_constant(path, value)
 
     cst_features_by_split = {
-        split_name: sorted(list(cst.keys()))
-        for split_name, cst in split_flat_cst.items()
+        split_name: sorted(cst.keys()) for split_name, cst in split_flat_cst.items()
     }
 
     def _build_schema(feature_list: list[str], split_flat_cst=None) -> dict:

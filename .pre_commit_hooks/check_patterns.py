@@ -66,8 +66,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         for v in violations_commiter:
             print(f"Match in commit metadata -> {v}")
         return 1
-    else:
-        return 0
+    return 0
 
 
 if __name__ == "__main__":

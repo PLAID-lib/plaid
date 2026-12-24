@@ -51,7 +51,7 @@ class ParaViewSession:
             return_code = self.process.wait()
             if return_code:
                 logger.error("ParaView exited with code %s", return_code)
-        except Exception:  # noqa: BLE001
+        except Exception:
             logger.exception("Failed to wait for ParaView")
         finally:
             self.close()

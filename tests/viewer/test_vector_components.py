@@ -90,12 +90,12 @@ def test_mapper_component_and_magnitude(association, field, source, component):
     pipeline.actor = vtk.vtkActor()
     pipeline.renderer = vtk.vtkRenderer()
     pipeline.scalar_bar = vtk.vtkScalarBarActor()
-    options = dict(
-        association=association,
-        cmap="viridis",
-        show_edges=False,
-        color_range=(-4, 4),
-    )
+    options = {
+        "association": association,
+        "cmap": "viridis",
+        "show_edges": False,
+        "color_range": (-4, 4),
+    }
     pipeline.update(field=field, **options)
     assert pipeline.mapper.GetArrayName() == source
     assert pipeline.lut.GetVectorComponent() == component

@@ -19,10 +19,10 @@ class _FakeVtkArray:
         self.name = None
         self.number_of_components = None
 
-    def SetName(self, name):  # noqa: N802
+    def SetName(self, name):
         self.name = name
 
-    def SetNumberOfComponents(self, number_of_components):  # noqa: N802
+    def SetNumberOfComponents(self, number_of_components):
         self.number_of_components = number_of_components
 
 
@@ -30,7 +30,7 @@ class _FakeAttributes:
     def __init__(self):
         self.arrays = []
 
-    def AddArray(self, array):  # noqa: N802
+    def AddArray(self, array):
         self.arrays.append(array)
 
 
@@ -42,7 +42,7 @@ class _FakePoints:
     def __init__(self):
         self.data = None
 
-    def SetData(self, data):  # noqa: N802
+    def SetData(self, data):
         self.data = data
 
 
@@ -51,7 +51,7 @@ class _FakeCellArray:
         self.offsets = None
         self.connectivity = None
 
-    def SetData(self, offsets, connectivity):  # noqa: N802
+    def SetData(self, offsets, connectivity):
         self.offsets = offsets
         self.connectivity = connectivity
 
@@ -60,7 +60,7 @@ class _FakeMetadata:
     def __init__(self):
         self.values = {}
 
-    def Set(self, key, value):  # noqa: N802
+    def Set(self, key, value):
         self.values[key] = value
 
 
@@ -74,37 +74,37 @@ class _FakeVtkObject:
         self.cell_data = _FakeAttributes()
         self.field_data = _FakeFieldData()
 
-    def SetPoints(self, points):  # noqa: N802
+    def SetPoints(self, points):
         self.points = points
 
-    def SetDimensions(self, dimensions):  # noqa: N802
+    def SetDimensions(self, dimensions):
         self.dimensions = dimensions
 
-    def SetCells(self, cell_types, cell_array):  # noqa: N802
+    def SetCells(self, cell_types, cell_array):
         self.cell_types = cell_types
         self.cell_array = cell_array
 
-    def GetNumberOfPoints(self):  # noqa: N802
+    def GetNumberOfPoints(self):
         if self.points is None:
             return 0
         return len(self.points.data.data)
 
-    def GetNumberOfCells(self):  # noqa: N802
+    def GetNumberOfCells(self):
         return 0 if self.cell_types is None else len(self.cell_types)
 
-    def GetPointData(self):  # noqa: N802
+    def GetPointData(self):
         return self.point_data
 
-    def GetCellData(self):  # noqa: N802
+    def GetCellData(self):
         return self.cell_data
 
-    def GetFieldData(self):  # noqa: N802
+    def GetFieldData(self):
         return self.field_data
 
 
 class _FakeMultiBlock:
     @staticmethod
-    def NAME():  # noqa: N802
+    def NAME():
         return "name"
 
     def __init__(self):
@@ -112,17 +112,17 @@ class _FakeMultiBlock:
         self.metadata = []
         self.field_data = _FakeFieldData()
 
-    def GetFieldData(self):  # noqa: N802
+    def GetFieldData(self):
         return self.field_data
 
-    def SetNumberOfBlocks(self, number_of_blocks):  # noqa: N802
+    def SetNumberOfBlocks(self, number_of_blocks):
         self.blocks = [None] * number_of_blocks
         self.metadata = [_FakeMetadata() for _ in range(number_of_blocks)]
 
-    def SetBlock(self, index, block):  # noqa: N802
+    def SetBlock(self, index, block):
         self.blocks[index] = block
 
-    def GetMetaData(self, index):  # noqa: N802
+    def GetMetaData(self, index):
         return self.metadata[index]
 
 
@@ -133,7 +133,7 @@ class _FakeNumpySupport:
         return _FakeVtkArray(data)
 
     @staticmethod
-    def numpy_to_vtkIdTypeArray(data, deep=False):  # noqa: N802
+    def numpy_to_vtkIdTypeArray(data, deep=False):
         _ = deep
         return _FakeVtkArray(data)
 
@@ -143,13 +143,13 @@ class _FakeStringArray:
         self.name = None
         self.values = []
 
-    def SetName(self, name):  # noqa: N802
+    def SetName(self, name):
         self.name = name
 
-    def SetNumberOfValues(self, number_of_values):  # noqa: N802
+    def SetNumberOfValues(self, number_of_values):
         self.values = [None] * number_of_values
 
-    def SetValue(self, *args):  # noqa: N802
+    def SetValue(self, *args):
         if len(args) == 1:
             self.values.append(args[0])
             return
@@ -1483,7 +1483,7 @@ def test_bulk_unstructured_elements_match_per_cell_conversion(cell_types):
         def __init__(self, wrapped):
             self.wrapped = wrapped
 
-        def IsA(self, name):  # noqa: N802, ARG002
+        def IsA(self, name):  # noqa: ARG002
             return False
 
         def __getattr__(self, name):

@@ -192,7 +192,7 @@ def test_sweep_orphans_logs_rmtree_errors(
     victim = tmp_path / "plaid-viewer-999999-deadbeefcafe"
     victim.mkdir()
 
-    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001, FBT001, FBT002
+    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001
         raise OSError("boom")
 
     monkeypatch.setattr(cache_mod.shutil, "rmtree", broken_rmtree)
@@ -207,7 +207,7 @@ def test_cache_safe_cleanup_logs_errors(
     monkeypatch.setattr(cache_mod.tempfile, "gettempdir", lambda: str(tmp_path))
     cache = CacheRoot(install_signal_handlers=False, run_orphan_sweep=False)
 
-    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001, FBT001, FBT002
+    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001
         raise RuntimeError("boom")
 
     monkeypatch.setattr(cache_mod.shutil, "rmtree", broken_rmtree)

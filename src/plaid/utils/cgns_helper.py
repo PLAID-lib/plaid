@@ -38,8 +38,7 @@ def get_base_names(
 
     if unique:
         return list(set(base_paths))
-    else:
-        return base_paths
+    return base_paths
 
 
 def get_element_names(tree: CGNSTree, full_path: bool = False) -> list[str]:
@@ -110,16 +109,14 @@ def show_cgns_tree(pyTree: Any, pre: str = "") -> Any:
     if not (isinstance(pyTree, list)):
         if pyTree is None:  # pragma: no cover
             return True
-        else:
-            raise TypeError(f"{type(pyTree)=}, but should be a list or None")
+        raise TypeError(f"{type(pyTree)=}, but should be a list or None")
 
     np.set_printoptions(threshold=5, edgeitems=1)
 
     def printValue(node):
         if node[1].dtype == "|S1":
             return CGU.getValueAsString(node)
-        else:
-            return f"{node[1]}".replace("\n", "")
+        return f"{node[1]}".replace("\n", "")
 
     for child in pyTree[2]:
         try:
@@ -138,6 +135,7 @@ def show_cgns_tree(pyTree: Any, pre: str = "") -> Any:
         if child[2]:
             show_cgns_tree(child, " " * len(pre) + "|_ ")
     np.set_printoptions(edgeitems=3, threshold=1000)
+    return None
 
 
 def fix_cgns_tree_types(tree: CGNSTree) -> CGNSTree:
@@ -174,10 +172,7 @@ def fix_cgns_tree_types(tree: CGNSTree) -> CGNSTree:
             data = CGU.setIntegerAsArray(*data)
 
     # Recursively fix children
-    new_children = []
-    if children:
-        for child in children:
-            new_children.append(fix_cgns_tree_types(child))
+    new_children = [fix_cgns_tree_types(child) for child in children or []]
 
     return [name, data, new_children, cgns_type]
 
@@ -312,8 +307,7 @@ def compare_leaves(d1: Any, d2: Any) -> bool:
     if isinstance(d1, np.ndarray) and isinstance(d2, np.ndarray):
         if np.issubdtype(d1.dtype, np.floating) or np.issubdtype(d2.dtype, np.floating):
             return bool(np.allclose(d1, d2, rtol=1e-7, atol=0))
-        else:
-            return bool(np.array_equal(d1, d2))
+        return bool(np.array_equal(d1, d2))
 
     # Scalars (int/float/str/None)
     if isinstance(d1, float) or isinstance(d2, float):
@@ -451,11 +445,12 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
     if verbose:
         summary.append("Fields :")
         for field_names, sol_name, zone_name, base_name in fields:
-            for field_name in field_names:
-                summary.append(f"  {base_name}/{zone_name}/{sol_name}/{field_name}")
+            summary.extend(
+                f"  {base_name}/{zone_name}/{sol_name}/{field_name}"
+                for field_name in field_names
+            )
 
     print("\n".join(summary))
-    return None
 
 
 def flatten_cgns_tree(
@@ -716,14 +711,5 @@ def update_features_for_CGNS_compatibility(
             features.append(f"{b}/{child}")
             features.append(f"{b}/{child}_times")
 
-    feat_times_to_append = []
-    for feat in features:
-        if not feat.endswith("_times"):
-            feat_times_to_append.append(feat)
-
-    for feat in feat_times_to_append:
-        features.append(feat + "_times")
-
-    features = list(set(features))
-
-    return features
+    times = {f"{feat}_times" for feat in features if not feat.endswith("_times")}
+    return list(times.union(features))

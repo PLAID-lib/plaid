@@ -21,9 +21,9 @@ def headless_trame_view(monkeypatch: pytest.MonkeyPatch) -> None:
     Args:
         monkeypatch: Pytest fixture for replacing rendering components.
     """
-    from trame.widgets import html, vtk  # noqa: PLC0415
+    from trame.widgets import html, vtk
 
-    from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as server_module
 
     class HeadlessPipeline:
         """Provide only the empty-scene operations used by state callbacks."""
@@ -58,19 +58,19 @@ class _FakeCGNSReader:
         self.file_name: str | None = None
         self.enable_calls: list[str] = []
 
-    def SetFileName(self, name: str) -> None:  # noqa: N802 - VTK API
+    def SetFileName(self, name: str) -> None:
         self.file_name = name
 
-    def UpdateInformation(self) -> None:  # noqa: N802 - VTK API
+    def UpdateInformation(self) -> None:
         self.enable_calls.append("UpdateInformation")
 
-    def EnableAllBases(self) -> None:  # noqa: N802 - VTK API
+    def EnableAllBases(self) -> None:
         self.enable_calls.append("EnableAllBases")
 
-    def EnableAllPointArrays(self) -> None:  # noqa: N802 - VTK API
+    def EnableAllPointArrays(self) -> None:
         self.enable_calls.append("EnableAllPointArrays")
 
-    def EnableAllCellArrays(self) -> None:  # noqa: N802 - VTK API
+    def EnableAllCellArrays(self) -> None:
         self.enable_calls.append("EnableAllCellArrays")
 
 
@@ -80,13 +80,13 @@ class _FakeCGNSFileSeriesReader:
         self.file_names: list[str] = []
         self.update_information_calls = 0
 
-    def SetReader(self, inner) -> None:  # noqa: N802 - VTK API
+    def SetReader(self, inner) -> None:
         self.inner = inner
 
-    def AddFileName(self, name: str) -> None:  # noqa: N802 - VTK API
+    def AddFileName(self, name: str) -> None:
         self.file_names.append(name)
 
-    def UpdateInformation(self) -> None:  # noqa: N802 - VTK API
+    def UpdateInformation(self) -> None:
         self.update_information_calls += 1
 
 
@@ -94,10 +94,10 @@ def test_pipeline_load_keeps_camera_until_explicit_reset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Replacing a reader must not move the server-side camera."""
-    import vtk  # noqa: PLC0415
+    import vtk
 
-    from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
-    from plaid.viewer.trame_app import vtk_pipeline  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as server_module
+    from plaid.viewer.trame_app import vtk_pipeline
 
     pipeline = server_module._VtkPipeline.__new__(server_module._VtkPipeline)
     pipeline.renderer = vtk.vtkRenderer()
@@ -137,18 +137,18 @@ def test_sample_change_preserves_closest_time(
     expected_time: float | None,
 ) -> None:
     """Changing samples keeps the physical time when possible."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
-    from plaid.viewer.trame_app import time_axis  # noqa: PLC0415
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as server_module
+    from plaid.viewer.trame_app import time_axis
+    from plaid.viewer.trame_app.server import build_server
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -160,10 +160,10 @@ def test_sample_change_preserves_closest_time(
     class Reader:
         """Represent a loaded mesh in the headless test."""
 
-        def Update(self) -> None:  # noqa: N802 - VTK API
+        def Update(self) -> None:
             """Accept an update to the current step."""
 
-        def GetOutput(self) -> None:  # noqa: N802 - VTK API
+        def GetOutput(self) -> None:
             """Return an empty mesh."""
 
     class Pipeline:
@@ -267,9 +267,9 @@ def test_sample_change_preserves_closest_time(
 
 def test_pipeline_update_keeps_the_whole_mesh_in_view() -> None:
     """A deeper mesh is not cut when the camera stays in place."""
-    import vtk  # noqa: PLC0415
+    import vtk
 
-    from plaid.viewer.trame_app import server as server_module  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as server_module
 
     pipeline = server_module._VtkPipeline.__new__(server_module._VtkPipeline)
     pipeline.renderer = vtk.vtkRenderer()
@@ -321,16 +321,16 @@ def test_dataset_selector_is_independent_of_root_controls(
         allow_root_change: Whether desktop root controls are enabled.
         monkeypatch: Pytest fixture for isolating the trame server name.
     """
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -407,15 +407,15 @@ def test_open_in_paraview_uses_current_local_selection(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Launch only the selected local dataset, not another root or Hub repo."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer import paraview_session  # noqa: PLC0415
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services import (  # noqa: PLC0415
+    from plaid.viewer import paraview_session
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
         ParaviewArtifactService,
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     monkeypatch.delenv("PARAVIEW_EXEC", raising=False)
     for name in ("first", "second"):
@@ -505,16 +505,16 @@ def test_local_sample_picker_has_number_input_before_slider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Use native steppers and a numeric maximum for local sample navigation."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     class SamplePickerParser(HTMLParser):
         """Collect the controls inside the local-only sample picker."""
@@ -631,7 +631,7 @@ def test_load_reader_series_uses_vtk_cgns_file_series_reader(
     )
     monkeypatch.setitem(sys.modules, "vtk", fake_vtk)
 
-    from plaid.viewer.trame_app.server import _load_reader  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import _load_reader
 
     reader = _load_reader(series_path)
 
@@ -655,7 +655,7 @@ def test_load_reader_series_uses_vtk_cgns_file_series_reader(
 
 def test_select_initial_dataset_id_prefers_configured_dataset() -> None:
     from plaid.viewer.trame_app.server import (
-        _select_initial_dataset_id,  # noqa: PLC0415
+        _select_initial_dataset_id,
     )
 
     assert _select_initial_dataset_id("b", ["a", "b"], ["org/repo"]) == "b"
@@ -666,7 +666,7 @@ def test_select_initial_dataset_id_prefers_configured_dataset() -> None:
 
 def test_select_initial_dataset_id_falls_back_to_existing_dataset() -> None:
     from plaid.viewer.trame_app.server import (
-        _select_initial_dataset_id,  # noqa: PLC0415
+        _select_initial_dataset_id,
     )
 
     assert _select_initial_dataset_id("missing", ["a", "b"], ["org/repo"]) == "a"
@@ -675,7 +675,7 @@ def test_select_initial_dataset_id_falls_back_to_existing_dataset() -> None:
 
 
 def test_update_view_skips_push_before_protocol_is_ready() -> None:
-    from plaid.viewer.trame_app.server import _update_view  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import _update_view
 
     calls: list[None] = []
     server = types.SimpleNamespace(protocol=None)
@@ -687,7 +687,7 @@ def test_update_view_skips_push_before_protocol_is_ready() -> None:
 
 
 def test_update_view_pushes_frame_when_protocol_is_ready() -> None:
-    from plaid.viewer.trame_app.server import _update_view  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import _update_view
 
     calls: list[None] = []
     server = types.SimpleNamespace(protocol=object())
@@ -703,14 +703,14 @@ def test_color_range_controls_follow_field_and_reject_invalid_limits(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Exercise the actual trame callbacks with successive field ranges."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
         ParaviewArtifactService,
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app import server as module  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as module
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -724,7 +724,7 @@ def test_color_range_controls_follow_field_and_reject_invalid_limits(
     class Reader:
         """Return a distinct field range on successive redraws."""
 
-        def GetOutput(self) -> None:  # noqa: N802
+        def GetOutput(self) -> None:
             """Represent the current reader output."""
 
     class Pipeline:
@@ -815,14 +815,14 @@ def test_color_range_ui_has_independent_limits_and_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Expose both editable values and independent mode selectors."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
         ParaviewArtifactService,
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -846,14 +846,14 @@ def test_iso_contour_switch_reaches_the_pipeline(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The Iso contour switch is shown and redraws the view with 9 bands."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
         ParaviewArtifactService,
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app import server as module  # noqa: PLC0415
+    from plaid.viewer.trame_app import server as module
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -864,7 +864,7 @@ def test_iso_contour_switch_reaches_the_pipeline(
     applied: list[object] = []
 
     class Reader:
-        def GetOutput(self) -> None:  # noqa: N802
+        def GetOutput(self) -> None:
             """Represent the current reader output."""
 
     class Pipeline:
@@ -912,15 +912,15 @@ def test_streaming_base_options_survive_initialisation_and_split_switch(
     tmp_path: Path,
 ) -> None:
     """A streamed dataset's metadata bases remain selectable before Next."""
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.models import DatasetDetail  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.models import DatasetDetail
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     repo_id = "test/force_asr"
     mesh_path = "Base_2_2/Zone/GridCoordinates/CoordinateX"
@@ -995,16 +995,16 @@ def test_time_step_change_discards_extracted_globals(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Switching time step drops stale Globals without re-extracting them."""
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     get_server = app.get_server
     monkeypatch.setattr(
@@ -1046,14 +1046,14 @@ def test_skrub_split_switch_clears_report_and_keeps_global_default(
     Args:
         tmp_path: Temporary directory for the viewer artifact cache.
     """
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services.paraview_artifact_service import (  # noqa: PLC0415
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services.paraview_artifact_service import (
         ParaviewArtifactService,
     )
-    from plaid.viewer.services.plaid_dataset_service import (  # noqa: PLC0415
+    from plaid.viewer.services.plaid_dataset_service import (
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     server = build_server(service, ParaviewArtifactService(service, tmp_path))
@@ -1093,16 +1093,16 @@ def _build_limited_server(
     Returns:
         The trame server and its dataset service.
     """
-    from trame import app  # noqa: PLC0415
+    from trame import app
 
-    import plaid.storage as storage  # noqa: PLC0415
-    from plaid.storage.common import reader  # noqa: PLC0415
-    from plaid.viewer.config import ViewerConfig  # noqa: PLC0415
-    from plaid.viewer.services import (  # noqa: PLC0415
+    import plaid.storage as storage
+    from plaid.storage.common import reader
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
         ParaviewArtifactService,
         PlaidDatasetService,
     )
-    from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import build_server
 
     for dataset in ("a/ds", "a/other", "b/ds"):
         (tmp_path / dataset / "data").mkdir(parents=True)
@@ -1138,7 +1138,7 @@ def test_root_lock_ignores_client_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Every root-level handler follows the configuration, not the state."""
-    from plaid.viewer import paraview_session  # noqa: PLC0415
+    from plaid.viewer import paraview_session
 
     monkeypatch.setattr(
         paraview_session,
@@ -1179,7 +1179,7 @@ def test_dataset_lock_ignores_client_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A pinned dataset is restored and no handler serves another one."""
-    from plaid.viewer import paraview_session  # noqa: PLC0415
+    from plaid.viewer import paraview_session
 
     launched: list[Path] = []
     monkeypatch.setattr(
@@ -1268,7 +1268,7 @@ def test_root_change_discards_running_globals_extraction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Globals read from the previous root are not shown for the new one."""
-    from trame.app import asynchronous  # noqa: PLC0415
+    from trame.app import asynchronous
 
     server, service = _build_limited_server(tmp_path, monkeypatch, "globals-root")
     tasks: list[object] = []

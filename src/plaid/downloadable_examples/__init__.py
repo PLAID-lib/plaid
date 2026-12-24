@@ -27,7 +27,7 @@ def _load_first_sample(repo_id: str, queue: Queue) -> None:
         split = next(iter(converterdict))
         hf_sample = next(iter(datasetdict[split]))
         queue.put(converterdict[split].sample_to_plaid(hf_sample))
-    except Exception:
+    except Exception:  # noqa: BLE001 - reported by the parent process
         queue.put(traceback.format_exc())
 
 

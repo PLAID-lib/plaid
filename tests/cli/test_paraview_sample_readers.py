@@ -39,9 +39,8 @@ def load_plugin(tmp_path):
             return lambda obj: obj
 
         decorators = SimpleNamespace(
-            **{
-                name: decorator
-                for name in (
+            **dict.fromkeys(
+                (
                     "reader",
                     "source",
                     "filter",
@@ -54,8 +53,9 @@ def load_plugin(tmp_path):
                     "input",
                     "datatype",
                     "dataarrayselection",
-                )
-            }
+                ),
+                decorator,
+            )
         )
 
         def filechooser(extensions, file_description):
@@ -675,7 +675,7 @@ def vtk_messages():
     messages = []
 
     class OutputWindow(vtk.vtkOutputWindow):
-        def DisplayErrorText(self, text):  # noqa: N802
+        def DisplayErrorText(self, text):
             messages.append(text)
 
     default, window = vtk.vtkOutputWindow.GetInstance(), OutputWindow()

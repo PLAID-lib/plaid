@@ -111,6 +111,7 @@ def load_problem_definitions_from_disk(
                     ) from exc
                 pb_defs[p.stem] = pb_def
         return pb_defs
+    return None
 
 
 def load_constants_from_disk(
@@ -268,8 +269,7 @@ def load_problem_definitions_from_hub(
             allow_patterns=["problem_definitions/"],
             local_dir=temp_folder,
         )
-        pb_defs = load_problem_definitions_from_disk(temp_folder)
-    return pb_defs
+        return load_problem_definitions_from_disk(temp_folder)
 
 
 def load_metadata_from_hub(

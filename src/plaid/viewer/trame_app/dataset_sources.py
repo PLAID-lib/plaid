@@ -113,7 +113,7 @@ def register_dataset_sources(
                 for entry in dataset_service.list_datasets()
                 if entry.dataset_id == dataset_id and not entry.is_streaming
             )
-            from plaid.viewer.paraview_session import (  # noqa: PLC0415
+            from plaid.viewer.paraview_session import (
                 open_dataset_in_paraview,
             )
 
@@ -130,7 +130,7 @@ def register_dataset_sources(
                 )
             else:
                 state.paraview_status = f"Cannot open ParaView: {exc}"
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Failed to open dataset in ParaView")
             state.paraview_status = f"Cannot open ParaView: {exc}"
         else:

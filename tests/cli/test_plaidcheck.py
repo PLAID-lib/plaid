@@ -288,7 +288,7 @@ class _FakeSampleForCheck:
         """Return configured global names."""
         return self._global_names
 
-    def get_feature_by_path(self, path: str) -> Any:  # noqa: ARG002
+    def get_feature_by_path(self, path: str) -> Any:
         """Return configured global value.
 
         Args:
@@ -1029,7 +1029,7 @@ def test_check_dataset_problem_definition_checks_first_sample_feature_keys(
 
     monkeypatch.setattr(
         plaidcheck, "load_infos_from_disk", lambda _: _infos({"train": 2})
-    )  # noqa: ARG005
+    )
     monkeypatch.setattr(
         plaidcheck,
         "load_metadata_from_disk",

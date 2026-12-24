@@ -57,7 +57,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
     Returns:
         The panel's values, and the function that drops the extracted Globals.
     """
-    from trame.app import asynchronous  # noqa: PLC0415
+    from trame.app import asynchronous
 
     state, ctrl = server.state, server.controller
     explorer = _GlobalsExplorer()
@@ -76,7 +76,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
 
     @ctrl.add("on_server_bind")
     def _bind_csv_route(wslink_server: Any) -> None:
-        from aiohttp import web  # noqa: PLC0415
+        from aiohttp import web
 
         async def _csv(request: Any) -> Any:
             export = csv_exports.get(request.match_info["name"])
@@ -140,7 +140,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
         Returns:
             Relative download URL, unique per extraction and selection.
         """
-        from plaid.viewer.global_plots import iter_globals_csv  # noqa: PLC0415
+        from plaid.viewer.global_plots import iter_globals_csv
 
         prepared = explorer.prepared_globals
         rows = None if selected is None else set(selected)
@@ -212,7 +212,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
         Wide datasets take tens of seconds to read; running in a worker
         thread keeps the interface responsive and lets it display progress.
         """
-        from plaid.viewer.global_plots import prepare_globals  # noqa: PLC0415
+        from plaid.viewer.global_plots import prepare_globals
 
         root = dataset_service.datasets_root
         loop = asyncio.get_running_loop()
@@ -300,7 +300,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
         dataset_id: str, title: str, per_split: bool
     ) -> None:
         """Write the skrub report in a worker thread and publish its link."""
-        from plaid.viewer.global_plots import globals_dataframe  # noqa: PLC0415
+        from plaid.viewer.global_plots import globals_dataframe
 
         prepared = explorer.prepared_globals
         if prepared is None:  # pragma: no cover - guarded by the button
@@ -505,7 +505,7 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
         if explorer.prepared_globals is None:
             state.explore_has_plot = False
             return
-        from plaid.viewer.global_plots import build_globals_figure  # noqa: PLC0415
+        from plaid.viewer.global_plots import build_globals_figure
 
         splits = list(state.explore_splits or [])
         blocker = _plot_blocker(

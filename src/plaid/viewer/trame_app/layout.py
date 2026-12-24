@@ -20,11 +20,11 @@ def build_layout(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     Returns:
         The Plotly widget of the Globals panel.
     """
-    from trame.ui.vuetify3 import SinglePageWithDrawerLayout  # noqa: PLC0415
-    from trame.widgets import html  # noqa: PLC0415
-    from trame.widgets import plotly as plotly_widgets  # noqa: PLC0415
-    from trame.widgets import vtk as vtk_widgets  # noqa: PLC0415
-    from trame.widgets import vuetify3 as v3  # noqa: PLC0415
+    from trame.ui.vuetify3 import SinglePageWithDrawerLayout
+    from trame.widgets import html
+    from trame.widgets import plotly as plotly_widgets
+    from trame.widgets import vtk as vtk_widgets
+    from trame.widgets import vuetify3 as v3
 
     ctrl = server.controller
 

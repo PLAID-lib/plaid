@@ -68,14 +68,14 @@ class ZarrBackend:
         verbose: bool = False,
         worker_initializer: Callable[[], None] | None = None,
     ) -> Any:
-        kwargs: dict[str, Any] = dict(
-            output_folder=output_folder,
-            generators=generators,
-            variable_schema=variable_schema,
-            gen_kwargs=gen_kwargs,
-            num_proc=num_proc,
-            verbose=verbose,
-        )
+        kwargs: dict[str, Any] = {
+            "output_folder": output_folder,
+            "generators": generators,
+            "variable_schema": variable_schema,
+            "gen_kwargs": gen_kwargs,
+            "num_proc": num_proc,
+            "verbose": verbose,
+        }
         if worker_initializer is not None:  # pragma: no cover
             kwargs["worker_initializer"] = worker_initializer
         return generate_datasetdict_to_disk(**kwargs)

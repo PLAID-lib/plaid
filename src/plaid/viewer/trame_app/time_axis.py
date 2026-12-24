@@ -31,7 +31,7 @@ def register_time_axis(
             sample loader updates this same dictionary in place.
         apply_pipeline: Redraws the view.
     """
-    from trame.app import asynchronous  # noqa: PLC0415
+    from trame.app import asynchronous
 
     state, ctrl = server.state, server.controller
     # Background task handle for the time-series playback loop (see

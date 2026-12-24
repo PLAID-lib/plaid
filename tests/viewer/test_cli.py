@@ -110,7 +110,7 @@ def test_main_wires_services_without_starting_real_runtime(
         def start(self, *, host: str, port: int, open_browser: bool) -> None:
             calls.append(("start", (host, port, open_browser)))
 
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002, ANN001, ANN002
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "plaid.viewer.trame_app.server" and "_reroute_c_stderr" in fromlist:
             return type(
                 "ServerModule",

@@ -106,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     # ``Mismatch in number of children and child IDs read``. Python's
     # ``sys.stderr`` is preserved so tracebacks and the logger keep
     # working. See ``_reroute_c_stderr`` for the details.
-    from plaid.viewer.trame_app.server import (  # noqa: PLC0415
+    from plaid.viewer.trame_app.server import (
         _reroute_c_stderr,
     )
 
@@ -145,7 +145,7 @@ def main(argv: list[str] | None = None) -> int:
         artifact_service = ParaviewArtifactService(dataset_service, cache.path)
 
         # Deferred import so ``--help`` works without trame installed.
-        from plaid.viewer.trame_app.server import build_server  # noqa: PLC0415
+        from plaid.viewer.trame_app.server import build_server
 
         server = build_server(dataset_service, artifact_service)
         server.start(host=args.host, port=args.port, open_browser=False)

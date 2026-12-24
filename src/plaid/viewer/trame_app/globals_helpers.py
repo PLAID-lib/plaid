@@ -125,7 +125,7 @@ async def _stream_csv(request: Any, chunks: Any, filename: str) -> Any:
     Returns:
         The completed ``aiohttp.web.StreamResponse``.
     """
-    from aiohttp import web  # noqa: PLC0415
+    from aiohttp import web
 
     response = web.StreamResponse(
         headers={
@@ -191,13 +191,13 @@ def _globals_table_report(dataframe: Any, title: str) -> Any:
     Returns:
         A ``skrub.TableReport``.
     """
-    import matplotlib  # noqa: PLC0415
+    import matplotlib
 
     # skrub draws its plots with pyplot in a worker thread: GUI backends such
     # as TkAgg are not thread-safe and abort the process when their figures
     # are collected, so render off-screen.
     matplotlib.use("Agg")
-    from skrub import TableReport  # noqa: PLC0415
+    from skrub import TableReport
 
     shown = dataframe.shape[1] - 2  # Excluding split and sample_id.
     return TableReport(
@@ -279,7 +279,7 @@ def _write_split_reports(dataframe: Any, path: Path, title: str) -> None:
     Returns:
         None.
     """
-    import html  # noqa: PLC0415
+    import html
 
     snippets = [
         _globals_table_report(
