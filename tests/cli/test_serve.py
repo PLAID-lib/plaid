@@ -9,6 +9,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Generator
@@ -643,6 +644,10 @@ def test_only_clients_that_stop_reading_are_cut(monkeypatch, reads):
     client, server_side = socket.socketpair()
     with client, server_side:
         client.settimeout(10)
+        if sys.platform == "darwin":
+            # The default buffers of 8 KiB make the client too slow for the limit.
+            server_side.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 200_000)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 200_000)
         client.sendall(b"POST /infos HTTP/1.0\r\nHost: localhost\r\n\r\n")
         server = SimpleNamespace(context=ServeContext(), allowed_hosts={"localhost"})
         handler = threading.Thread(
@@ -1386,12 +1391,19 @@ def test_dataset_version_of_an_invalid_path():
     assert serve._dataset_version("nul\0byte") is None
 
 
+@pytest.fixture
+def short_tmp_path() -> Generator[Path, None, None]:
+    """Temporary folder with a short path, also on macOS."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as folder:
+        yield Path(folder)
+
+
 @pytest.mark.skipif(
     sys.platform == "win32", reason="Windows cannot replace a dataset being read"
 )
-def test_concurrent_requests_get_one_version(tmp_path):
+def test_concurrent_requests_get_one_version(short_tmp_path):
     """Threads reading during replacements get whole samples of one version."""
-    path = tmp_path / "data"
+    path = short_tmp_path / "data"
     _write_dataset(path, "cgns", 2.0)
     context = ServeContext(default_dataset_uri=str(path))
     stop = threading.Event()
