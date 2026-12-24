@@ -183,6 +183,47 @@ def _merge_cgns_types(merged: dict[str, str], cgns_types: dict[str, str]) -> Non
             )
 
 
+def rebuild_time_nodes(base: str, time: float) -> dict[str, np.ndarray]:
+    """Build the ``Time`` nodes of a base, which are not stored but set when reading.
+
+    Args:
+        base: Name of the base.
+        time: Time of the tree.
+
+    Returns:
+        dict[str, np.ndarray]: Mapping of flattened CGNS paths to values.
+    """
+    return {
+        f"{base}/Time": np.array([1], dtype=np.int32),
+        f"{base}/Time/IterationValues": np.array([1], dtype=np.int32),
+        f"{base}/Time/TimeValues": np.array([time], dtype=np.float64),
+    }
+
+
+def _check_time_node(path: str, value: Any, time: float) -> None:
+    """Refuse a node of ``<Base>/Time`` that reading would change or lose.
+
+    A missing value is accepted, and so is another dtype or shape of the same value.
+    """
+    rebuilt = rebuild_time_nodes(path.split("/", 1)[0], time).get(path)
+    if rebuilt is None:
+        reason = "would be lost"
+    else:
+        if value is None:
+            return
+        actual = np.ravel(value)
+        # A time stored in single precision differs from the same one in double
+        dtype = actual.dtype if actual.dtype.kind == "f" else rebuilt.dtype
+        if np.array_equal(actual, rebuilt.astype(dtype)):
+            return
+        reason = f"has value {value}, but would be read as {rebuilt}"
+    raise ValueError(
+        f"'{path}' {reason} at time {time}: only the 'cgns' backend stores the 'Time' "
+        "node of a base. Use this backend, or store the data under another name, for "
+        "example with `Sample.add_global`."
+    )
+
+
 def build_sample_dict(
     sample: Sample,
 ) -> tuple[dict[str, Any], set[str], dict[str, str]]:
@@ -224,7 +265,8 @@ def build_sample_dict(
           rebuilt when reading.
 
     Raises:
-        ValueError: If a path ends with the reserved suffix "_times", if a feature
+        ValueError: If a node of ``<Base>/Time`` would be changed or lost when reading,
+            if a path ends with the reserved suffix "_times", if a feature
             changes CGNS type, dtype or leading dimensions between times, or if a text has a NUL
             character before its end, is not UTF-8 or is an array of several strings.
     """
@@ -237,11 +279,11 @@ def build_sample_dict(
         flat, cgns_types = flatten_cgns_tree(tree)
         sample_flat_trees[time] = flat
 
-        all_paths.update(
-            k
-            for k in flat
-            if k.split("/")[1:2] != ["Time"] and k != "CGNSLibraryVersion"
-        )
+        for path, value in flat.items():
+            if path.split("/")[1:2] == ["Time"]:
+                _check_time_node(path, value, time)
+            elif path != "CGNSLibraryVersion":
+                all_paths.add(path)
 
         _merge_cgns_types(sample_cgns_types, cgns_types)
 

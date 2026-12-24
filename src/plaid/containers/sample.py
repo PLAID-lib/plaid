@@ -1534,8 +1534,18 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             `get_global(name).tobytes().decode()` gives it back.
             CGNS has no boolean type: a boolean scalar is stored as an integer. A
             boolean array is kept as is, but `save_to_dir` refuses it.
+
+        Raises:
+            ValueError: If ``name`` is not a valid CGNS name, or is "Time", which is the
+                node that holds the time of the "Global" base.
         """
         _check_names(name)
+        if name == "Time":
+            raise ValueError(
+                "a global cannot be named 'Time': this node holds the time of the "
+                "'Global' base. Use another name, or the `time` argument to set the "
+                "time step."
+            )
         base_names = self.get_base_names(time=time)
         if "Global" in base_names:
             base_node = self.get_base("Global", time=time)

@@ -15,6 +15,7 @@ from plaid.utils.cgns_helper import unflatten_cgns_tree
 from .preprocessor import (
     DATA_ARRAY_TYPES,
     build_sample_dict,
+    rebuild_time_nodes,
     select_stored_features,
 )
 
@@ -255,10 +256,7 @@ def flat_dict_to_sample_dict(
         bases = {k.split("/", 1)[0] for k in tree}
 
         for base in bases:
-            time_base = f"{base}/Time"
-            tree[time_base] = np.array([1], dtype=np.int32)
-            tree[f"{time_base}/IterationValues"] = np.array([1], dtype=np.int32)
-            tree[f"{time_base}/TimeValues"] = np.array([time], dtype=np.float64)
+            tree.update(rebuild_time_nodes(base, time))
 
         tree["CGNSLibraryVersion"] = np.array([4.0], dtype=np.float32)
 
