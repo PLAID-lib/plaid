@@ -1313,13 +1313,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         # get_base will look for default base and time
         base_node = self.get_base(base, time)
         if base_node is None:
-            # logger.warning(f"No base with name {base} in this tree")
             return None
 
         # _zone_attribution will look for default base
         zone = self.resolve_zone(zone, base, time)
         if zone is None:
-            # logger.warning(f"No zone with name {zone} in this base ({base})")
             return None
 
         return CGU.getNodeByPath(base_node, zone)
@@ -1396,12 +1394,6 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
         for path in ZSRPaths:
             ZSRNode = _get_node(zone_node, path)
-            # fnpath = CGU.getPathsByTypeList(
-            #     ZSRNode, ["ZoneSubRegion_t", "FamilyName_t"]
-            # )
-            # if fnpath:
-            #     fn = CGU.getNodeByPath(ZSRNode, fnpath[0])
-            #     familyName = CGU.getValueAsString(fn)
             indices = _read_index(ZSRNode, dim, order)
             if len(indices) == 0:
                 continue

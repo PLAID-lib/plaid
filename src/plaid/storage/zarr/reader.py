@@ -111,9 +111,7 @@ class ZarrDataset:
         """
         zarr_sample = self.zarr_group[f"sample_{idx:09d}"]
         assert isinstance(zarr_sample, zarr.Group)
-        return {
-            self.feature_path(key): zarr_sample[key] for key in zarr_sample.array_keys()
-        }
+        return {self.feature_path(key): arr for key, arr in zarr_sample.arrays()}
 
     def __len__(self) -> int:
         """Get the number of samples in the dataset.

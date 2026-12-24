@@ -33,6 +33,7 @@ from plaid.storage.hf_datasets import HFBackend
 from plaid.storage.hf_datasets.writer import _compute_num_shards
 from plaid.storage.registry import get_backend
 from plaid.storage.writer import _SampleFuncGenerator
+from plaid.storage.zarr.bridge import to_var_sample_dict
 from plaid.utils.cgns_helper import compare_cgns_trees
 
 BACKENDS = ["cgns", "zarr", "hf_datasets"]
@@ -1135,3 +1136,20 @@ def test_preprocess_keeps_constants_after_empty_shard():
     actual = preprocess(generators, {"train": {"shards_ids": [[], [0, 1]]}})
 
     np.testing.assert_equal(actual, expected)
+
+
+@pytest.mark.parametrize("local", [True, False])
+def test_zarr_reads_only_the_requested_features(tmp_path, monkeypatch, local):
+    """Other arrays are not opened from a local store: it is slow with many fields."""
+    root = zarr.open_group(tmp_path / "train" if local else zarr.storage.MemoryStore())
+    sample = root.create_group("sample_000000000")
+    for name in ("a", "b", "c"):
+        sample.create_array(name, data=np.full(2, ord(name)))
+    dataset = zarr_reader.ZarrDataset(root, tmp_path)
+    if local:
+        monkeypatch.delattr(zarr.Group, "array_keys")
+
+    read = to_var_sample_dict(dataset, 0, ["b", "missing"])
+    assert list(read) == ["b"]
+    np.testing.assert_array_equal(read["b"], [98, 98])
+    assert set(to_var_sample_dict(dataset, 0, None)) == {"a", "b", "c"}

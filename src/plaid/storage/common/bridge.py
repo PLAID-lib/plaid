@@ -216,7 +216,6 @@ def flat_dict_to_sample_dict(
     for (_path_t, times_struc), (path_v, val) in zip(
         row_tim.items(), row_val.items(), strict=True
     ):
-        # assert _path_t == path_v, "did you forget to specify the features arg?"
         if times_struc is None:
             assert val is None
             if cgns_types[path_v] not in DATA_ARRAY_TYPES:

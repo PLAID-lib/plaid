@@ -261,28 +261,6 @@ def _is_branch_without_data(sample: Any, path: str) -> bool:
     return node[1] is None and bool(node[2])
 
 
-def _is_branch_without_data_in_mapping(
-    feature_name: str,
-    value: Any,
-    feat_map: dict[str, Any],
-) -> bool:
-    """Return True when a dict-based feature entry represents a branch node.
-
-    Args:
-        feature_name: Feature path/key currently inspected.
-        value: Feature value currently inspected.
-        feat_map: Mapping of feature names to values for a given sample/time.
-
-    Returns:
-        bool: True when current entry is a branch with no direct data and
-            child entries exist in `feat_map`.
-    """
-    if value is not None:
-        return False
-    prefix = f"{feature_name}/"
-    return any(name.startswith(prefix) for name in feat_map)
-
-
 def _is_transposed_zone(value: Any) -> bool:
     """Return True for the value of a structured zone stored transposed.
 

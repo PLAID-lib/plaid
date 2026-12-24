@@ -16,7 +16,6 @@ from plaid.cli.plaidcheck import (
     _check_problem_definition_first_sample_feature_keys,
     _check_problem_definition_sample_features,
     _is_branch_without_data,
-    _is_branch_without_data_in_mapping,
     check_dataset,
     main,
 )
@@ -229,27 +228,6 @@ def test_is_branch_without_data_false_for_none_leaf(monkeypatch) -> None:
 
     assert not _is_branch_without_data(_FakeSample(), "Global/Leaf")
     assert _check_numeric_content(None) == "value is None"
-
-
-def test_is_branch_without_data_in_mapping_true_for_branch_entry() -> None:
-    """Dict-based branch entry with None data should be skipped in B-path checks."""
-    feat_map = {
-        "Global": None,
-        "Global/ParamA": 1.0,
-        "Global/ParamB": 2.0,
-    }
-
-    assert _is_branch_without_data_in_mapping("Global", None, feat_map)
-
-
-def test_is_branch_without_data_in_mapping_false_for_leaf_none() -> None:
-    """Dict-based leaf None entry should still be checked and reported."""
-    feat_map = {
-        "Global/Leaf": None,
-        "Global/Other": 1.0,
-    }
-
-    assert not _is_branch_without_data_in_mapping("Global/Leaf", None, feat_map)
 
 
 def _make_minimal_layout(root: Path) -> Path:
@@ -581,11 +559,6 @@ def test_is_branch_without_data_false_variants(monkeypatch) -> None:
         plaidcheck.CGU, "getNodeByPath", lambda _tree, _path: ["X", None]
     )
     assert not _is_branch_without_data(_SampleWithTree(), "any")
-
-
-def test_is_branch_without_data_in_mapping_false_when_value_present() -> None:
-    """Mapping helper should immediately reject non-None entries."""
-    assert not _is_branch_without_data_in_mapping("Global", 1.0, {"Global/Child": 2.0})
 
 
 def test_check_dataset_loader_failures_and_header_validations(

@@ -96,8 +96,6 @@ def infer_dtype(value: Any) -> dict[str, int | str]:
         else:  # pragma: no cover
             raise ValueError(f"Unrecognized scalar dtype: {dtype}")
         return {"dtype": dt, "ndim": arr.ndim}
-        # arr = np.array(value)
-        # return {"dtype": str(arr.dtype), "ndim": arr.ndim}
 
     raise TypeError(f"Unsupported type: {type(value)}")  # pragma: no cover
 
@@ -872,11 +870,6 @@ def preprocess(
         split_name: sorted(list(cst.keys()))
         for split_name, cst in split_flat_cst.items()
     }
-    # var_features = [path for path in var_features if not path.endswith("_times")]
-    # cst_features_by_split = {
-    #     split: [path for path in cst_features if not path.endswith("_times")]
-    #     for split, cst_features in cst_features_by_split.items()
-    # }
 
     def _build_schema(feature_list: list[str], split_flat_cst=None) -> dict:
         schema = {}

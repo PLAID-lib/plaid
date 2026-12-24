@@ -291,8 +291,6 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         if out_info.Has(executive.UPDATE_TIME_STEP()):
             requested_time = float(out_info.Get(executive.UPDATE_TIME_STEP()))
         else:
-            # values = self.GetTimestepValues()
-            # requested_time = float(values[0]) if values else 0.0
             requested_time = 0.0
 
         try:
@@ -731,8 +729,6 @@ class PlaidProcess(VTKPythonAlgorithmBase):
         if out_info.Has(executive.UPDATE_TIME_STEP()):
             requested_time = float(out_info.Get(executive.UPDATE_TIME_STEP()))
         else:
-            # values = self.GetTimestepValues()
-            # requested_time = float(values[0]) if values else 0.0
             requested_time = 0.0
 
         if self._sample_cache is None:

@@ -4,9 +4,11 @@ This module provides utility functions for bridging between PLAID samples and Za
 It includes functions for key transformation and sample data conversion.
 """
 
+import os
 from typing import Any
 
 import numpy as np
+from zarr.storage import LocalStore
 
 from plaid.storage.common.bridge import decode_strings, flatten_path
 
@@ -30,24 +32,26 @@ def to_var_sample_dict(
         dict[str, Any]: Dictionary of variable features for the sample.
     """
     zarr_sample = zarr_dataset.zarr_group[f"sample_{idx:09d}"]
-    array_keys = list(zarr_sample.array_keys())
-    array_key_set = set(array_keys)
     if features is None:
-        features = [zarr_dataset.feature_path(key) for key in array_keys]
-
-    flattened = {feat: flatten_path(feat) for feat in features}
-    # missing = set(flattened.values()) - set(zarr_sample.array_keys())
-    # if missing:  # pragma: no cover
-    #     raise KeyError(f"Missing features in sample {idx}: {sorted(missing)}")
+        arrays = {
+            zarr_dataset.feature_path(key): arr for key, arr in zarr_sample.arrays()
+        }
+    else:
+        if isinstance(zarr_sample.store, LocalStore):
+            # Much faster than ``array_keys``, which opens every array of the sample.
+            keys = set(os.listdir(zarr_sample.store.root / zarr_sample.path))
+        else:
+            keys = set(zarr_sample.array_keys())
+        arrays = {
+            feat: zarr_sample[key]
+            for feat in features
+            if (key := flatten_path(feat)) in keys
+        }
 
     indexers = indexers or {}
     out = {}
 
-    for feat, flat_feat in flattened.items():
-        if flat_feat not in array_key_set:
-            continue
-
-        arr = zarr_sample[flat_feat]
+    for feat, arr in arrays.items():
         if feat in indexers:
             out[feat] = _decode(_apply_indexer(arr, indexers[feat], feat))
         else:
