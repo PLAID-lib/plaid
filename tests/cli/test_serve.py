@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import shutil
 import signal
 import socket
 import subprocess
@@ -498,6 +499,35 @@ def test_unavailable_datasets_give_the_same_error(
 
     assert (status, payload) == (400, {"error": "Dataset is not available"})
     assert context.stores == {}
+
+
+@pytest.mark.parametrize("route", ["/infos", "/samples"])
+def test_root_serves_only_the_datasets_it_contains(tmp_path, route):
+    """The same readable dataset is served inside the root, and refused outside it."""
+    root = tmp_path / "root"
+    for parent in (root, tmp_path / "outside", tmp_path / "root-sibling"):
+        shutil.copytree(DATASETS / "dataset_cgns", parent / "dataset")
+    (root / "outer_link").symlink_to(tmp_path / "outside")
+
+    def post(port, requested):
+        payload = {"dataset": str(requested), "split": "train", "sample_ids": [0]}
+        return _post_json(f"127.0.0.1:{port}", route, payload)
+
+    context = ServeContext(dataset_root=str(root))
+    with _running(_ServeHTTPServer(("127.0.0.1", _free_port()), context)) as port:
+        for requested in ("dataset", root / "dataset"):
+            assert post(port, requested)[0] == 200, requested
+        for requested in (
+            "../outside/dataset",
+            tmp_path / "outside" / "dataset",
+            "outer_link/dataset",
+            "../root-sibling/dataset",
+            tmp_path / "root-sibling" / "dataset",
+        ):
+            assert post(port, requested) == (
+                400,
+                {"error": "Dataset is not available"},
+            ), requested
 
 
 @pytest.mark.parametrize("name", ["dataset_cgns", "dataset_hf"])
