@@ -126,14 +126,11 @@ uv run ruff --config ruff.toml format .           # auto-format code
 ```
 
 The same workflow runs [**Pyright**](https://microsoft.github.io/pyright/) at a
-pinned version. Known errors are counted per file and rule in
-`.github/scripts/pyright_baseline.json`, and a pull request must not add any. Use
-Python 3.12, as the CI does:
+pinned version, and fails on any error. Use Python 3.12, as the CI does:
 
 ```bash
 uv sync --extra viewer
-uv run python .github/scripts/check_types.py            # list the new errors
-uv run python .github/scripts/check_types.py --update   # after fixing known errors
+uvx pyright@1.1.414 --pythonpath .venv/bin/python --level error
 ```
 
 ## 7. Setting up pre-commit

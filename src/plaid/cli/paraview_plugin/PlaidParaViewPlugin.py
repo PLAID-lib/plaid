@@ -14,7 +14,7 @@ from urllib import error, request
 
 import numpy as np
 import vtk
-from paraview.util.vtkAlgorithm import (
+from paraview.util.vtkAlgorithm import (  # pyright: ignore[reportMissingImports]
     VTKPythonAlgorithmBase,
     smdomain,
     smhint,
@@ -301,7 +301,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
             report_error(exc)
             return 0
 
-        if sample_data == "None":
+        if sample_data is None:
             return 1
 
         requested_time = find_closest_numpy(
@@ -600,7 +600,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
             outputType="vtkUnstructuredGrid",
         )
         self._timestep_values_cache: list[float] | None = None
-        self._sample_cache = None
+        self._sample_cache: Optional[dict] = None
         self.host: str = plaid_process_server_default_host
         self.port_nb: int = plaid_process_server_default_port
         self.process_op: str = ""
@@ -744,7 +744,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
         sample_data = self._sample_cache
 
-        if sample_data == "None":
+        if sample_data is None:
             return 1
 
         requested_time = find_closest_numpy(
@@ -772,10 +772,10 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
         self.GetSampleData(input_data)
 
-        if len(self._timestep_values_cache) == 0:
+        time_steps = self._timestep_values_cache
+        if not time_steps:
             return 1
 
-        time_steps = self._timestep_values_cache
         out_info.Remove(executive.TIME_STEPS())
         out_info.Remove(executive.TIME_RANGE())
 
@@ -874,7 +874,7 @@ class PlaidSingleSampleReaderBase(VTKPythonAlgorithmBase):
             info.Append(executive.TIME_RANGE(), times[-1])
         return 1
 
-    def _get_requested_output(self, info):
+    def _get_requested_output(self, info) -> tuple[Any, Optional[float]]:
         """Return the selected VTK object and time for pipeline information.
 
         Args:
@@ -1053,17 +1053,19 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
             columns.append(column)
             table.AddColumn(column)
         with h5py.File(str(path), "r") as stream:
-            if "Global" not in stream:
+            global_base = stream.get("Global")
+            if not isinstance(global_base, h5py.Group):
                 return table
-            for name, node in sorted(stream["Global"].items()):
+            for name, node in sorted(global_base.items()):
                 if not isinstance(node, h5py.Group):
                     continue
                 label = node.attrs.get("label", b"")
                 if isinstance(label, bytes):
                     label = label.decode("ascii")
-                if label != "DataArray_t" or " data" not in node:
+                data = node.get(" data")
+                if label != "DataArray_t" or not isinstance(data, h5py.Dataset):
                     continue
-                values = np.asarray(node[" data"][()])
+                values = np.asarray(data[()])
                 kind = node.attrs.get("type", b"")
                 if isinstance(kind, bytes):
                     kind = kind.decode("ascii")
@@ -1150,7 +1152,10 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
         """
         reader = vtk.vtkCGNSReader()
         errors = []
-        reader.AddObserver("ErrorEvent", lambda *_args: errors.append(True))
+        reader.AddObserver(
+            "ErrorEvent",  # pyright: ignore[reportArgumentType]
+            lambda *_args: errors.append(True),
+        )
         reader.SetFileName(str(path))
         reader.UpdateInformation()
         if time_value is not None and not errors:
@@ -1286,9 +1291,9 @@ try:
             super().__init__(
                 nInputPorts=0, nOutputPorts=1, outputType="vtkUnstructuredGrid"
             )
-            self._filename: Optional[str] = ""
-            self.datasetdict_cache = None
-            self.converterdict_cache = None
+            self._filename: str = ""
+            self.datasetdict_cache: Optional[dict[str, Any]] = None
+            self.converterdict_cache: Optional[dict[str, Any]] = None
 
         def _CleanCache(self):
             super()._CleanCache()
@@ -1378,17 +1383,19 @@ try:
 
         def GetSampleData(self) -> dict[float, list]:
             """Fetch sample data for the currently selected split and sample ID from disk, with caching."""
-            if self._sample_cache is None:
+            sample_data = self._sample_cache
+            if sample_data is None:
                 self._CheckSelection()
-                if self.datasetdict_cache is None:
+                if self.datasetdict_cache is None or self.converterdict_cache is None:
                     self.datasetdict_cache, self.converterdict_cache = init_from_disk(
                         self._filename
                     )
 
-                self._sample_cache = self.converterdict_cache[
-                    self._selected_split
-                ].to_plaid(self.datasetdict_cache[self._selected_split], self.sample_id)
-            return self._sample_cache.data
+                sample = self.converterdict_cache[self._selected_split].to_plaid(
+                    self.datasetdict_cache[self._selected_split], self.sample_id
+                )
+                sample_data = self._sample_cache = sample.data
+            return sample_data
 
     print_debug("Reader PlaidSampleReader Loaded")
 except ImportError as exc:

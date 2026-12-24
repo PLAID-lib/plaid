@@ -45,7 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (tests) run the test suite in parallel with `pytest-xdist` in CI and in the pytest hook, which runs at pre-push instead of pre-commit. Existing clones must sync the development environment and run `pre-commit install` again.
 - (typing) ship `py.typed`, so that type checkers use the annotations of plaid.
 - (typing) `Sample.get_nodes`, `get_elements`, `get_nodal_tags` and `get_element_tags` are annotated with `np.ndarray`.
-- (CI) the lint workflow runs pyright and blocks new errors, and ruff also checks the `B`, `UP` and `SIM` rules.
+- (CI) the lint workflow runs pyright and fails on any error, and ruff also checks the `B`, `UP` and `SIM` rules.
 
 ### Fixed
 

@@ -746,7 +746,7 @@ def check_dataset(
                     zone_names = sample.get_zone_names(base=base, time=time)
                     for zone in zone_names:
                         zone_node = sample.get_zone(zone, base=base, time=time)
-                        if _is_transposed_zone(zone_node[1]):
+                        if zone_node is not None and _is_transposed_zone(zone_node[1]):
                             report.add(
                                 "warning",
                                 "TRANSPOSED_ZONE",

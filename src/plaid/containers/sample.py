@@ -24,12 +24,13 @@ from pydantic import Field as PydanticField
 from ..constants import CGNS_FIELD_LOCATIONS
 from ..types import Array, CGNSNode
 from ..types.cgns_types import CGNSTree
-from ..types.common import ScalarOrArrayOrStr
+from ..types.common import FArray, IArray, ScalarOrArrayOrStr
 from ..utils import cgns_helper as CGH
 from .managers.default_manager import DefaultManager
 from .utils import (
     _ELEMENT_SIZES,
     _check_names,
+    _get_node,
     _read_grid_location,
     _read_index,
     _split_mixed_section,
@@ -100,7 +101,7 @@ def _get_solution_nodes(zone_node: CGNSNode, location: str) -> list[CGNSNode]:
     for path in CGU.getPathsByTypeSet(
         zone_node, [CGK.FlowSolution_ts, CGK.UserDefinedData_ts]
     ):
-        node = CGU.getNodeByPath(zone_node, path)
+        node = _get_node(zone_node, path)
         # Muscat stores the location of integration point data in a descriptor.
         descriptor = CGU.hasChildName(node, "gridlocation")
         if descriptor is not None:
@@ -176,12 +177,12 @@ def _set_time_values(base_node: CGNSNode, time: float, read_only: bool = False) 
         read_only (bool, optional): Whether created arrays are marked read-only.
             Defaults to False.
     """
-    time_node = CGU.getNodeByPath(base_node, "Time")
+    time_node: CGNSNode | None = CGU.getNodeByPath(base_node, "Time")
     if time_node is None:
         time_node = CGL.newBaseIterativeData(base_node, "Time", 1)
         for node in [time_node, *time_node[__CHILDREN__]]:  # incl. IterationValues
             node[__VALUE__].setflags(write=not read_only)
-    values_node = CGU.getNodeByPath(time_node, "TimeValues")
+    values_node: CGNSNode | None = CGU.getNodeByPath(time_node, "TimeValues")
     if values_node is None:
         values_node = CGU.newNode("TimeValues", None, [], CGK.DataArray_ts, time_node)
     elif np.array_equal(values_node[__VALUE__], [time]):
@@ -220,6 +221,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if self.defaults is None:
             self.defaults = DefaultManager(self)
         return self
+
+    @property
+    def _manager(self) -> DefaultManager:
+        """The default manager, always set once the sample is initialized."""
+        assert self.defaults is not None
+        return self.defaults
 
     def copy(self) -> Self:  # pyright: ignore[reportIncompatibleMethodOverride]
         """Create a deep copy of the current `Sample` instance.
@@ -667,7 +674,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Args:
             time (float): The time to set as the default active time.
         """
-        self.defaults.set_default_time(time)
+        self._manager.set_default_time(time)
 
     def set_default_base(self, base: str, time: float | None = None) -> None:
         """Set the default active base. Calls the DefaultManager to set the default base.
@@ -676,7 +683,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             base (str): The base name to set as the default active base.
             time (float, optional): The time at which to set the default base. Defaults to None.
         """
-        self.defaults.set_default_base(base, time=time)
+        self._manager.set_default_base(base, time=time)
 
     def get_default_base(self) -> str | None:
         """Get the default active base. Calls the DefaultManager to get the default base.
@@ -685,7 +692,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             Optional[str]: The default active base name, or ``None`` if no default
             base has been set.
         """
-        return self.defaults.get_default_base()
+        return self._manager.get_default_base()
 
     def set_default_zone_base(
         self, zone: str, base: str, time: float | None = None
@@ -697,7 +704,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             base (str): The base name in which the zone is located.
             time (float, optional): The time at which to set the default zone and base. Defaults to None.
         """
-        self.defaults.set_default_zone_base(zone, base, time=time)
+        self._manager.set_default_zone_base(zone, base, time=time)
 
     def resolve_time(self, time: float | None = None) -> float:
         """Get the resolved time assignment. Calls the DefaultManager to resolve the time.
@@ -708,7 +715,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Returns:
             float: The resolved time.
         """
-        return self.defaults.resolve_time(time)
+        return self._manager.resolve_time(time)
 
     def resolve_base(
         self, base: str | None = None, time: float | None = None
@@ -722,7 +729,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Returns:
             Optional[str]: The resolved base name.
         """
-        return self.defaults.resolve_base(base=base, time=time)
+        return self._manager.resolve_base(base=base, time=time)
 
     def resolve_zone(
         self,
@@ -740,7 +747,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Returns:
             Optional[str]: The resolved zone name.
         """
-        return self.defaults.resolve_zone(zone=zone, base=base, time=time)
+        return self._manager.resolve_zone(zone=zone, base=base, time=time)
 
     # -------------------------------------------------------------------------#
 
@@ -939,8 +946,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         if time not in self.data:
             raise KeyError(f"There is no CGNS tree for time {time}.")
 
-        if time == self.defaults._default_active_time:
-            self.defaults._default_active_time = None
+        if time == self._manager._default_active_time:
+            self._manager._default_active_time = None
         return self.data.pop(time)
 
     # -------------------------------------------------------------------------#
@@ -1053,9 +1060,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             CGL.newCGNSBase(self.data[time], base, topological_dim, physical_dim)
 
         for name in self.get_base_names(time=time):
-            _set_time_values(self.get_base(name, time=time), time)
+            _set_time_values(_get_node(self.data[time], f"/CGNSTree/{name}"), time)
 
-        return self.get_base(base, time)
+        return _get_node(self.data[time], f"/CGNSTree/{base}")
 
     def del_base(self, base: str, time: float) -> CGNSTree:
         """Delete a CGNS base node for a specific time.
@@ -1343,7 +1350,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             raise KeyError(
                 f"There is no base/zone <{base}/{zone}>, you should first create one with `Sample.init_zone({zone=},{base=})`."
             )
-        return CGU.getValueByPath(zone_node, "ZoneType").tobytes().decode()
+        return _get_node(zone_node, "ZoneType")[__VALUE__].tobytes().decode()
 
     # -------------------------------------------------------------------------#
     def get_nodal_tags(
@@ -1377,7 +1384,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
 
         for BCPath in BCPaths:
-            BCNode = CGU.getNodeByPath(zone_node, BCPath)
+            BCNode = _get_node(zone_node, BCPath)
             BCName = BCNode[0]
             indices = _read_index(BCNode, dim, order)
             if len(indices) == 0:  # pragma: no cover
@@ -1388,7 +1395,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
         for path in ZSRPaths:
-            ZSRNode = CGU.getNodeByPath(zone_node, path)
+            ZSRNode = _get_node(zone_node, path)
             # fnpath = CGU.getPathsByTypeList(
             #     ZSRNode, ["ZoneSubRegion_t", "FamilyName_t"]
             # )
@@ -1441,7 +1448,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
         ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
         for path in BCPaths + ZSRPaths:
-            tag_node = CGU.getNodeByPath(zone_node, path)
+            tag_node = _get_node(zone_node, path)
             if _read_grid_location(tag_node) not in locations:
                 continue
             indices = _read_index(tag_node, dim, order)
@@ -1468,12 +1475,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             bulk_ids = []
             elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
             for elem in elem_paths:
-                elem_node = CGU.getNodeByPath(zone_node, elem)
-                assert elem_node is not None  # the path comes from the zone itself
+                elem_node = _get_node(zone_node, elem)
                 section_type = elem_node[__VALUE__][0]
                 if section_type != CGK.MIXED and section_type not in bulk_elems:
                     continue
-                erange = CGU.getValueByPath(elem_node, "ElementRange").ravel()
+                erange = _get_node(elem_node, "ElementRange")[__VALUE__].ravel()
                 if section_type != CGK.MIXED:
                     bulk_ids += list(range(erange[0] - 1, erange[1]))
                     continue
@@ -1552,6 +1558,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         base_names = self.get_base_names(time=time)
         if "Global" in base_names:
             base_node = self.get_base("Global", time=time)
+            assert base_node is not None  # its name has just been listed
         else:
             base_node = self.init_base(1, 1, "Global", time)
 
@@ -1593,7 +1600,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             )
 
         base_node = self.get_base("Global", time=time)
-        CGU.nodeDelete(base_node, name)
+        assert base_node is not None  # it holds the global read above
+        CGU.removeChildByName(base_node, name)
 
         return val
 
@@ -1619,7 +1627,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                     global_paths = CGU.getAllNodesByTypeSet(base_node, ["DataArray_t"])
                     for path in global_paths:
                         if not path.startswith("Global/Time/"):
-                            global_names.append(CGU.getNodeByPath(base_node, path)[0])
+                            global_names.append(_get_node(base_node, path)[0])
         return list(dict.fromkeys(global_names))
 
     # -------------------------------------------------------------------------#
@@ -1653,7 +1661,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         grid_paths = CGU.getAllNodesByTypeSet(search_node, ["GridCoordinates_t"])
         if len(grid_paths) == 1:
-            grid_node = CGU.getNodeByPath(search_node, grid_paths[0])
+            grid_node = _get_node(search_node, grid_paths[0])
 
             if name == "CoordinateX":
                 return CGU.getValueByPath(grid_node, "GridCoordinates/CoordinateX")
@@ -1677,7 +1685,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
     def set_nodes(
         self,
-        nodes: Array,
+        nodes: IArray | FArray,
         zone: str | None = None,
         base: str | None = None,
         time: float | None = None,
@@ -1760,11 +1768,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return 0 if erange is None else int(erange.ravel()[0])
 
         elem_paths = CGU.getAllNodesByTypeSet(zone_node, ["Elements_t"])
-        elem_nodes = [CGU.getNodeByPath(zone_node, elem) for elem in elem_paths]
+        elem_nodes = [_get_node(zone_node, elem) for elem in elem_paths]
 
         sections = {}
         for elem_node in sorted(elem_nodes, key=_first_element):
-            type_id = CGU.getValue(elem_node)[0]
+            type_id = elem_node[__VALUE__][0]
             if type_id == CGK.MIXED:
                 for mixed_id, (_, nodes) in _split_mixed_section(elem_node).items():
                     elem_type = CGK.ElementType_l[mixed_id]
@@ -1895,7 +1903,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         full_field = []
         for solution_node in _get_solution_nodes(search_node, location):
-            field_node = CGU.hasChildName(solution_node, name)
+            field_node: CGNSNode | None = CGU.hasChildName(solution_node, name)
             if field_node is None:
                 continue
             field = field_node[__VALUE__]
@@ -1999,6 +2007,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                     f"field node with name {name} already exists -> data will be replaced"
                 )
             field_node = CGU.hasChildName(holders[0], name)
+            assert field_node is not None  # as for every holder
             field_node[__VALUE__] = np.asfortranarray(field)
             return
 
@@ -2092,7 +2101,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             ValueError: Raised if the shape of ``value`` does not match.
         """
         tree = self.data.get(self.resolve_time(time))
-        node = None if tree is None else CGU.getNodeByPath(tree, path)
+        node: CGNSNode | None = None if tree is None else CGU.getNodeByPath(tree, path)
 
         if node is None:
             raise KeyError(

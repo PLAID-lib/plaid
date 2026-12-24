@@ -262,9 +262,9 @@ def partition(
     loaded = _load([source])
     selection = _selection(loaded[0][0], select)
     pool = [(0, split, i) for split, indices in selection.items() for i in indices]
-    sizes = _sizes(
-        ratios if ratios is not None else counts, len(pool), ratios is not None
-    )
+    specification = ratios if ratios is not None else counts
+    assert specification is not None  # checked above
+    sizes = _sizes(specification, len(pool), ratios is not None)
     if shuffle:
         order = np.random.default_rng(seed).permutation(len(pool))
         pool = [pool[int(i)] for i in order]

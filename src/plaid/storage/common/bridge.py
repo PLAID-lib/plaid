@@ -229,7 +229,7 @@ def flat_dict_to_sample_dict(
                     "were downloaded, select them with the `features` argument."
                 )
             last_end = int(times_struc[:, 2].max(initial=-1))
-            if last_end != -1 and last_end != val.shape[-1]:
+            if last_end != -1 and (val is None or last_end != val.shape[-1]):
                 raise ValueError(
                     f"Time intervals of '{path_v}' do not match its stored values. "
                     "Time-varying strings (zarr or constant) and arrays with 3 or "
@@ -241,7 +241,7 @@ def flat_dict_to_sample_dict(
                 end = int(times_struc[i, 2])
                 if end == -1:
                     end = None
-                values = None if start == -1 else val[..., start:end]
+                values = None if start == -1 or val is None else val[..., start:end]
                 if values is not None:
                     if values.ndim == 1 and values.size and isinstance(values[0], str):
                         values = np.frombuffer(values[0].encode("utf-8"), dtype="|S1")

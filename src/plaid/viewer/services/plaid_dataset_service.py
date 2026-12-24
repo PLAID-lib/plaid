@@ -1140,6 +1140,7 @@ class PlaidDatasetService:
             cursor = self._build_cursor(dataset_id, split)
             self._cursors[key] = cursor
         try:
+            assert cursor.iterator is not None  # set by _build_cursor
             record = next(cursor.iterator)
         except StopIteration:
             cursor.exhausted = True
@@ -1516,7 +1517,7 @@ class PlaidDatasetService:
         ):  # pragma: no cover - CGNS tree introspection
             if CU.hasChildType(base_node, CK.Zone_ts):
                 continue
-            summary[base_node[0]] = _collect_data_arrays(base_node)
+            summary[str(base_node[0])] = _collect_data_arrays(base_node)
         return summary
 
     def get_sample_validation(self, ref: SampleRef) -> ValidationResult:
@@ -1727,15 +1728,15 @@ class PlaidDatasetService:
         except ImportError:  # pragma: no cover - defensive
             return bases, zones_by_base, fields_by_base
         for base_node in CU.hasChildType(tree, CK.CGNSBase_ts) or []:
-            base_name = base_node[0]
+            base_name = str(base_node[0])
             bases.append(base_name)
             zones_by_base[base_name] = []
             field_names: set[str] = set()
             for zone_node in CU.hasChildType(base_node, CK.Zone_ts) or []:
-                zones_by_base[base_name].append(zone_node[0])
+                zones_by_base[base_name].append(str(zone_node[0]))
                 for sol_node in CU.hasChildType(zone_node, CK.FlowSolution_ts) or []:
                     for da in CU.hasChildType(sol_node, CK.DataArray_ts) or []:
-                        field_names.add(da[0])
+                        field_names.add(str(da[0]))
             fields_by_base[base_name] = sorted(field_names)
         return bases, zones_by_base, fields_by_base
 

@@ -69,6 +69,16 @@ class ServeContextProtocol(Protocol):
         """Return samples selected by the request."""
         ...
 
+    def get_infos(self, dataset_uri: str) -> dict[str, object]:
+        """Return dataset infos as a JSON-serializable dictionary."""
+        ...
+
+    def get_problem_definition(
+        self, dataset_uri: str, name: str | None = None
+    ) -> dict[str, object]:
+        """Return one problem definition as a JSON-serializable dictionary."""
+        ...
+
 
 @runtime_checkable
 class ServerLifecycleProtocol(Protocol):

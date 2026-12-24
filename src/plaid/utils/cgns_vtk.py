@@ -280,7 +280,7 @@ def _vtk_uniform_unstructured_elements(data_object, returnCellMapping, elementNa
         return None
 
     try:
-        from paraview.vtk.util import numpy_support
+        from paraview.vtk.util import numpy_support  # pyright: ignore[reportMissingImports]
     except ImportError:
         from vtkmodules.util import numpy_support
 
@@ -333,7 +333,7 @@ def _vtk_uniform_unstructured_elements(data_object, returnCellMapping, elementNa
 
 def _vtk_unstructured_elements(
     data_object, returnCellMapping: bool = False, elementNames=None
-):
+) -> Any:
     """Convert VTK unstructured cells into CGNS Elements_t nodes.
 
     Args:
@@ -659,11 +659,10 @@ def _vtk_cgns_grid_metadata(
         baseName = bytes(np.asarray(baseNameData, dtype=np.uint8)).decode(
             "utf-8", errors="replace"
         )
-    hasStoredBaseDimensions = (
-        baseDimensionsData is not None and baseDimensionsData.size >= 2
-    )
+    hasStoredBaseDimensions = False
     baseDimensions = np.asarray([2, 2], dtype=np.int32)
-    if hasStoredBaseDimensions:
+    if baseDimensionsData is not None and baseDimensionsData.size >= 2:
+        hasStoredBaseDimensions = True
         baseDimensions = np.asarray(baseDimensionsData[:2], dtype=np.int32)
     zoneName = ""
     if zoneNameData is not None:
@@ -712,7 +711,7 @@ def VtkToCGNSTree(data_object, ensure_3D_points=False) -> list:
         NotImplementedError: If a cell type cannot be represented in CGNS.
     """
     try:
-        from paraview.vtk.util import numpy_support
+        from paraview.vtk.util import numpy_support  # pyright: ignore[reportMissingImports]
     except Exception:
         from vtkmodules.util import numpy_support
 
@@ -803,14 +802,14 @@ def _cgns_value_as_string(node: Optional[list]) -> Optional[str]:
 def _import_vtk_for_direct_cgns():
     """Import VTK classes needed by the direct CGNS -> VTK converter."""
     try:  # pragma: no cover
-        from paraview.vtk import (
+        from paraview.vtk import (  # pyright: ignore[reportMissingImports]
             vtkCellArray,
             vtkMultiBlockDataSet,
             vtkPoints,
             vtkStructuredGrid,
             vtkUnstructuredGrid,
         )
-        from paraview.vtk.util import numpy_support
+        from paraview.vtk.util import numpy_support  # pyright: ignore[reportMissingImports]
     except Exception:
         from vtkmodules.util import numpy_support
         from vtkmodules.vtkCommonCore import vtkPoints

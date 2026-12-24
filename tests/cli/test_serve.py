@@ -75,7 +75,7 @@ def sample_serve_url(
     """
     calls: list[dict[str, object]] = []
 
-    class FakeContext:
+    class FakeContext(ServeContext):
         def resolve_dataset_uri(self, payload):
             calls.append({"method": "resolve_dataset_uri", "payload": payload})
             return str(payload["dataset"])

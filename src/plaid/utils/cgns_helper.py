@@ -7,7 +7,7 @@ from typing import Any
 import CGNS.PAT.cgnsutils as CGU
 import numpy as np
 
-from plaid.containers.utils import get_feature_details_from_path
+from plaid.containers.utils import _get_node, get_feature_details_from_path
 from plaid.types import CGNSTree
 
 
@@ -84,7 +84,7 @@ def get_time_values(tree: CGNSTree) -> float:
         raise ValueError("the CGNS tree has no base (CGNSBase_t), hence no time value")
     time_values = []
     for bp in base_paths:
-        base_node = CGU.getNodeByPath(tree, bp)
+        base_node = _get_node(tree, bp)
         timedata = CGU.getValueByPath(base_node, "Time/TimeValues")
         if timedata is None or len(timedata) == 0:
             raise ValueError(
@@ -168,7 +168,6 @@ def fix_cgns_tree_types(tree: CGNSTree) -> CGNSTree:
     if data is not None:
         if cgns_type == "IndexArray_t":
             data = CGU.setIntegerAsArray(*data)
-            data = np.stack(data)
         elif cgns_type == "Zone_t":
             data = np.stack(data)
         elif cgns_type in ["Elements_t", "CGNSBase_t", "BaseIterativeData_t"]:
@@ -416,7 +415,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
 
     # Bases
     for base_path in base_paths:
-        base_node = CGU.getNodeByPath(pyTree, base_path)
+        base_node = _get_node(pyTree, base_path)
         base_name = base_node[0]
 
         zone_paths = CGU.getPathsByTypeSet(base_node, ["Zone_t"])
@@ -424,7 +423,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
 
         # Zones
         for zone_path in zone_paths:
-            zone_node = CGU.getNodeByPath(base_node, zone_path)
+            zone_node = _get_node(base_node, zone_path)
             zone_name = zone_node[0]
             # Read number of nodes and elements from the Zone node
             # (one row per index of a structured zone)
@@ -436,7 +435,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
             sol_paths = CGU.getPathsByTypeSet(zone_node, ["FlowSolution_t"])
             if sol_paths:
                 for sol_path in sol_paths:
-                    sol_node = CGU.getNodeByPath(zone_node, sol_path)
+                    sol_node = _get_node(zone_node, sol_path)
                     sol_name = sol_node[0]
                     field_names = [n[0] for n in sol_node[2]]
                     nb_fields += len(field_names)

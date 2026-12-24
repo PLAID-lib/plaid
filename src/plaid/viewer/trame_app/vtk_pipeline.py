@@ -390,7 +390,7 @@ def _compute_field_range(
 def _resolve_color_limit(
     mode: str,
     field_value: float,
-    displayed: object,
+    displayed: Any,
     previous: float | None,
     *,
     is_min: bool,

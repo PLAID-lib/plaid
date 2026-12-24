@@ -23,7 +23,7 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          # The pyright baseline depends on the Python version.
+          # The types of the installed packages depend on the Python version.
           python-version: "3.12"
 
       - name: Install uv
@@ -36,8 +36,8 @@ jobs:
       - name: Ruff format check
         run: uvx ruff@0.17.7 format --check .
 
-      # The pyright version is pinned in the script.
+      # Keep the pyright version equal to the one in docs/source/contributing.md.
       - name: Type check
         run: |
           uv sync --locked --extra viewer
-          uv run --no-sync python .github/scripts/check_types.py
+          uvx pyright@1.1.414 --pythonpath .venv/bin/python --level error

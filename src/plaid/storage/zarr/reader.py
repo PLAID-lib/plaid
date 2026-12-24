@@ -110,6 +110,7 @@ class ZarrDataset:
             dict[str, Any]: Dictionary containing sample data.
         """
         zarr_sample = self.zarr_group[f"sample_{idx:09d}"]
+        assert isinstance(zarr_sample, zarr.Group)
         return {
             self.feature_path(key): zarr_sample[key] for key in zarr_sample.array_keys()
         }

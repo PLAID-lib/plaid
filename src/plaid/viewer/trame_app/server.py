@@ -30,7 +30,7 @@ as a library.
 from __future__ import annotations
 
 import logging
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 if TYPE_CHECKING:
     pass
@@ -120,7 +120,8 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
 
     _install_vtk_log_router()
 
-    server = get_server(client_type="vue3")
+    # The state of trame has no declared attributes.
+    server = cast(Any, get_server(client_type="vue3"))
     state, ctrl = server.state, server.controller
     config = dataset_service._config
 

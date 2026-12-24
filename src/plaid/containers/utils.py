@@ -74,6 +74,21 @@ def _check_names(names: str | Sequence[str | None] | None):
             )
 
 
+def _get_node(tree: list, path: str) -> list:
+    """Get the node of a CGNS tree at a path that is known to exist.
+
+    Args:
+        tree (list): CGNS node to search
+        path (str): path of the node, as listed by pyCGNS from the same tree
+
+    Returns:
+        list: the CGNS node
+    """
+    node = CGU.getNodeByPath(tree, path)
+    assert node is not None, f"no CGNS node at path {path!r}"
+    return node
+
+
 def _read_index(pyTree: list, dim: Sequence[int], order: Literal["C", "F"] = "C"):
     """Read Index Array or Index Range from CGNS.
 
@@ -106,13 +121,15 @@ def _read_index_array(
     indexArrayPaths = CGU.getPathsByTypeSet(pyTree, ["IndexArray_t"])
     res = []
     for indexArrayPath in indexArrayPaths:
-        data = CGU.getNodeByPath(pyTree, indexArrayPath)
+        data = _get_node(pyTree, indexArrayPath)
         # InwardNormalList is also an IndexArray_t, but holds vectors.
         if data[1] is None or data[0] == "InwardNormalList":
             continue
         # One row per index of a structured zone; a single row is already linear.
         elif len(dim) > 1 and data[1].ndim == 2 and data[1].shape[0] == len(dim):
-            res.extend(np.ravel_multi_index(tuple(data[1] - 1), dim, order=order) + 1)
+            res.extend(
+                np.ravel_multi_index(tuple(data[1] - 1), dim, order=order).ravel() + 1
+            )
         else:
             res.extend(data[1].ravel())
     return np.array(res, dtype=int).ravel()
@@ -133,7 +150,7 @@ def _read_index_range(pyTree: list, dim: Sequence[int], order: Literal["C", "F"]
     res = []
 
     for indexRangePath in indexRangePaths:  # Is it possible there are several ?
-        indexRange = CGU.getValueByPath(pyTree, indexRangePath)
+        indexRange = _get_node(pyTree, indexRangePath)[1]
 
         # One (begin, end) pair per index, inclusive at both ends.
         axes = [np.arange(b, e + 1) for b, e in indexRange.reshape((-1, 2))]
