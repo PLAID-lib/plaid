@@ -25,7 +25,6 @@ from plaid.storage import (
     push_to_hub,
     save_to_disk,
 )
-from plaid.storage.common.reader import load_infos_from_disk
 from plaid.storage.hf_datasets import HFBackend
 
 
@@ -288,7 +287,7 @@ def test_interrupted_upload_deletes_nothing(tmp_path, hub, backend):
         push_to_hub("org/ds", small, delete_stale=True)
 
     assert _files(hub.repo) == before
-    assert load_infos_from_disk(hub.repo).num_samples == {
+    assert common_reader.load_infos_from_disk(hub.repo).num_samples == {
         split: len(ids) for split, ids in LARGE.items()
     }
 
