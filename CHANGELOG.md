@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-serve) chunked bodies and invalid `Content-Length` values are refused with HTTP 400, instead of being treated as an empty request or closing the connection.
 - (plaid-tools) `subset`, `merge` and `partition` refuse a source whose number of samples differs from `infos.yaml`, such as a damaged dataset or a partial download, and an output inside a source. Complete splits can still be selected with `--select`.
 - (plaid-check) `GLOBAL_SHAPE_MISMATCH` is only reported when the number of dimensions of a global changes between samples: texts and arrays of variable size are valid.
+- (sample) `Sample.save_to_dir` raises `ValueError` when two nodes with the same parent, such as two zones, have the same name, instead of losing one of them.
+- (sample) `Sample.add_field` refuses the names `GridLocation`, `gridlocation`, `PointList` and `PointRange`, which describe the solution node.
+- (sample) `Sample.get_element_tags` also returns the `EdgeCenter` tags of unstructured zones.
 
 ### Fixed
 
@@ -174,6 +177,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-check) an unknown `--problem-definition` is an error even if the dataset has no problem definition.
 - (plaid-tools) remove the temporary directory on SIGTERM, and show a readable error for damaged sources.
 - (storage) `init_from_disk` returns the splits in the order of `infos.yaml` with every backend, instead of the order of the disk, so `plaid-tools partition --seed` gives the same result on every machine.
+- (cgns_vtk) cell fields follow their cells when a mesh mixes cell types or stores its sections out of order, also in the ParaView plugin.
+- (cgns_vtk) a tag that has the name of a field no longer replaces its values: it is exported as `<name>_tag`, with a warning. Big-endian arrays keep their values.
+- (cgns_vtk) point and boundary-cell tags of the same name are both kept: the second is named `<name>_FaceCenter` or `<name>_EdgeCenter` in the CGNS tree.
+- (cgns_vtk) fields and globals that VTK cannot store, such as complex values or 3D globals, are ignored with a warning instead of preventing the display of the sample.
+- (sample) `Sample.save_to_dir` writes the time step of each tree, so trees given to `Sample(data=...)` with the same or no time metadata are all loaded back.
+- (sample) tags no longer include the points of their `BCDataSet_t`, decreasing `PointRange` are read, and zones whose sizes are stored as a column are supported.
+- (problem_definition) `save_to_file` always writes UTF-8, and `from_path` names the file in which plaid 1.1.0 may have saved a dotted name such as `pb_0.5`.
 
 ### Removed
 

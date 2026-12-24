@@ -112,6 +112,19 @@ def _get_node(tree: list, path: str) -> list:
     return node
 
 
+def _get_zone_sizes(zone_node: list) -> np.ndarray:
+    """Get the sizes of a zone, with one row per index of the zone.
+
+    Args:
+        zone_node (list): CGNS node of type Zone_t
+
+    Returns:
+        np.ndarray: the numbers of nodes, cells and boundary nodes, as columns
+    """
+    sizes = np.atleast_2d(zone_node[1])
+    return sizes.T if sizes.shape == (3, 1) else sizes
+
+
 def _read_index(pyTree: list, dim: Sequence[int], order: Literal["C", "F"] = "C"):
     """Read Index Array or Index Range from CGNS.
 
@@ -141,12 +154,14 @@ def _read_index_array(
     Returns:
         indices
     """
-    indexArrayPaths = CGU.getPathsByTypeSet(pyTree, ["IndexArray_t"])
     res = []
-    for indexArrayPath in indexArrayPaths:
-        data = _get_node(pyTree, indexArrayPath)
+    for data in pyTree[2]:  # not deeper: a BCDataSet_t has its own index
         # InwardNormalList is also an IndexArray_t, but holds vectors.
-        if data[1] is None or data[0] == "InwardNormalList":
+        if (
+            data[3] != "IndexArray_t"
+            or data[1] is None
+            or data[0] == "InwardNormalList"
+        ):
             continue
         # One row per index of a structured zone; a single row is already linear.
         if len(dim) > 1 and data[1].ndim == 2 and data[1].shape[0] == len(dim):
@@ -169,14 +184,18 @@ def _read_index_range(pyTree: list, dim: Sequence[int], order: Literal["C", "F"]
     Returns:
         indices
     """
-    indexRangePaths = CGU.getPathsByTypeSet(pyTree, ["IndexRange_t"])
     res = []
 
-    for indexRangePath in indexRangePaths:  # Is it possible there are several ?
-        indexRange = _get_node(pyTree, indexRangePath)[1]
+    for node in pyTree[2]:  # Is it possible there are several ?
+        if node[3] != "IndexRange_t":
+            continue
 
-        # One (begin, end) pair per index, inclusive at both ends.
-        axes = [np.arange(b, e + 1) for b, e in indexRange.reshape((-1, 2))]
+        # One (begin, end) pair per index, in any order, inclusive at both ends. Numbers
+        # start at 1, so an end of 0 means an empty range.
+        axes = [
+            np.arange(min(begin, end), max(begin, end) + 1 if end else 0)
+            for begin, end in node[1].reshape((-1, 2)).tolist()
+        ]
         if len(axes) == 1:
             res.extend(axes[0])
         else:  # structured zone

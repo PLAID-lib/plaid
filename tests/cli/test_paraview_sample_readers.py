@@ -426,11 +426,16 @@ def test_experimental_vtk_reader_vtk_default_time(
     load_plugin, tmp_path, vtk_compatible_sample
 ):
     """Document VTK's synthetic zero time when a file lacks time metadata."""
-    tree = copy.deepcopy(vtk_compatible_sample.data[0.5])
-    for base in tree[2]:
-        base[2] = [child for child in base[2] if child[3] != "BaseIterativeData_t"]
+    h5py = pytest.importorskip("h5py")
+    tree = vtk_compatible_sample.data[0.5]
     path = tmp_path / "no_times"
     Sample(data={0.5: tree}).save_to_dir(path)
+    # `save_to_dir` always writes the times.
+    mesh_path = path / "meshes" / "mesh_000000000.cgns"
+    with h5py.File(mesh_path, "r+") as file:
+        for base in tree[2]:
+            if base[3] == "CGNSBase_t":
+                del file[base[0]]["Time"]
     reader = load_plugin(False)["PlaidSampleVTKReader"]()
     reader.SetFileName(str(path))
     assert reader.GetTimestepValues() == [0.0]

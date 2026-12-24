@@ -269,6 +269,11 @@ zone names when the data is round-tripped through VTK field-data metadata. VTK
 character arrays containing only `0` and `1` are interpreted as mesh-tag masks;
 other arrays are treated as fields.
 
+CGNS stores the cells grouped by type: cell fields and tags are reordered
+with their cells, and a tag that has the name of a field is exported as `<name>_tag`,
+with a warning. Fields and globals that VTK cannot store, such as complex values or 3D
+globals, are ignored with a warning, and the mesh is still displayed.
+
 Uniform fixed-size unstructured VTK grids use bulk connectivity conversion for
 better performance. Mixed cell types and layouts that do not meet the fast-path
 requirements use per-cell conversion instead. Supported CGNS cell types are

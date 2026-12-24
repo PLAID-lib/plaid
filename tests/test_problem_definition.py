@@ -268,8 +268,23 @@ class Test_ProblemDefinition:
 
     def test_from_path_does_not_load_another_dotted_name(self, tmp_path: Path):
         _valid_problem().save_to_file(tmp_path / "pb_0.yaml")
-        with pytest.raises(FileNotFoundError, match=r"pb_0\.5\.yaml"):
+        with pytest.raises(FileNotFoundError, match=r"pb_0\.5\.yaml") as error:
             ProblemDefinition.from_path(tmp_path / "pb_0.5")
+        # plaid 1.1.0 wrote ``pb_0.5`` there, but also ``pb_0.7``.
+        assert str(tmp_path / "pb_0.yaml") in str(error.value)
+
+    def test_save_to_file_writes_utf8(self, tmp_path: Path, monkeypatch):
+        opened = []
+        path_open = Path.open
+
+        def spy(self, *args, **kwargs):
+            opened.append(kwargs.get("encoding"))
+            return path_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", spy)
+        _valid_problem(input_features=["\u00e9t\u00e9"]).save_to_file(tmp_path / "pb")
+        assert opened == ["utf-8"]
+        assert "\u00e9t\u00e9".encode() in (tmp_path / "pb.yaml").read_bytes()
 
     def test_from_path_reads_existing_yml_file(self, tmp_path: Path):
         problem = _valid_problem()

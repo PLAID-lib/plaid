@@ -31,6 +31,7 @@ from .utils import (
     _ELEMENT_SIZES,
     _check_names,
     _get_node,
+    _get_zone_sizes,
     _read_grid_location,
     _read_index,
     _split_mixed_section,
@@ -53,6 +54,14 @@ if hasattr(os, "register_at_fork"):  # not available on Windows
 
 # Other dtypes are silently dropped or corrupted by pyCGNS.
 _CGNS_DTYPES = ("S1", "int32", "int64", "float32", "float64", "complex64", "complex128")
+
+# Children of a solution node that say where its fields are defined.
+_SOLUTION_METADATA_NAMES = (
+    CGK.GridLocation_s,
+    "gridlocation",  # written by Muscat
+    CGK.PointList_s,
+    CGK.PointRange_s,
+)
 
 
 def _copy_structure(node: CGNSNode, read_only: bool = False) -> CGNSNode:
@@ -117,6 +126,14 @@ def _get_solution_nodes(zone_node: CGNSNode, location: str) -> list[CGNSNode]:
     return nodes
 
 
+def _is_partial(solution_node: CGNSNode) -> bool:
+    """Check whether a solution node covers only a part of its zone."""
+    return any(
+        child[__NAME__] in (CGK.PointList_s, CGK.PointRange_s)
+        for child in solution_node[__CHILDREN__]
+    )
+
+
 def _get_index_order(zone_node: CGNSNode) -> Literal["C", "F"]:
     """Get the numbering order of the nodes and cells of a structured zone.
 
@@ -140,13 +157,20 @@ def _to_saveable_tree(node: CGNSNode) -> CGNSNode:
 
     Raises:
         TypeError: If the dtype of a value cannot be stored in a CGNS file.
-        ValueError: If a name is not a valid CGNS name.
+        ValueError: If a name is not a valid CGNS name, or if siblings share a name.
 
     Returns:
         CGNSNode: The tree to give to ``CGM.save``.
     """
     name, value, children, cgns_type = node
     _check_names(name)
+    child_names = [child[__NAME__] for child in children]
+    if len(set(child_names)) < len(child_names):
+        duplicates = sorted({n for n in child_names if child_names.count(n) > 1})
+        raise ValueError(
+            f"CGNS node {name!r} has several children named {duplicates}, but a CGNS "
+            "file keeps only one node per name. Rename or delete the others."
+        )
     if value is not None:
         value = np.asfortranarray(value)
         # NumPy says that longlong equals int64, but pyCGNS drops it.
@@ -327,8 +351,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             memory_safe (bool): use pyCGNS save in a subprocess (requires an additional pickle of the sample) if True.
 
         Raises:
-            ValueError: If the directory is not empty and ``overwrite`` is False, or if
-                a name is not a valid CGNS name.
+            ValueError: If the directory is not empty and ``overwrite`` is False, if a
+                name is not a valid CGNS name, or if two nodes with the same parent,
+                such as two zones, have the same name.
             TypeError: If an array has a dtype that CGNS files cannot store.
             subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
 
@@ -338,6 +363,9 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
             CGNS files cannot store zero-length arrays: the node is kept, but its value
             is None once loaded. A warning is logged for each of them.
+
+            The ``Time/TimeValues`` of every base are written with the time step of the
+            tree, whatever their value in the sample, which is not modified.
         """
         path = Path(path)
 
@@ -392,6 +420,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         for i, time in enumerate(self.data.keys()):
             outfname = mesh_dir / f"mesh_{i:09d}.cgns"
             tree = _to_saveable_tree(self.data[time])
+            # `load` reads the time in the file.
+            for node in tree[__CHILDREN__]:
+                if node[3] == CGK.CGNSBase_ts:
+                    _set_time_values(node, time)
             if memory_safe:
                 tmpfile = mesh_dir / f"mesh_{i:09d}.pkl"
                 cmd = [sys.executable, str(CGNS_WORKER), tmpfile, str(outfname)]
@@ -1385,7 +1417,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         nodal_tags = {}
 
-        dim = np.atleast_2d(zone_node[__VALUE__])[:, 0].tolist()  # vertex sizes
+        dim = _get_zone_sizes(zone_node)[:, 0].tolist()  # vertex sizes
         order = _get_index_order(zone_node)
 
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
@@ -1439,10 +1471,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             return {}
 
         element_tags = {}
-        dim = np.atleast_2d(zone_node[__VALUE__])[:, 1].tolist()  # cell sizes
+        dim = _get_zone_sizes(zone_node)[:, 1].tolist()  # cell sizes
         order = _get_index_order(zone_node)
-        # In a structured zone, FaceCenter indices number faces, not elements.
-        locations = ["CellCenter"] if len(dim) > 1 else ["CellCenter", "FaceCenter"]
+        locations = ["CellCenter"]
+        if len(dim) == 1:
+            # In a structured zone, these indices number faces and edges, not elements.
+            locations += ["FaceCenter", "EdgeCenter"]
 
         BCPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneBC_t", "BC_t"])
         ZSRPaths = CGU.getPathsByTypeList(zone_node, ["Zone_t", "ZoneSubRegion_t"])
@@ -1960,8 +1994,10 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
         Raises:
             TypeError: Raised if the field is not a numpy array.
             KeyError: Raised if the specified zone does not exist in the given base.
-            ValueError: Raised if the field is not a 1D array of the right size, or if its
-                target is ambiguous or restricted to a part of the zone.
+            ValueError: Raised if the field is not a 1D array of the right size, if its
+                name is the one of a node that describes the solution, such as
+                "GridLocation", or if its target is ambiguous or restricted to a part of
+                the zone.
         """
         if not isinstance(field, np.ndarray):
             raise TypeError(f"field must be a numpy array, got {type(field).__name__}")
@@ -1970,6 +2006,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 f"field has {field.ndim} dimensions, but must be a 1D array."
             )
         _check_names([name])
+        if name in _SOLUTION_METADATA_NAMES:
+            raise ValueError(
+                f"a field cannot be named {name!r}: this node says where the fields of a "
+                "solution are defined. Use another name."
+            )
         # get_zone will look for default zone, base and time
         zone_node = self.get_zone(zone=zone, base=base, time=time)
 
@@ -1980,7 +2021,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         # Check field size consistency with its geometrical support
         # (one row per index of a structured zone)
-        n_nodes, n_elems = np.prod(np.atleast_2d(zone_node[1])[:, :2], axis=0)
+        n_nodes, n_elems = np.prod(_get_zone_sizes(zone_node)[:, :2], axis=0)
         if location == "Vertex" and field.shape[0] != n_nodes:
             raise ValueError(
                 f"field has {field.shape[0]} nodes but zone has {n_nodes} nodes (based on the zone node metadata)"
@@ -1995,12 +2036,6 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                 f"(add_field) provided field is of type {field.dtype} and has been converted to np.float64 for CGNS compatibility."
             )
             field = field.astype(np.float64)
-
-        def _is_partial(solution_node: CGNSNode) -> bool:
-            return any(
-                CGU.hasChildName(solution_node, child) is not None
-                for child in (CGK.PointList_s, CGK.PointRange_s)
-            )
 
         solution_nodes = _get_solution_nodes(zone_node, location)
         holders = [node for node in solution_nodes if CGU.hasChildName(node, name)]

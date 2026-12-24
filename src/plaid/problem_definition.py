@@ -74,7 +74,15 @@ class ProblemDefinition(
             if yaml_path.exists() or not path.exists():
                 path = yaml_path
         if not path.exists():
-            raise FileNotFoundError(f'File "{path}" does not exist. Abort')
+            message = f'File "{path}" does not exist. Abort'
+            # plaid 1.1.0 replaced what follows the last dot: `pb_0.5` gave `pb_0.yaml`.
+            old_path = path.with_suffix("").with_suffix(".yaml")
+            if old_path != path and old_path.exists():
+                message += (
+                    f'. If plaid 1.1.0 or older saved it as "{old_path}", load that '
+                    "file or rename it"
+                )
+            raise FileNotFoundError(message)
 
         with path.open("r", encoding="utf-8") as file:
             data = yaml.safe_load(file) or {}
@@ -239,7 +247,7 @@ class ProblemDefinition(
         ordered_data = {key: data[key] for key in _KEY_ORDER if key in data}
 
         # Save infos
-        with path.open("w") as file:
+        with path.open("w", encoding="utf-8") as file:
             yaml.safe_dump(
                 ordered_data,
                 file,

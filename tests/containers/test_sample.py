@@ -20,7 +20,7 @@ from plaid.containers.utils import (
     _read_index_array,
     _read_index_range,
 )
-from plaid.utils.cgns_helper import summarize_cgns_tree
+from plaid.utils.cgns_helper import compare_cgns_trees, summarize_cgns_tree
 
 # %% Fixtures
 
@@ -234,6 +234,9 @@ def test_read_index_array():
         ([2, 4], [5], [2, 3, 4]),
         ([[2, 4]], [5], [2, 3, 4]),
         ([[3, 3]], [5], [3]),
+        ([[4, 2]], [5], [2, 3, 4]),
+        ([[1, 0]], [5], []),
+        ([[3, 2], [1, 2]], [3, 4], [5, 6, 9, 10]),
         ([[2, 3], [1, 4]], [3, 4], [5, 6, 7, 8, 9, 10, 11, 12]),
         ([[1, 3], [4, 4]], [3, 4], [4, 8, 12]),
         ([[1, 1], [1, 2], [1, 2]], [2, 3, 4], [1, 2, 5, 6]),
@@ -360,6 +363,33 @@ class Test_Sample:
             current_directory / "dataset_cgns" / "data" / "test" / "sample_000000000"
         )
         Sample.load_from_dir(sample_path)
+
+    @pytest.mark.parametrize("memory_safe", [False, True])
+    def test_save_writes_the_time_of_each_tree(self, tmp_path, memory_safe):
+        """Trees given to ``Sample(data=...)`` can hold the same time, or none."""
+        source = Sample()
+        source.add_global("g", 1.0, time=0.0)
+        tree = source.get_tree(0.0)
+        untimed = copy.deepcopy(tree)
+        CGU.removeChildByName(untimed[2][-1], "Time")
+        sample = Sample(data={0.0: tree, 1.0: copy.deepcopy(tree), 2.0: untimed})
+        before = copy.deepcopy(sample.data)
+
+        sample.save_to_dir(tmp_path / "sample", memory_safe=memory_safe)
+
+        loaded = Sample.load_from_dir(tmp_path / "sample")
+        assert loaded.get_all_time_values() == [0.0, 1.0, 2.0]
+        assert [loaded.get_global("g", time) for time in loaded.data] == [1.0] * 3
+        for time, expected in before.items():
+            assert compare_cgns_trees(expected, sample.data[time])
+
+    def test_save_refuses_two_zones_with_the_same_name(self, sample, tmp_path):
+        sample.init_base(2, 2, "Fluid")
+        for n_nodes in (3, 4):
+            sample.init_zone(np.array([[n_nodes, 1, 0]]), zone="Zone", base="Fluid")
+        with pytest.raises(ValueError, match=r"'Fluid' has several .*'Zone'"):
+            sample.save_to_dir(tmp_path / "sample")
+        assert not (tmp_path / "sample").exists()
 
     def test_load_ignores_stray_files_but_not_missing_meshes(self, sample, tmp_path):
         for time in (0.0, 1.0, 2.0):
@@ -703,6 +733,10 @@ class Test_Sample:
         # check dims getters
         assert sample.get_topological_dim(base_name) == topological_dim
         assert sample.get_physical_dim(base_name) == physical_dim
+
+    def test_init_base_sets_the_time(self, sample: Sample):
+        base_node = sample.init_base(2, 2, "Fluid", time=1.5)
+        assert CGU.getValueByPath(base_node, "Time/TimeValues").tolist() == [1.5]
 
     def test_init_base_existing(self, sample: Sample):
         for name in ("Fluid", "Other"):
@@ -1260,6 +1294,35 @@ class Test_Sample:
         layers = np.indices([n - 1 for n in shape])[-1].ravel()
         last = np.flatnonzero(layers == shape[-1] - 2)
         assert np.array_equal(sample.get_element_tags()["cells"], last)
+
+    def test_tag_ignores_the_points_of_its_dataset(self, sample_with_sections):
+        """A BCDataSet_t can have its own points."""
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        _add_bc(zone_node, "wall", PointList=[[1, 2]])
+        dataset = _index_node(PointList=[[3, 4]], PointRange=[[5, 5]])
+        dataset[0], dataset[3] = "Data", "BCDataSet_t"
+        CGU.getNodeByPath(zone_node, "ZoneBC/wall")[2].append(dataset)
+        tags = sample_with_sections.get_nodal_tags("Zone", "Fluid")
+        assert tags["wall"].tolist() == [0, 1]
+
+    def test_edge_tags(self, sample_with_sections):
+        zone_node = sample_with_sections.get_zone("Zone", "Fluid")
+        _add_bc(zone_node, "wall", "EdgeCenter", PointList=[[3]])
+        tags = sample_with_sections.get_element_tags("Zone", "Fluid")
+        assert {k: v.tolist() for k, v in tags.items()} == {"wall": [2]}
+        assert sample_with_sections.get_nodal_tags("Zone", "Fluid") == {}
+
+    def test_zone_sizes_in_a_column(self):
+        sample = Sample()
+        sample.init_base(2, 2, "Fluid")
+        zone_node = sample.init_zone(np.array([[5], [3], [0]]))
+        assert sample.get_element_tags() == {}
+        _add_bc(zone_node, "cells", "CellCenter", PointList=[[1, 3]])
+        _add_bc(zone_node, "nodes", PointList=[[5]])
+        sample.add_field("p", np.arange(5.0))
+        sample.add_field("c", np.arange(3.0), "CellCenter")
+        assert sample.get_element_tags()["cells"].tolist() == [0, 2]
+        assert sample.get_nodal_tags()["nodes"].tolist() == [4]
 
     @pytest.mark.parametrize("flat", [True, False])
     @pytest.mark.parametrize("shape", [(3, 4), (2, 3, 4)])
@@ -1878,8 +1941,19 @@ class Test_Sample:
             with pytest.raises(ValueError, match="solution nodes"):
                 sample_with_sections.add_field(name, p, **kwargs)
             sample_with_sections.del_field(name, **kwargs)
+            assert sample_with_sections.get_field(name, **kwargs) is None
             sample_with_sections.add_field(name, p, **kwargs)
             assert sample_with_sections.get_field(name, **kwargs).size == 5
+
+    @pytest.mark.parametrize("name", ["GridLocation", "PointList"])
+    def test_add_field_refuses_the_names_of_metadata(self, sample_with_sections, name):
+        kwargs = {"zone": "Zone", "base": "Fluid"}
+        for _ in range(2):  # without, then with a solution
+            before = copy.deepcopy(sample_with_sections.get_zone(**kwargs))
+            with pytest.raises(ValueError, match=name):
+                sample_with_sections.add_field(name, np.ones(5), **kwargs)
+            assert compare_cgns_trees(before, sample_with_sections.get_zone(**kwargs))
+            sample_with_sections.add_field("p", np.ones(5), **kwargs)
 
     def test_add_field_refuses_an_occupied_solution_name(self, sample_with_sections):
         kwargs = {"zone": "Zone", "base": "Fluid"}

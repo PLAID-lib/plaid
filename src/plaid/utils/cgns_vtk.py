@@ -6,9 +6,12 @@ the ParaView plugin without forcing users to install plaid.
 """
 
 import json
+import logging
 from typing import Any, Literal, Optional
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 # Direct CGNS -> VTK conversion tables.  These maps deliberately use only CGNS
 # element numbers and VTK cell numbers so the converter below does not depend on
@@ -168,6 +171,31 @@ def _vtk_array_is_binary_tag(array, numberOfTuples: int, numpy_support) -> bool:
     if values.size != numberOfTuples:
         return False
     return bool(np.all((values == 0) | (values == 1)))
+
+
+def _numpy_to_named_vtk(values: np.ndarray, name: str, numpy_support):
+    """Convert an array to a named VTK array.
+
+    Args:
+        values: Values to copy.
+        name: Name of the VTK array.
+        numpy_support: VTK NumPy conversion helpers.
+
+    Returns:
+        The VTK array, or None, with a warning, if VTK cannot store the values.
+    """
+    # VTK reads the bytes of big-endian arrays without swapping them.
+    values = values.astype(values.dtype.newbyteorder("="), copy=False)
+    try:
+        array = numpy_support.numpy_to_vtk(values, deep=True)
+    except (AssertionError, TypeError) as error:
+        logger.warning(
+            f"'{name}' is ignored: VTK cannot store an array of dtype {values.dtype} "
+            f"and shape {values.shape} ({error})"
+        )
+        return None
+    array.SetName(name)
+    return array
 
 
 def _vtk_attributes_to_nodes(
@@ -471,12 +499,14 @@ def _vtk_dataset_tag_nodes(
     """Convert VTK binary character arrays into CGNS tag nodes."""
     children = []
     boundaryConditions = []
+    pointTagNames = set()
     for name, mask in _vtk_tag_masks(
         data_object.GetPointData(), data_object.GetNumberOfPoints(), numpy_support
     ):
         boundaryConditions.append(
             _vtk_bc_node(name, np.flatnonzero(mask) + 1, "Vertex")
         )
+        pointTagNames.add(name)
 
     topologicalDim = int(cellDimensions.max()) if cellDimensions.size else 0
     for name, mask in _vtk_tag_masks(
@@ -488,10 +518,16 @@ def _vtk_dataset_tag_nodes(
         isBoundary = selected.size > 0 and np.all(
             selectedDimensions == topologicalDim - 1
         )
-        if isBoundary and topologicalDim == 3:
-            boundaryConditions.append(_vtk_bc_node(name, cgnsIds, "FaceCenter"))
-        elif isBoundary and topologicalDim == 2:
-            boundaryConditions.append(_vtk_bc_node(name, cgnsIds, "EdgeCenter"))
+        if isBoundary and topologicalDim in (2, 3):
+            location = "FaceCenter" if topologicalDim == 3 else "EdgeCenter"
+            node = _vtk_bc_node(name, cgnsIds, location)
+            if name in pointTagNames:
+                # Siblings need distinct names; CGNSTreeToVtk reads the family name.
+                node[0] = f"{name}_{location}"
+                node[2].append(
+                    ["FamilyName", _cgns_character_value(name), [], "FamilyName_t"]
+                )
+            boundaryConditions.append(node)
         else:
             children.append(
                 _vtk_zone_subregion_node(name, cgnsIds, "CellCenter", topologicalDim)
@@ -563,6 +599,11 @@ def _vtk_dataset_to_zone(
     if point_solution is not None:
         children.append(point_solution)
     if cell_solution is not None:
+        if np.any(np.diff(vtkToCgnsCell) < 0):
+            # CGNS groups the cells by type: the fields follow their cells.
+            cellOrder = np.argsort(vtkToCgnsCell)
+            for node in _cgns_children_by_label(cell_solution, "DataArray_t"):
+                node[1] = node[1][cellOrder]
         children.append(cell_solution)
     children.extend(
         _vtk_dataset_tag_nodes(
@@ -887,14 +928,13 @@ def _cgns_add_numpy_array_to_vtk_attributes(
         return False
 
     numberOfComponents = flat.size // numberOfTuples
-    if numberOfComponents == 1:
-        vtkArray = numpy_support.numpy_to_vtk(flat, deep=True)
-    else:
-        vtkArray = numpy_support.numpy_to_vtk(
-            flat.reshape((numberOfTuples, numberOfComponents)), deep=True
-        )
+    if numberOfComponents > 1:
+        flat = flat.reshape((numberOfTuples, numberOfComponents))
+    vtkArray = _numpy_to_named_vtk(flat, name, numpy_support)
+    if vtkArray is None:
+        return False
+    if numberOfComponents > 1:
         vtkArray.SetNumberOfComponents(numberOfComponents)
-    vtkArray.SetName(name)
     attributes.AddArray(vtkArray)
     return True
 
@@ -1021,6 +1061,14 @@ def _cgns_element_range(elementsNode: list, numberOfCells: int) -> np.ndarray:
     return np.arange(1, numberOfCells + 1, dtype=np.int64)
 
 
+def _cgns_first_element(elementsNode: list) -> int:
+    """Return the first element number of an Elements_t node, 0 if unknown."""
+    for child in elementsNode[2]:
+        if child[3] == "IndexRange_t" and child[1] is not None:
+            return int(np.ravel(child[1])[0])
+    return 0
+
+
 def _cgns_add_tag_array(attributes, name: str, mask: np.ndarray, numpy_support) -> None:
     """Add or merge a binary signed-character tag array in VTK attributes."""
     existing = attributes.GetArray(name) if hasattr(attributes, "GetArray") else None
@@ -1072,6 +1120,27 @@ def _cgns_add_tags_to_vtk(
     if vtkCellDimensions is None:
         vtkCellDimensions = np.zeros(numberOfCells, dtype=np.int8)
 
+    tagNames = {"Vertex": set(), "CellCenter": set()}
+
+    def addTagArray(
+        location: Literal["Vertex", "CellCenter"], name: str, mask: np.ndarray
+    ) -> None:
+        attributes = (
+            vtkObject.GetPointData()
+            if location == "Vertex"
+            else vtkObject.GetCellData()
+        )
+        # Tags of the same name are merged, but never with a field.
+        tagName = name
+        while tagName not in tagNames[location] and attributes.HasArray(tagName):
+            tagName += "_tag"
+        if tagName != name:
+            logger.warning(
+                f"CGNS tag '{name}' has the name of a field: it becomes '{tagName}'"
+            )
+        tagNames[location].add(tagName)
+        _cgns_add_tag_array(attributes, tagName, mask, numpy_support)
+
     def addTag(node: list) -> None:
         location = _cgns_tag_location(node)
         name = _cgns_tag_name(node)
@@ -1087,7 +1156,7 @@ def _cgns_add_tags_to_vtk(
             mask[vtkIds] = True
             if order == "C":
                 mask = mask[_cgns_structured_vtk_order(sizes)]
-            _cgns_add_tag_array(vtkObject.GetPointData(), name, mask, numpy_support)
+            addTagArray("Vertex", name, mask)
         else:
             mask = np.zeros(numberOfCells, dtype=bool)
             try:
@@ -1102,7 +1171,7 @@ def _cgns_add_tags_to_vtk(
             mask[vtkIds] = True
             if order == "C":
                 mask = mask[_cgns_structured_vtk_order(sizes)]
-            _cgns_add_tag_array(vtkObject.GetCellData(), name, mask, numpy_support)
+            addTagArray("CellCenter", name, mask)
 
     for zoneBC in _cgns_children_by_label(zoneNode, "ZoneBC_t"):
         for boundaryCondition in _cgns_children_by_label(zoneBC, "BC_t"):
@@ -1117,9 +1186,7 @@ def _cgns_add_tags_to_vtk(
             continue
         name = _cgns_value_as_string(child)
         if name:
-            _cgns_add_tag_array(
-                vtkObject.GetCellData(), name, topologicalMask, numpy_support
-            )
+            addTagArray("CellCenter", name, topologicalMask)
 
 
 def _cgns_element_connectivity_node(elementsNode: list) -> Optional[list]:
@@ -1268,7 +1335,11 @@ def _cgns_unstructured_zone_to_vtk(zoneNode: list, physicalDim: int):
     vtkCellDimensions = []
     elementNames = {}
     ambiguousTypes = set()
-    for elementsNode in _cgns_children_by_label(zoneNode, "Elements_t"):
+    # Cell fields follow the element numbers, not the order of the sections.
+    for elementsNode in sorted(
+        _cgns_children_by_label(zoneNode, "Elements_t"),
+        key=_cgns_first_element,
+    ):
         elementType = int(np.asarray(elementsNode[1]).ravel()[0])
         if elementType == 20:
             ambiguousTypes.update(elementNames)
@@ -1385,7 +1456,7 @@ def CGNSTreeToVtk(treeNode: list) -> Any:
     field_data = new_output.GetFieldData()
 
     for key, value in globals.items():
-        if value.dtype == "|S1":
+        if value.dtype == "|S1" and value.ndim == 1:
             from vtkmodules.vtkCommonCore import vtkStringArray
 
             labels = vtkStringArray()
@@ -1396,9 +1467,9 @@ def CGNSTreeToVtk(treeNode: list) -> Any:
             field_data.AddArray(labels)
             continue
 
-        array = numpy_support.numpy_to_vtk(value)
-        array.SetName(key)
-        field_data.AddArray(array)
+        array = _numpy_to_named_vtk(value, key, numpy_support)
+        if array is not None:
+            field_data.AddArray(array)
 
     return new_output
 

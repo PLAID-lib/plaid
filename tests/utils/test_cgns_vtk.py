@@ -2360,6 +2360,12 @@ class _TwoQuadsFromVtk:
         quads = [[0, 1, 4, 3], [1, 2, 5, 4]]
         for quad in quads if index == 0 else quads[::-1]:
             grid.InsertNextCell(vtk.VTK_QUAD, 4, quad)
+        for name, values in (("p", [1.5 + index, 2.5]), ("tag", [0, 1])):
+            array = vtk.vtkDoubleArray() if name == "p" else vtk.vtkSignedCharArray()
+            array.SetName(name)
+            for value in values:
+                array.InsertNextValue(value)
+            grid.GetCellData().AddArray(array)
         sample = Sample()
         sample.add_tree(cgns_vtk.VtkToCGNSTree(grid))
         return sample
@@ -2388,6 +2394,12 @@ def test_connectivity_from_vtk_survives_saving(tmp_path, backend):
     quads = [[0, 1, 4, 3], [1, 2, 5, 4]]
     assert samples[0].get_elements()["QUAD_4"].tolist() == quads
     assert samples[1].get_elements()["QUAD_4"].tolist() == quads[::-1]
+    # The samples that never went through the disk are used the same way.
+    for index, sample in enumerate([*samples, *map(_TwoQuadsFromVtk(), range(2))]):
+        assert sample.get_field("p", "CellCenter").tolist() == [1.5 + index % 2, 2.5]
+        assert sample.get_zone_type() == "Unstructured"
+        assert sample.get_element_tags()["tag_ZSR"].tolist() == [1]
+        assert str(sample) == "Sample(0 globals, 1 timestamp, 1 field)"
 
 
 def test_vtk_to_cgns_tree_skips_strings_without_cgns_equivalent():
@@ -2509,3 +2521,239 @@ def test_quadratic_cell_nodes_keep_their_position(cgns_type, corners, other_node
     assert elements[1][0] == cgns_type
     (connectivity,) = [c[1] for c in elements[2] if c[0] == "ElementConnectivity"]
     np.testing.assert_allclose(coordinates[connectivity - 1], cgns_points)
+
+
+def _cell_centers(sample):
+    """Return the mean position of the nodes of each cell, in CGNS order."""
+    nodes = sample.get_nodes()
+    return np.concatenate(
+        [nodes[cells].mean(axis=1) for cells in sample.get_elements().values()]
+    )
+
+
+@pytest.mark.parametrize(
+    ("cell_types", "boundary"),
+    [
+        pytest.param([9, 5, 9], [], id="2D"),
+        pytest.param([5, 3, 9, 3, 5], [1, 3], id="2D-edges"),
+        pytest.param([12, 10, 13, 10, 12, 14], [], id="3D"),
+        pytest.param([10, 5, 12, 9, 10, 5], [1, 3, 5], id="3D-faces"),
+    ],
+)
+def test_cell_data_follow_their_cells(cell_types, boundary):
+    """Cell fields and tags stay at the same position when VTK mixes cell types."""
+    vtk = pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    from plaid import Sample
+
+    sizes = {3: 2, 5: 3, 9: 4, 10: 4, 12: 8, 13: 6, 14: 5}
+    grid = vtk.vtkUnstructuredGrid()
+    points = vtk.vtkPoints()
+    positions = np.random.default_rng(0).random((sum(sizes[t] for t in cell_types), 3))
+    for position in positions:
+        points.InsertNextPoint(position)
+    grid.SetPoints(points)
+    centers, start = [], 0
+    for cell_type in cell_types:
+        ids = range(start, start + sizes[cell_type])
+        grid.InsertNextCell(cell_type, len(ids), list(ids))
+        centers.append(positions[list(ids)].mean(axis=0))
+        start += len(ids)
+    centers = np.array(centers)
+    selected = boundary or [1]
+    mask = np.isin(np.arange(len(cell_types)), selected).astype(np.int8)
+    for name, values in (("x", centers[:, 0]), ("center", centers), ("tag", mask)):
+        array = numpy_support.numpy_to_vtk(values, deep=True)
+        array.SetName(name)
+        grid.GetCellData().AddArray(array)
+
+    sample = Sample()
+    sample.add_tree(cgns_vtk.VtkToCGNSTree(grid, ensure_3D_points=True))
+
+    cgns_centers = _cell_centers(sample)
+    assert not np.allclose(cgns_centers, centers)  # CGNS groups cells by type
+    np.testing.assert_allclose(
+        sample.get_field("center", "CellCenter"), cgns_centers, atol=1e-6
+    )
+    np.testing.assert_allclose(
+        sample.get_field("x", "CellCenter"), cgns_centers[:, 0], atol=1e-6
+    )
+    tag = sample.get_element_tags()["tag" if boundary else "tag_ZSR"]
+    np.testing.assert_allclose(
+        sorted(cgns_centers[tag].tolist()),
+        sorted(centers[selected].tolist()),
+        atol=1e-6,
+    )
+
+    # And back: CGNSTreeToVtk keeps the CGNS order of the cells.
+    restored = cgns_vtk.CGNSTreeToVtk(sample.get_tree())
+    cells = restored.GetCellData()
+    for index in range(len(cell_types)):
+        nodes = numpy_support.vtk_to_numpy(
+            restored.GetCell(index).GetPoints().GetData()
+        )
+        np.testing.assert_allclose(
+            cells.GetArray("center").GetTuple(index), nodes.mean(0), atol=1e-6
+        )
+
+
+def _two_section_zone():
+    """Return a unit square cut in two triangles, whose sections are in reverse order."""
+    zone = _metadata_test_zone("Zone")
+    zone[1] = np.array([[4, 2, 0]], dtype=np.int32)
+    coordinates, first, _ = zone[2]
+    for node, values in zip(
+        coordinates[2], [[0.0, 1, 1, 0], [0.0, 0, 1, 1], [0.0] * 4], strict=True
+    ):
+        node[1] = np.array(values)
+    second = _node(
+        "last",
+        np.array([5], dtype=np.int32),
+        [
+            _node("ElementRange", np.array([2, 2]), label="IndexRange_t"),
+            _node("ElementConnectivity", np.array([1, 3, 4])),
+        ],
+        label="Elements_t",
+    )
+    zone[2].insert(zone[2].index(first), second)
+    return zone
+
+
+def _solution(location, name, values):
+    return _node(
+        f"{location}Fields",
+        None,
+        [
+            _node("GridLocation", _chars(location), label="GridLocation_t"),
+            _node(name, values),
+        ],
+        label="FlowSolution_t",
+    )
+
+
+def _bc(name, indices, location):
+    return _node(
+        name,
+        None,
+        [
+            _node("PointList", np.array([indices]), label="IndexArray_t"),
+            _node("GridLocation", _chars(location), label="GridLocation_t"),
+        ],
+        label="BC_t",
+    )
+
+
+def _tree(zone, **global_values):
+    bases = [_node("Base", np.array([2, 2]), [zone], label="CGNSBase_t")]
+    if global_values:
+        nodes = [_node(name, value) for name, value in global_values.items()]
+        bases.append(_node("Global", None, nodes, label="CGNSBase_t"))
+    return _node("CGNSTree", None, bases, label="CGNSTree_t")
+
+
+def test_cell_fields_follow_element_numbers():
+    """The first value of a cell field is the one of element 1, stored last here."""
+    pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    zone = _two_section_zone()
+    zone[2].append(_solution("CellCenter", "number", np.array([1.0, 2.0])))
+    grid = cgns_vtk.CGNSTreeToVtk(_tree(zone))
+
+    numbers = numpy_support.vtk_to_numpy(grid.GetCellData().GetArray("number"))
+    cells = {
+        number: [grid.GetCell(cell).GetPointId(i) for i in range(3)]
+        for cell, number in enumerate(numbers.tolist())
+    }
+    assert cells == {1.0: [0, 1, 2], 2.0: [0, 2, 3]}
+
+
+@pytest.mark.parametrize("location", ["Vertex", "CellCenter"])
+def test_field_and_tags_of_the_same_name_are_kept(location, caplog):
+    """Tags are merged with each other, but not with a field."""
+    pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    values = np.array([1.5, 0.0, 2.5, 0.0])[: 4 if location == "Vertex" else 2]
+    zone = _two_section_zone()
+    zone[2].append(_solution(location, "wall", values))
+    region = _bc("wall_ZSR", [1], location)
+    region[3] = "ZoneSubRegion_t"
+    boundary = _node("ZoneBC", None, [_bc("wall", [2], location)], label="ZoneBC_t")
+    zone[2] += [boundary, region]
+
+    grid = cgns_vtk.CGNSTreeToVtk(_tree(zone))
+    data = grid.GetPointData() if location == "Vertex" else grid.GetCellData()
+
+    assert data.GetNumberOfArrays() == 2
+    field = numpy_support.vtk_to_numpy(data.GetArray("wall"))
+    tag = numpy_support.vtk_to_numpy(data.GetArray("wall_tag"))
+    assert field.tolist() == values.tolist()
+    assert tag.tolist() == [1, 1, 0, 0][: len(values)]
+    assert "'wall' has the name of a field" in caplog.text
+
+
+def test_big_endian_arrays_keep_their_values():
+    pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    zone = _two_section_zone()
+    zone[2].append(_solution("Vertex", "p", np.array([1, 2, 3, 4], dtype=">f8")))
+    grid = cgns_vtk.CGNSTreeToVtk(_tree(zone, g=np.array([5, 6], dtype=">i4")))
+
+    for data, name, expected in [
+        (grid.GetPointData(), "p", [1.0, 2.0, 3.0, 4.0]),
+        (grid.GetFieldData(), "g", [5, 6]),
+    ]:
+        assert numpy_support.vtk_to_numpy(data.GetArray(name)).tolist() == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [np.ones((2, 2, 2)), np.array([1j]), np.array([[b"a", b"b"]])],
+    ids=["3D", "complex", "text-table"],
+)
+def test_unsupported_arrays_are_ignored_with_a_warning(value, caplog):
+    """The mesh and the other values are still displayed."""
+    pytest.importorskip("vtk")
+    zone = _two_section_zone()
+    zone[2].append(_solution("Vertex", "wave", np.arange(4) * 1j))
+    grid = cgns_vtk.CGNSTreeToVtk(_tree(zone, bad=value, good=np.array([2.0])))
+
+    assert grid.GetNumberOfCells() == 2
+    assert grid.GetPointData().GetArray("wave") is None
+    assert grid.GetFieldData().GetAbstractArray("bad") is None
+    assert grid.GetFieldData().GetArray("good").GetTuple1(0) == 2.0
+    assert "'bad' is ignored" in caplog.text and "'wave' is ignored" in caplog.text
+
+
+def test_point_and_edge_tags_of_the_same_name_can_be_saved(tmp_path):
+    """CGNS siblings need distinct names, VTK arrays of points and cells do not."""
+    vtk = pytest.importorskip("vtk")
+    from plaid import Sample
+
+    grid = vtk.vtkUnstructuredGrid()
+    points = vtk.vtkPoints()
+    for point in [(0, 0, 0), (1, 0, 0), (0, 1, 0)]:
+        points.InsertNextPoint(point)
+    grid.SetPoints(points)
+    grid.InsertNextCell(vtk.VTK_TRIANGLE, 3, [0, 1, 2])
+    grid.InsertNextCell(vtk.VTK_LINE, 2, [0, 1])
+    for data, mask in ((grid.GetPointData(), [1, 1, 0]), (grid.GetCellData(), [0, 1])):
+        array = vtk.vtkSignedCharArray()
+        array.SetName("wall")
+        for value in mask:
+            array.InsertNextValue(value)
+        data.AddArray(array)
+
+    sample = Sample()
+    sample.add_tree(cgns_vtk.VtkToCGNSTree(grid))
+    sample.save_to_dir(tmp_path / "sample")
+    loaded = Sample.load_from_dir(tmp_path / "sample")
+
+    assert loaded.get_nodal_tags()["wall"].tolist() == [0, 1]
+    assert loaded.get_element_tags()["wall_EdgeCenter"].tolist() == [1]
+    restored = cgns_vtk.CGNSTreeToVtk(loaded.get_tree())
+    tags = restored.GetCellData().GetArray("wall")
+    assert [tags.GetTuple1(i) for i in range(2)] == [0, 1]
