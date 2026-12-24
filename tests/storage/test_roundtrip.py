@@ -600,6 +600,60 @@ def test_empty_split_cgns(tmp_path, num_proc):
     assert loaded["test"] == []
 
 
+def _typed_sample(index: int, types: dict[float, str | None]) -> Sample:
+    """Build a sample whose node ``Foo`` has the given CGNS type at each time."""
+    sample = Sample()
+    for time, cgns_type in types.items():
+        sample.init_base(2, 2, "Base", time=time)
+        zone = sample.init_zone(ZONE_SHAPE, zone="Zone", base="Base", time=time)
+        sample.add_global("sample_index", index, time=time)
+        if cgns_type is not None:
+            field = ["v", np.arange(3.0) + index, [], "DataArray_t"]
+            zone[2].append(["Foo", None, [field], cgns_type])
+    return sample
+
+
+_SOLUTION, _DISCRETE = {0.0: "FlowSolution_t"}, {0.0: "DiscreteData_t"}
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("num_proc", [1, 2])
+@pytest.mark.parametrize(
+    "splits",
+    [
+        {"train": [_SOLUTION, _DISCRETE]},
+        {"train": [_SOLUTION, _DISCRETE, _SOLUTION, _DISCRETE]},  # within a shard
+        {"train": [_SOLUTION, _SOLUTION], "test": [_DISCRETE, _DISCRETE]},
+        {"train": [{0.0: "FlowSolution_t", 1.0: "DiscreteData_t"}] * 2},
+    ],
+    ids=["samples", "shard", "splits", "times"],
+)
+def test_write_rejects_cgns_type_change(tmp_path, backend, num_proc, splits):
+    samples = {
+        name: [_typed_sample(i, types) for i, types in enumerate(split)]
+        for name, split in splits.items()
+    }
+
+    with pytest.raises(
+        ValueError, match="'Base/Zone/Foo'.*'FlowSolution_t'.*'DiscreteData_t'"
+    ):
+        _save_and_load(tmp_path / "ds", samples, backend, num_proc)
+    assert not (tmp_path / "ds").exists()
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_roundtrip_cgns_types(tmp_path, backend):
+    """A missing node is not a type change, and ``cgns`` stores each sample whole."""
+    other = _DISCRETE if backend == "cgns" else _SOLUTION
+    samples = [_typed_sample(i, t) for i, t in enumerate([_SOLUTION, {0.0: None}])]
+    splits = {"train": samples, "test": [_typed_sample(2, other)]}
+
+    loaded = _save_and_load(tmp_path / "ds", splits, backend)
+
+    for name, expected in splits.items():
+        _assert_same_samples(loaded[name], expected)
+
+
 @pytest.mark.parametrize("backend", FLAT_BACKENDS)
 @pytest.mark.parametrize("num_proc", [1, 2])
 def test_empty_split_rejected(tmp_path, backend, num_proc):

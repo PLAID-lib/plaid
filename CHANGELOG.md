@@ -71,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `save_to_disk` removes what it wrote when a first write fails, so that a retry does not need `overwrite=True`.
 - (storage) `save_to_disk` with `num_proc > 1` no longer waits forever when a worker process dies (crash in a library, lack of memory) or when `worker_initializer` fails: it raises a `RuntimeError`, removes an incomplete new dataset and keeps an existing one.
 - (storage) `save_to_disk` with the `zarr` and `hf_datasets` backends raises a `ValueError` naming the node instead of silently altering a text: NUL character before its end, array of several strings, or constant multi-character bytes. Trailing NUL padding is still removed.
+- (storage) `save_to_disk` with the `zarr` and `hf_datasets` backends raises a `ValueError` naming the node and both types when the same path has different CGNS types in different samples, splits or times. The last type used to replace the others, so that `get_field` could return `None`. Datasets already written this way must be regenerated.
 - (storage) accented (UTF-8) text values stored as `S1` arrays round-trip with the `zarr` and `hf_datasets` backends.
 - (storage) `Converter.sample_to_plaid` keeps the stored dtypes with `hf_datasets`.
 - (storage) `push_to_hub` works again with the `cgns` and `zarr` backends: it used `HfApi.upload_large_folder`, which `huggingface_hub` 2.7 no longer has.

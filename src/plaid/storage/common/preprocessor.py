@@ -130,6 +130,21 @@ def _check_constant(path: str, value: np.ndarray) -> None:
     raise ValueError(f"Constant feature '{path}' cannot be stored: {reason}")
 
 
+def _merge_cgns_types(merged: dict[str, str], cgns_types: dict[str, str]) -> None:
+    """Add ``cgns_types`` to ``merged``, as only one CGNS type is stored per path.
+
+    Raises:
+        ValueError: If a path already has another CGNS type.
+    """
+    for path, cgns_type in cgns_types.items():
+        known = merged.setdefault(path, cgns_type)
+        if known != cgns_type:
+            raise ValueError(
+                f"'{path}' has the CGNS type '{known}' in some samples or times and "
+                f"'{cgns_type}' in others: use different names, or the 'cgns' backend"
+            )
+
+
 def build_sample_dict(
     sample: Sample,
 ) -> tuple[dict[str, Any], set[str], dict[str, str]]:
@@ -172,7 +187,7 @@ def build_sample_dict(
 
     Raises:
         ValueError: If a path ends with the reserved suffix "_times", if a feature
-            changes dtype or leading dimensions between times, or if a text has a NUL
+            changes CGNS type, dtype or leading dimensions between times, or if a text has a NUL
             character before its end, is not UTF-8 or is an array of several strings.
     """
     sample_flat_trees = {}
@@ -190,7 +205,7 @@ def build_sample_dict(
             if k.split("/")[1:2] != ["Time"] and k != "CGNSLibraryVersion"
         )
 
-        sample_cgns_types.update(cgns_types)
+        _merge_cgns_types(sample_cgns_types, cgns_types)
 
     reserved = sorted(path for path in all_paths if path.endswith("_times"))
     if reserved:
@@ -445,7 +460,8 @@ def process_shard(
             - n_samples_processed (int): Number of samples processed in this shard.
 
     Raises:
-        ValueError: If inconsistent feature types are detected for the same path within the shard.
+        ValueError: If inconsistent feature types or CGNS types are detected for the same path
+            within the shard.
     """
     split_constant_leaves = {}
     split_all_paths = set()
@@ -463,7 +479,7 @@ def process_shard(
         sample_dict, all_paths, sample_cgns_types = build_sample_dict(sample)
 
         split_all_paths.update(sample_dict.keys())
-        shard_global_cgns_types.update(sample_cgns_types)
+        _merge_cgns_types(shard_global_cgns_types, sample_cgns_types)
 
         # Feature type inference
         for path in all_paths:
@@ -708,7 +724,7 @@ def preprocess_splits(
             n_samples,
         ) in shards_data:
             split_all_paths[split_name].update(all_paths)
-            global_cgns_types.update(shard_cgns)
+            _merge_cgns_types(global_cgns_types, shard_cgns)
             for path, traits in shard_traits.items():
                 global_traits.setdefault(path, set()).update(traits)
 
