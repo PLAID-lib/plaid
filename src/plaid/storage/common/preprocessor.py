@@ -37,7 +37,7 @@ Trait = Literal[
 ]
 
 
-def exit_with_parent(parent: Any) -> None:
+def exit_with_parent(parent: Any) -> None:  # pragma: no cover - runs in workers
     """Make the current process exit within about a second of the death of its parent.
 
     Otherwise, a worker whose parent is killed waits forever for its next job.
@@ -61,7 +61,9 @@ def exit_with_parent(parent: Any) -> None:
     Thread(target=wait_and_exit, daemon=True).start()
 
 
-def _initialize_process(initializer: Callable[[], None] | None = None) -> None:
+def _initialize_process(  # pragma: no cover - runs in workers
+    initializer: Callable[[], None] | None = None,
+) -> None:
     """Tie a process to its parent, then call ``initializer``."""
     exit_with_parent(mp.parent_process())
     if initializer is not None:
@@ -285,6 +287,11 @@ def build_sample_dict(
                 _check_time_node(path, value, time)
             elif path != "CGNSLibraryVersion":
                 all_paths.add(path)
+                # A sample may have no ``Time`` node: reading adds it anyway.
+                base = path.split("/", 1)[0]
+                cgns_types[f"{base}/Time"] = "BaseIterativeData_t"
+                cgns_types[f"{base}/Time/IterationValues"] = "DataArray_t"
+                cgns_types[f"{base}/Time/TimeValues"] = "DataArray_t"
 
         _merge_cgns_types(sample_cgns_types, cgns_types)
 

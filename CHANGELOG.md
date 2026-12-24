@@ -49,13 +49,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (typing) ship `py.typed`, so that type checkers use the annotations of plaid.
 - (typing) `Sample.get_nodes`, `get_elements`, `get_nodal_tags` and `get_element_tags` are annotated with `np.ndarray`.
 - (CI) the lint workflow runs pyright and fails on any error, and ruff also checks the `B`, `UP` and `SIM` rules.
-- (storage) split names must be letters, digits and underscores, or several such words separated by single dots, with all backends: `save_to_disk`, `push_to_hub` and `plaid-tools` refuse the others before writing anything. Names such as `train-1` were accepted by `cgns` and `zarr`; existing datasets stay readable.
+- (storage) split names must be letters, digits and underscores, or several such words separated by single dots, and not `all`, with all backends: `save_to_disk`, `push_to_hub` and `plaid-tools` refuse the others before writing anything. Names such as `train-1` were accepted by `cgns` and `zarr`; existing datasets stay readable, and `plaid-tools partition` can write each split again under another name.
 - (sample) `Sample.add_global` refuses the name `Time`, which is the node that holds the time of the `Global` base.
-- (storage/zarr) chunks full of zeros are written too, so that a lost chunk can be detected. Datasets with many zeros have more files.
-- (dataset-viewer) **behaviour change:** the viewer answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
-- (plaid-serve) a connection without any progress for 30 seconds, while reading a request or sending a reply, is closed.
+- (storage/zarr) chunks full of zeros are written too, so that a lost chunk can be detected. Datasets with many zeros have more files (up to 70% more in a test, written in about 25% more time).
+- (dataset-viewer) the viewer answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
+- (plaid-serve) a connection blocked for 30 seconds while reading a request or sending a reply is closed. A client that reads less than a few KB/s is closed too.
 - (plaid-check) messages about globals give the time: `train[0][0.0] global/x`.
-- (dataset-viewer) `PlaidDatasetService.get_sample_summary` and `SampleSummary` are removed: the method failed with every `Sample`.
 - (ci) the test jobs have a maximum duration.
 
 ### Fixed
@@ -130,9 +129,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) changing the datasets root refreshes features, samples, Globals and the 3D view when both roots contain a dataset with the same name; removing a Hub dataset clears all its cached metadata; invalid preferences files no longer prevent startup.
 - (docs) fix the conda development setup commands and add `plaid.cli.tools` and `plaid.viewer.paraview_session` to the API reference navigation.
 - (examples) the client-server example runs with the current API, and `import plaid.downloadable_examples` no longer emits a beartype warning.
-- (storage) `zarr` and `hf_datasets` refuse to write a `<Base>/Time` node whose content would be changed or lost when reading, instead of losing it silently. The `cgns` backend stores it.
+- (storage) `zarr` and `hf_datasets` refuse to write a `<Base>/Time` node whose content would be changed or lost when reading, instead of losing it silently. A node without value, or absent, is still accepted and gets its usual value when reading. The `cgns` backend stores any content.
 - (sample/storage) names that a backend loses or cannot read back are refused at creation and at write: empty, `.`, `..`, with a leading space, a backslash or a control character. Existing samples and datasets stay readable.
-- (storage) with `zarr` and `hf_datasets`, a node whose CGNS type differs between samples, splits or times raises a `ValueError` instead of taking the last type everywhere. Datasets already written with such a conflict must be written again.
 - (storage) `indexers` made of booleans or floats raise a `TypeError` instead of being cast to integers, which read wrong values; convert a mask with `np.flatnonzero(mask)`. Unsigned indices too large for int64 raise an `IndexError`.
 - (storage) `format_version` is also set for `hf_datasets` datasets with variable arrays of 3 dimensions or more, which plaid 1.1.0 misreads.
 - (storage) parallel writes no longer leave worker processes behind when the main process is killed (SIGKILL, SIGTERM, lack of memory).
@@ -142,6 +140,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) bases of any name that contain a mesh are offered, not only those starting with `Base_`. With the `cgns` backend, **Sample Globals** alone shows the Globals of the sample.
 - (dataset-viewer) the temporary cache directory is only accessible to its owner.
 - (ci) the release checksum workflow uses the tag of the release that triggered it, or the one given to a manual run, and fails if the download fails.
+
+### Removed
+
+- (dataset-viewer) remove `PlaidDatasetService.get_sample_summary` and `SampleSummary`: the method failed with every `Sample`.
 
 ## [1.1.0] - 2026-12-11
 

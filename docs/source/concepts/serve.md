@@ -72,7 +72,7 @@ host. Behind a reverse proxy, declare the name that the proxy forwards. Requests
 sent by the web pages of other sites are refused too.
 
 The server closes a connection on which nothing is sent or received for 30 seconds
-while it reads a request or sends a reply. Loading a sample can take longer.
+while it reads a request or sends a reply, or whose client reads less than a few KB/s. Loading a sample can take longer.
 
 Dataset endpoints use `POST` with a JSON object body of at most 1 MiB. The
 server resolves the dataset path in this order:

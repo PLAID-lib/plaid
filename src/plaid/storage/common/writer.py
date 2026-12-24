@@ -136,10 +136,11 @@ def check_split_name(name: str) -> None:
     Raises:
         ValueError: If the name does not follow the rule of ``datasets``.
     """
-    if not re.fullmatch(r"\w+(\.\w+)*", name):
+    if not re.fullmatch(r"\w+(\.\w+)*", name) or name.lower() == "all":
         raise ValueError(
             f"Invalid split name: {name!r}. Use only letters, digits and underscores, "
-            "or several such words separated by single dots."
+            "or several such words separated by single dots, and not 'all', which "
+            "means all splits."
         )
 
 

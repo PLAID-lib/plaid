@@ -138,6 +138,25 @@ def test_same_time_written_in_another_way_is_accepted(tmp_path, backend, change)
         assert _node(sample, "Base/Time/TimeValues", 0.1)[1] == [0.1]
 
 
+def _untyped_nodes(sample):
+    """Read again a sample written without ``Time`` by an older version."""
+    for path in ("Base/Time", "Base/Time/IterationValues", "Base/Time/TimeValues"):
+        _node(sample, path, 0.1)[3] = "None"
+
+
+@pytest.mark.parametrize("change", [_no_nodes, _untyped_nodes])
+@pytest.mark.parametrize("first", [0, 1])
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_ordinary_sample_with_missing_or_untyped_time(tmp_path, backend, first, change):
+    """The nodes are set when reading, with their CGNS types."""
+    samples = [_sample(0, (0.1,)), _sample(1, (0.1,))]
+    change(samples[first])
+    _save(tmp_path / "ds", samples, backend)
+    for sample in _load(tmp_path / "ds"):
+        assert _node(sample, "Base/Time", 0.1)[3] == "BaseIterativeData_t"
+        assert _node(sample, "Base/Time/TimeValues", 0.1)[3] == "DataArray_t"
+
+
 def test_add_global_refuses_time():
     sample = _sample()
     with pytest.raises(ValueError, match="cannot be named 'Time'"):

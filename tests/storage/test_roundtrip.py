@@ -1204,7 +1204,8 @@ def test_parallel_generation_requires_shards(tmp_path, module):
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("overwrite", [False, True])
 @pytest.mark.parametrize(
-    "split", ["", ".", "..", "../../out", "tr/x", "tr\\x", "tr x", "tr-x", "train\n"]
+    "split",
+    ["", ".", "..", "../../out", "tr/x", "tr\\x", "tr x", "tr-x", "train\n", "all"],
 )
 def test_invalid_split_name_writes_nothing(tmp_path, backend, overwrite, split):
     called = []

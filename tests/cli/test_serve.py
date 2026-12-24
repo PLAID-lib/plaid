@@ -1196,3 +1196,8 @@ def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
     with pytest.raises(OSError, match="ParaView not found"):
         serve.main(["--port", "8123", "--dataset", "/tmp/data", "--ParaViewRun"])
     assert calls == [("bind", "/tmp/data"), ("launch", 8123), "close"]
+
+
+def test_malformed_origin_is_refused():
+    """A page address that cannot be parsed is not one of the server."""
+    assert not serve._is_allowed_request(["localhost"], "http://[", {"localhost"})

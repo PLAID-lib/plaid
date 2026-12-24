@@ -63,7 +63,9 @@ def _check_lost_name(name: str) -> None:
         or any(c < " " or c in "\\\x7f" for c in name)
     ):
         raise ValueError(
-            f"CGNS names cannot be empty, `.` or `..`, start with a space, or contain `\\` or control characters (tab, newline, ...), but got {name=}. Rename it (for a node already in a tree: `node[0] = new_name`)."
+            "CGNS names cannot be empty, `.` or `..`, start with a space, or contain `\\` "
+            f"or control characters (tab, newline, ...), but got {name=}. Rename it (for a "
+            "node already in a tree: `node[0] = new_name`)."
         )
 
 

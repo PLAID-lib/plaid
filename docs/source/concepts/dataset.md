@@ -35,6 +35,12 @@ provides:
   single dots;
 - a persistent backend: `"hf_datasets"`, `"cgns"`, or `"zarr"`.
 
+Nothing is altered silently: writing raises an error that names the node when a backend
+cannot store it. All backends refuse names that are empty, `.` or `..`, start with a space,
+or contain a backslash or a control character. `zarr` and `hf_datasets` also refuse a node
+whose CGNS type differs between samples, splits or times, and a `<Base>/Time` node that
+differs from the one made by `Sample`.
+
 ```python
 from plaid import Sample
 from plaid.storage import save_to_disk
