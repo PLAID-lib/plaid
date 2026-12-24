@@ -10,6 +10,7 @@ on:
   pull_request:
   schedule:
     - cron: '0 0 * * *'  # Every day at 00:00 UTC
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
@@ -49,8 +50,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
-        # macOS runners are scarce: only the oldest and newest Python, except every night.
-        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.13"}]') }}
+        # GitHub often has no macOS runner: the jobs wait, then are cancelled, which would
+        # block the pull requests. macOS is only tested every night and on manual runs.
+        # Delete `exclude` to test it everywhere again, once runners are available.
+        exclude: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '[]' || '[{"os":"macos-latest"}]') }}
 
     steps:
       - name: Checkout code

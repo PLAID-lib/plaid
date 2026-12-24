@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`.
 - (dataset-viewer) split `viewer/trame_app/server.py` into `layout`, `vtk_pipeline`, `globals_explorer`, `globals_helpers`, `navigation`, `time_axis`, `features` and `dataset_sources`, without behaviour change.
 - (cgns_vtk) globals of trees with several bases are stored on the root multiblock instead of its first block.
-- (ci) the "Tests passed" check sums up the tests of a pull request, which run on its merge with `main`; branches without a pull request are no longer tested. On macOS, Python 3.12 and 3.13 are tested every night only.
+- (ci) the "Tests passed" check sums up the tests of a pull request, which run on its merge with `main`; branches without a pull request are no longer tested. macOS is tested every night and on manual runs only, because GitHub lacks macOS runners.
 - (packaging) declare the license as the SPDX expression `BSD-3-Clause` (PEP 639); building from source requires `setuptools>=77`.
 - (CI) pass PR titles and release tags through environment variables (#375), pin the publishing actions to commit SHAs, use the locked dependencies, and cancel superseded runs.
 - (tests) run the test suite in parallel with `pytest-xdist` in CI and in the pytest hook, which runs at pre-push instead of pre-commit. Existing clones must sync the development environment and run `pre-commit install` again.

@@ -86,6 +86,15 @@ uv run bash run_examples.sh           # [unix]
 uv run cmd /c .\run_examples.bat      # [win]
 ```
 
+The CI runs them on Linux and Windows for each pull request. macOS is only tested every
+night on `main`, because GitHub often has no macOS runner available. If your change may
+behave differently on macOS, or before a release, start the "Tests and Examples" workflow
+by hand on your branch: it also tests macOS.
+
+```bash
+gh workflow run testing.yml --ref my-branch
+```
+
 ## 5. Documentation
 
 The documentation is built with [Zensical](https://zensical.org/) and the
