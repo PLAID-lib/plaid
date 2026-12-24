@@ -275,6 +275,10 @@ def init_from_disk(
     num_samples = infos.num_samples
 
     datasetdict = get_backend(backend).init_from_disk(path=local_dir)
+    # Some backends list the splits in the order of the disk.
+    for split in num_samples:
+        if split in datasetdict:
+            datasetdict[split] = datasetdict.pop(split)
 
     if splits is None:
         splits = list(datasetdict.keys())

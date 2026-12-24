@@ -1450,15 +1450,117 @@ def test_check_dataset_accepts_global_absent_at_some_times(tmp_path, backend) ->
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)
-def test_check_dataset_compares_shapes_of_late_globals(tmp_path, backend) -> None:
+def test_check_dataset_accepts_globals_of_variable_size(tmp_path, backend) -> None:
     samples = _transient_samples()
-    samples[0].add_global("late", np.arange(2.0), time=1.0)
-    samples[1].add_global("late", np.arange(3.0), time=1.0)
+    for index, sample in enumerate(samples):
+        sample.add_global("late", np.arange(2.0 + index), time=1.0)
+        sample.add_global("text", "a" * (index + 1), time=0.0)
+        sample.add_global("matrix", np.ones((2, 2 + index)), time=0.0)
     path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert _messages(path) == []
+
+
+def test_check_dataset_compares_dimensions_of_late_globals(tmp_path) -> None:
+    """The other backends refuse to write them."""
+    samples = _transient_samples()
+    samples[0].add_global("late", np.arange(4.0), time=1.0)
+    samples[1].add_global("late", np.ones((2, 2)), time=1.0)
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
 
     assert [m[:2] for m in _messages(path)] == [
         ("GLOBAL_SHAPE_MISMATCH", "global/late")
     ]
+
+
+def _problem_dataset(path: Path, samples: list[Sample], backend: str) -> Path:
+    """Write samples with a problem definition named ``problem``."""
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"train": "all"},
+        test_split={"test": "all"},
+    )
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": range(len(samples)), "test": [0]},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+    return path
+
+
+def _problem_samples(n: int) -> list[Sample]:
+    samples = [Sample() for _ in range(n)]
+    for index, sample in enumerate(samples):
+        sample.add_global("x", 1.0 + index)
+        sample.add_global("y", 2.0 + index)
+    return samples
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("name", ["x", "y"])
+def test_check_dataset_reports_problem_feature_absent_from_a_sample(
+    tmp_path, backend, name
+) -> None:
+    samples = _problem_samples(3)
+    samples[2].del_global(name)
+    path = _problem_dataset(tmp_path / "dataset", samples, backend)
+
+    errors = [
+        (m.code, m.location)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.severity == "error"
+    ]
+    assert errors == [
+        (
+            "PB_DEF_FEATURE_READ_ERROR",
+            f"problem_definitions/problem/train_split/train[2] Global/{name}",
+        )
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("empty", [0, 1])
+def test_check_dataset_accepts_empty_sample(tmp_path, backend, empty) -> None:
+    samples = _problem_samples(3)
+    samples[empty] = Sample()
+    path = _problem_dataset(tmp_path / "dataset", samples, backend)
+
+    assert not check_dataset(path, show_progress=False).has_errors()
+
+
+def test_check_dataset_reports_cgns_sample_without_mesh(tmp_path) -> None:
+    samples = [*_transient_samples(), Sample()]
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
+    # Nothing tells an empty sample from one that lost its directory of meshes
+    empty = ("MISSING_MESH", "train[2]")
+    assert [m[:2] for m in _messages(path)] == [empty]
+    assert not check_dataset(path, show_progress=False).has_errors()
+
+    for mesh in (path / "data/train/sample_000000001/meshes").iterdir():
+        mesh.unlink()
+    assert [
+        (m.severity, m.code, m.location)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.code != "DUPLICATED_DATA"
+    ] == [("error", "MISSING_MESH", "train[1]"), ("warning", *empty)]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_check_dataset_reports_missing_last_sample(tmp_path, backend) -> None:
+    path = _write_dataset(tmp_path / "dataset", _transient_samples(), backend)
+    shutil.rmtree(path / "data/train/sample_000000001")
+
+    assert [m[:2] for m in _messages(path)] == [("SPLIT_COUNT_MISMATCH", "train")]
+
+
+def test_main_unknown_problem_definition_without_any(tmp_path, capsys) -> None:
+    path = _write_dataset(tmp_path / "dataset", _transient_samples(), "cgns")
+
+    assert main([str(path), "--problem-definition", "ghost"]) == 1
+    assert "PB_DEF_UNKNOWN problem_definitions/ghost" in capsys.readouterr().out
 
 
 def _samples_with_zeros() -> list[Sample]:
@@ -1499,8 +1601,7 @@ def test_check_dataset_reports_missing_chunk(tmp_path, num_proc) -> None:
         (
             "MISSING_CHUNK",
             "test[1] Global/varying",
-            "1 of 1 zarr chunks are missing and would be read as zeros, please copy or "
-            "download the dataset again",
+            "1 of 1 zarr chunks are missing, please copy or download the dataset again",
         )
     ]
     assert main([str(path), "--split", "test"]) == 1

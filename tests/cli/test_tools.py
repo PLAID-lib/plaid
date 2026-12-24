@@ -1,6 +1,9 @@
 """Round-trip and validation tests for dataset operations."""
 
 import runpy
+import shutil
+import signal
+import subprocess
 import sys
 
 import numpy as np
@@ -332,6 +335,198 @@ def test_cli_operation_error(source, tmp_path, capsys):
         )
     assert exc.value.code == 2
     assert "Unknown split" in capsys.readouterr().err
+
+
+_BACKENDS = ["cgns", "hf_datasets", "zarr"]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("operation", ["subset", "merge", "partition"])
+def test_source_with_another_sample_count_is_refused(tmp_path, backend, operation):
+    source = _source(tmp_path / "source", backend)
+    infos = source / "infos.yaml"
+    if backend == "hf_datasets":
+        infos.write_text(infos.read_text().replace("train: 4", "train: 5"))
+        message = "split 'train' has 4 samples.*declares 5"
+    else:
+        shutil.rmtree(source / "data" / "train" / "sample_000000003")
+        message = "split 'train' has 3 samples.*declares 4"
+    output = tmp_path / "output"
+
+    with pytest.raises(ValueError, match=message):
+        if operation == "subset":
+            tools.subset(source, output)
+        elif operation == "merge":
+            tools.merge([_source(tmp_path / "complete"), source], output)
+        else:
+            tools.partition(source, output, ratios=["a=0.5", "b=0.5"])
+    assert not output.exists()
+
+    # The complete splits can still be extracted.
+    tools.subset(source, output, select=["test"])
+    assert _values(output) == {"test": [4, 5]}
+
+
+def test_source_without_a_declared_split_is_refused(source, tmp_path):
+    shutil.rmtree(source / "data" / "test")
+    with pytest.raises(ValueError, match="split 'test' has 0 samples.*declares 2"):
+        tools.subset(source, tmp_path / "output")
+
+
+def test_source_with_an_empty_split(source, tmp_path):
+    """A split declared with 0 samples needs no directory."""
+    shutil.rmtree(source / "data" / "test")
+    infos = source / "infos.yaml"
+    infos.write_text(infos.read_text().replace("test: 2", "test: 0"))
+    tools.subset(source, tmp_path / "output")
+    assert _values(tmp_path / "output") == {"train": [0, 1, 2, 3]}
+
+
+def test_subset_refuses_missing_zarr_chunk(tmp_path):
+    source = _source(tmp_path / "source", "zarr")
+    (source / "data/train/sample_000000002/Global__value/c/0").unlink()
+    with pytest.raises(ValueError, match="sample 2 of split 'train'.*Global/value"):
+        tools.subset(source, tmp_path / "output")
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["source"]
+
+
+@pytest.mark.parametrize("place", ["new", "data/train/new", "data/../new"])
+def test_output_inside_a_source_is_refused(source, tmp_path, place):
+    before = sorted(source.rglob("*"))
+    other = _source(tmp_path / "other")
+    (tmp_path / "link").symlink_to(source)
+    for root in (source, tmp_path / "link"):
+        with pytest.raises(ValueError, match="inside the source"):
+            tools.subset(source, root / place)
+        with pytest.raises(ValueError, match="inside the source"):
+            tools.merge([other, source], root / place)
+        with pytest.raises(ValueError, match="inside the source"):
+            tools.partition(source, root / place, counts=["a=6"])
+    assert sorted(source.rglob("*")) == before
+
+
+def _damage_chunk(source):
+    chunk = source / "data/train/sample_000000001/Global__value/c/0"
+    chunk.write_bytes(b"\x01garbage")
+
+
+def _damage_sample(source):
+    (source / "data/train/sample_000000001/zarr.json").unlink()
+
+
+def _damage_infos(source):
+    (source / "infos.yaml").write_text("num_samples: [1")
+
+
+def _undeclare_split(source):
+    infos = source / "infos.yaml"
+    infos.write_text(infos.read_text().replace("train: 4", "other: 4"))
+
+
+@pytest.mark.parametrize(
+    "damage,message",
+    [
+        (_damage_chunk, "Cannot read sample 1 of split 'train'"),
+        (_damage_sample, "Cannot read sample 1 of split 'train'"),
+        (_damage_infos, "infos.yaml"),
+        (_undeclare_split, "['train'] are not declared"),
+    ],
+)
+def test_cli_damaged_source(tmp_path, capsys, damage, message):
+    source = _source(tmp_path / "source", "zarr")
+    damage(source)
+    with pytest.raises(SystemExit) as exc:
+        tools.main(["subset", str(source), str(tmp_path / "output")])
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="SIGTERM cannot be caught")
+def test_cli_cleans_up_on_sigterm(source, tmp_path):
+    script = """
+import os, signal, sys
+from plaid.cli import tools
+
+def interrupted_save(output_folder, **kwargs):
+    output_folder.mkdir()
+    (output_folder / "partial").write_text("x")
+    print(*os.listdir(output_folder.parent.parent), flush=True)
+    os.kill(os.getpid(), signal.SIGTERM)
+    signal.pause()
+
+tools.save_to_disk = interrupted_save
+tools.main(sys.argv[1:])
+"""
+    folder = tmp_path / "folder"
+    result = subprocess.run(
+        [sys.executable, "-c", script, "subset", str(source), str(folder / "output")],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.stdout.startswith(".plaid-tools-")
+    assert result.returncode == 128 + signal.SIGTERM
+    assert "Traceback" not in result.stderr
+    assert list(folder.iterdir()) == []
+
+
+def test_index_equal_to_the_split_size():
+    with pytest.raises(ValueError, match=r"Sample index 4 outside \[0, 4\)"):
+        tools._indices("4", 4)
+
+
+def test_merge_ignores_format_version(source, tmp_path):
+    second = _source(tmp_path / "second")
+    infos = second / "infos.yaml"
+    infos.write_text(infos.read_text() + "format_version: 2\n")
+    assert Infos.from_path(infos).format_version == 2
+
+    tools.merge([source, second], tmp_path / "output")
+    assert _values(tmp_path / "output")["train"] == [0, 1, 2, 3, 0, 1, 2, 3]
+
+
+def test_cli_seed(source, tmp_path):
+    values = {}
+    for name, seed in {"a": [], "b": ["--seed", "42"], "c": ["--seed", "1"]}.items():
+        arguments = ["partition", str(source), str(tmp_path / name), *seed]
+        tools.main([*arguments, "--counts", "all_samples=6"])
+        values[name] = _values(tmp_path / name)["all_samples"]
+    # Orders given by ``numpy.random.default_rng(seed).permutation(6)``
+    assert values["a"] == values["b"] == [3, 2, 5, 4, 1, 0]
+    assert values["c"] == [4, 0, 2, 1, 5, 3]
+
+
+def test_ratios_tolerance():
+    third = "0.3333333333"
+    assert tools._sizes([f"a={third}", f"b={third}", f"c={third}"], 9, True) == {
+        "a": 3,
+        "b": 3,
+        "c": 3,
+    }
+    for ratio in ("0.499999", "0.500001"):
+        with pytest.raises(ValueError, match="sum to 1"):
+            tools._sizes(["a=0.5", f"b={ratio}"], 10, True)
+
+
+def test_cli_existing_output(source, capsys):
+    with pytest.raises(SystemExit) as exc:
+        tools.main(["subset", str(source), str(source)])
+    assert exc.value.code == 2
+    assert "Output already exists" in capsys.readouterr().err
+    assert signal.getsignal(signal.SIGTERM) == signal.SIG_DFL
+
+
+def test_output_is_staged_next_to_it(source, tmp_path, monkeypatch):
+    """The final rename needs both on the same file system."""
+    staged = []
+
+    def save(output_folder, **kwargs):
+        staged.append(output_folder)
+        save_to_disk(output_folder, **kwargs)
+
+    monkeypatch.setattr(tools, "save_to_disk", save)
+    tools.subset(source, tmp_path / "new" / "output")
+    assert staged[0].parent.parent == tmp_path / "new"
 
 
 def test_module_entrypoint(source, tmp_path, monkeypatch):

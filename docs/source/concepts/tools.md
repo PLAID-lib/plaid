@@ -4,9 +4,15 @@
 also be run as `python -m plaid.cli.tools`. Use `--help` on any subcommand.
 
 Every operation creates a **new dataset**; an existing output path is rejected,
-even if empty. Sources are never modified. Output is staged in a temporary
-sibling directory and published after writing succeeds. Failed writes are
-cleaned up.
+even if empty, and so is an output inside a source. Sources are never modified. Output is staged in a temporary
+sibling directory and published after writing succeeds. Failed or interrupted
+writes (Ctrl-C, SIGTERM) are cleaned up.
+
+A source is refused if a split to read has another number of samples than
+`num_samples` in its `infos.yaml`: samples were lost, or it is a partial download.
+Select complete splits with `--select`, or correct `num_samples` if the partial copy
+is intended. `zarr` arrays that lost a chunk are refused too, for datasets written
+after version 1.1.0.
 
 ## Output backend
 

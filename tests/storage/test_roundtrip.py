@@ -1,7 +1,9 @@
 """Write/read roundtrip checks shared by all storage backends."""
 
 import fnmatch
+import json
 import os
+import pickle
 import shutil
 import subprocess
 import sys
@@ -1024,6 +1026,91 @@ def test_zarr_streaming_heterogeneous(fake_hub):
         next(missing)
 
 
+def _dataset_with_chunks(path):
+    """Two samples with an array of 2 chunks, a text and ``a__b``."""
+    samples = [Sample(), Sample()]
+    for index, sample in enumerate(samples):
+        sample.add_global("large", np.arange(5_000_010.0) + index)
+        sample.add_global("text", f"text {index}")
+        sample.add_global("a__b", 1.0 + index)
+    _save_and_load(path, {"train": samples}, "zarr")
+    return init_from_disk(path)
+
+
+def test_zarr_missing_chunk_is_refused(tmp_path):
+    datasets, converters = _dataset_with_chunks(tmp_path / "ds")
+    dataset, converter = datasets["train"], converters["train"]
+    folder = tmp_path / "ds/data/train/sample_000000001"
+    (folder / "Global__large/c/1").unlink()
+
+    message = r"'Global/large'.*sample_000000001.Global__large.c.1"
+    with pytest.raises(FileNotFoundError, match=message):
+        converter.to_plaid(dataset, 1)
+    with pytest.raises(FileNotFoundError, match=message):
+        converter.to_plaid(dataset, 1, features=["Global/large"])
+    with pytest.raises(FileNotFoundError, match=message):
+        converter.sample_to_plaid(dataset[1])
+    with pytest.raises(FileNotFoundError, match=message):
+        dataset[1]["Global/large"][:]
+
+    # What does not need the lost chunk is still read, also in a worker process.
+    for loaded in (dataset, pickle.loads(pickle.dumps(dataset))):
+        converter.to_plaid(loaded, 0)
+        sample = converter.to_plaid(loaded, 1, features=["Global/text"])
+        assert sample.get_global("text").tobytes() == b"text 1"
+        for indexer in (slice(3, 5), [3, 4]):
+            sample = converter.to_plaid(
+                loaded,
+                1,
+                features=["Global/large"],
+                indexers={"Global/large": indexer},
+            )
+            assert sample.get_global("large").tolist() == [4.0, 5.0]
+        for indexer in (slice(5_000_000, 5_000_002), [5_000_001]):
+            with pytest.raises(FileNotFoundError, match=message):
+                converter.to_plaid(
+                    loaded,
+                    1,
+                    features=["Global/large"],
+                    indexers={"Global/large": indexer},
+                )
+
+
+@pytest.mark.parametrize("name", ["text", "a__b"])
+def test_zarr_missing_chunk_names_the_feature(tmp_path, name):
+    datasets, converters = _dataset_with_chunks(tmp_path / "ds")
+    folder = tmp_path / "ds/data/train/sample_000000000"
+    shutil.rmtree(folder / f"Global__{name}" / "c")
+
+    with pytest.raises(FileNotFoundError, match=f"'Global/{name}'.*sample_000000000"):
+        converters["train"].to_plaid(datasets["train"], 0)
+
+
+def test_zarr_missing_chunk_of_old_dataset_is_zero(tmp_path):
+    """Before the ``plaid_all_chunks`` attribute, zero chunks were not written."""
+    datasets, converters = _dataset_with_chunks(tmp_path / "ds")
+    array = tmp_path / "ds/data/train/sample_000000001/Global__large"
+    metadata = json.loads((array / "zarr.json").read_text())
+    del metadata["attributes"]["plaid_all_chunks"]
+    (array / "zarr.json").write_text(json.dumps(metadata))
+    (array / "c/1").unlink()
+
+    sample = converters["train"].to_plaid(datasets["train"], 1)
+    assert sample.get_global("large")[4_999_999:].tolist() == [5_000_000.0] + [0.0] * 10
+
+
+def test_zarr_streaming_missing_chunk(fake_hub):
+    _save_and_load(fake_hub, {"train": _make_samples([1.0, 2.0])}, "zarr")
+    (fake_hub / "data/train/sample_000000001/Global__value/c/0").unlink()
+
+    datasets, converters = storage_reader.init_streaming_from_hub("org/ds")
+    stream = iter(datasets["train"])
+    converters["train"].sample_to_plaid(next(stream))
+    sample = next(stream)
+    with pytest.raises(FileNotFoundError, match="'Global/value'.*sample_000000001"):
+        converters["train"].sample_to_plaid(sample)
+
+
 def _fill_hub(hub, samples, backend):
     pb_defs = {
         "pb": ProblemDefinition(
@@ -1340,3 +1427,15 @@ def test_zarr_reads_only_the_requested_features(tmp_path, monkeypatch, local):
     assert list(read) == ["b"]
     np.testing.assert_array_equal(read["b"], [98, 98])
     assert set(to_var_sample_dict(dataset, 0, None)) == {"a", "b", "c"}
+
+
+@pytest.mark.parametrize("backend", BACKENDS)
+def test_splits_have_the_order_of_infos(tmp_path, backend):
+    """Not the order of the disk, which changes the result of ``plaid-tools``."""
+    names = ["z", "b", "x", "a", "test", "c", "train"]
+    samples = _make_samples([np.arange(3.0)] * len(names))
+    ids = {name: [i] for i, name in enumerate(names)}
+    save_to_disk(tmp_path / "ds", samples.__getitem__, ids, backend=backend)
+    datasets, converters = init_from_disk(tmp_path / "ds")
+    expected = ["train", "test", "a", "b", "c", "x", "z"]
+    assert list(datasets) == list(converters) == expected

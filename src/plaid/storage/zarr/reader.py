@@ -13,6 +13,7 @@ Key features:
 """
 
 import glob
+import json
 import logging
 import os
 from collections.abc import Iterable, Iterator
@@ -23,10 +24,11 @@ import fsspec
 import yaml
 import zarr
 import zarr.errors
-import zarr.storage
 from datasets import IterableDataset
 from datasets.splits import NamedSplit
 from huggingface_hub import hf_hub_download, snapshot_download
+from zarr.core.buffer import Buffer, BufferPrototype
+from zarr.storage import FsspecStore, LocalStore
 
 from plaid.storage.common.bridge import flatten_path, unflatten_path
 from plaid.storage.common.reader import load_infos_from_hub
@@ -39,6 +41,82 @@ logger = logging.getLogger(__name__)
 # ------------------------------------------------------
 # Classes and functions
 # ------------------------------------------------------
+
+
+def _check_lost_chunk(metadata: bytes, feature: str, path: str | Path) -> None:
+    """Fail if a missing chunk was written, instead of letting zarr read zeros.
+
+    Args:
+        metadata (bytes): Content of the ``zarr.json`` of the array.
+        feature (str): Feature stored in the array.
+        path (Union[str, Path]): Path of the missing chunk.
+
+    Raises:
+        FileNotFoundError: If all the chunks of the array were written. Old versions of
+            plaid did not write the chunks full of zeros.
+    """
+    if json.loads(metadata).get("attributes", {}).get("plaid_all_chunks"):
+        raise FileNotFoundError(
+            f"Feature '{feature}' is incomplete, its zarr chunk {path} is missing. "
+            "Please copy or download the dataset again"
+        )
+
+
+# Checking in the stores costs nothing as long as no chunk is missing.
+class _LocalStore(LocalStore):
+    """Store of a split, which refuses to read the arrays that lost a chunk."""
+
+    features_by_key: dict[str, str] = {}
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Recently opened arrays of old datasets, where missing chunks are normal:
+        # reading their metadata again takes up to 10% of the reading time.
+        self._unmarked: set[str] = set()
+
+    def get_sync(self, key: str, **kwargs: Any) -> Buffer | None:
+        value = super().get_sync(key, **kwargs)
+        self._check(key, value)
+        return value
+
+    async def get(self, key: str, *args: Any, **kwargs: Any) -> Buffer | None:
+        value = await super().get(key, *args, **kwargs)
+        self._check(key, value)
+        return value
+
+    def _check(self, key: str, value: Buffer | None) -> None:
+        if value is not None:
+            if key.endswith("/zarr.json") and b"plaid_all_chunks" not in (
+                value.to_bytes()
+            ):
+                if len(self._unmarked) > 10_000:
+                    self._unmarked.clear()
+                self._unmarked.add(key.removesuffix("/zarr.json"))
+            return
+        # Chunks are named <sample>/<feature>/c[/<index>...]
+        parts = key.split("/")
+        array = "/".join(parts[:2])
+        if parts[2:3] == ["c"] and array not in self._unmarked:
+            _check_lost_chunk(
+                (self.root / array / "zarr.json").read_bytes(),
+                self.features_by_key.get(parts[1], unflatten_path(parts[1])),
+                self.root / key,
+            )
+
+
+class _RemoteArrayStore(FsspecStore):
+    """Store of one array, which refuses to read it if it lost a chunk."""
+
+    async def get(
+        self, key: str, prototype: BufferPrototype, *args: Any, **kwargs: Any
+    ) -> Buffer | None:
+        value = await super().get(key, prototype, *args, **kwargs)
+        if value is None and key.split("/")[0] == "c":
+            metadata = await super().get("zarr.json", prototype)
+            if metadata is not None:
+                feature = unflatten_path(self.path.split("/")[-1])
+                _check_lost_chunk(metadata.to_bytes(), feature, f"{self.path}/{key}")
+        return value
 
 
 class ZarrDataset:
@@ -67,8 +145,10 @@ class ZarrDataset:
         self.zarr_group = zarr_group
         self.path = path
         self._features_by_key = {flatten_path(feat): feat for feat in features}
+        if isinstance(zarr_group.store, _LocalStore):
+            zarr_group.store.features_by_key = self._features_by_key
 
-        if isinstance(zarr_group.store, zarr.storage.LocalStore):
+        if isinstance(zarr_group.store, LocalStore):
             # Much faster than opening every group.
             with os.scandir(zarr_group.store.root / zarr_group.path) as entries:
                 names = [entry.name for entry in entries if entry.is_dir()]
@@ -217,7 +297,8 @@ def sample_generator(
             flatten_feat = flatten_path(feat)
             mapper = fsspec.get_mapper(base_url + f"{idx:09d}/{flatten_feat}")
             try:
-                sample[feat] = zarr.open(mapper, mode="r")
+                store = _RemoteArrayStore.from_mapper(mapper, read_only=True)
+                sample[feat] = zarr.open(store, mode="r")
             except zarr.errors.NodeNotFoundError:
                 # The sample does not have this feature. Fail if it does not exist.
                 zarr.open_group(fsspec.get_mapper(base_url + f"{idx:09d}"), mode="r")
@@ -278,7 +359,7 @@ def init_datasetdict_from_disk(
     )
     return {
         sn: ZarrDataset(
-            zarr.open_group(zarr.storage.LocalStore(local_path / sn), mode="r"),
+            zarr.open_group(_LocalStore(local_path / sn), mode="r"),
             path,
             features,
         )

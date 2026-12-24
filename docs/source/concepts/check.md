@@ -10,12 +10,14 @@ It checks:
 
 - required on-disk files and directories;
 - `infos.yaml`, metadata and split sample counts;
-- missing chunks of `zarr` datasets, which would be read as zeros;
+- missing chunks of `zarr` datasets, and missing mesh files of `cgns` ones;
 - sample conversion through the declared storage backend;
 - invalid numeric values such as `None`, empty arrays, `NaN` and `Inf`, in globals,
   coordinates and fields at every time;
+- globals whose number of dimensions changes between samples (their sizes may vary);
 - duplicated samples;
-- optional `problem_definitions/` feature names, splits and indices.
+- optional `problem_definitions/` feature names, splits and indices, and samples without
+  a feature of the problem.
 
 ## Basic usage
 
@@ -69,5 +71,9 @@ strict mode.
       transposed by an older version are not detected when the zone size is right.
     - Missing `zarr` chunks are only detected in datasets whose arrays have the
       attribute `plaid_all_chunks`. Older versions of PLAID did not write the chunks
-      full of zeros, so a missing chunk may be normal there.
+      full of zeros, so a missing chunk may be normal there. Reading an array that has
+      this attribute also fails if a chunk it needs is missing.
+    - A `cgns` sample without `meshes/` directory gives a warning (`MISSING_MESH`): it is
+      either empty or damaged. A `cgns` sample that only lost its last time steps is not
+      detected.
     - In JSON mode, progress bars are disabled to keep the output parseable.

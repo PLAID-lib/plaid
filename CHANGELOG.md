@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) stopping the viewer also closes the ParaView that it launched.
 - (dataset-viewer) picking a base or fields keeps the current sample, and the camera frames the new base.
 - (plaid-serve) chunked bodies and invalid `Content-Length` values are refused with HTTP 400, instead of being treated as an empty request or closing the connection.
+- (plaid-tools) `subset`, `merge` and `partition` refuse a source whose number of samples differs from `infos.yaml`, such as a damaged dataset or a partial download, and an output inside a source. Complete splits can still be selected with `--select`.
+- (plaid-check) `GLOBAL_SHAPE_MISMATCH` is only reported when the number of dimensions of a global changes between samples: texts and arrays of variable size are valid.
 
 ### Fixed
 
@@ -140,7 +142,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `save_to_disk` and `save_problem_definitions_to_disk` refuse the identifiers of `pb_defs` that are paths, such as `../name` or `a/b`: the file was written outside `problem_definitions`, or in a subfolder that is never read.
 - (storage) parallel writes no longer leave worker processes behind when the main process is killed (SIGKILL, SIGTERM, lack of memory).
 - (plaid-check) check globals at every time, and coordinates: NaN or Inf after the first time or in a coordinate were not seen, and a global present at some times only gave false errors. An invalid value that does not change with time is reported once.
-- (plaid-check) report the missing chunks of `zarr` datasets (`MISSING_CHUNK`), which are read as zeros. Only for datasets written from this version on.
+- (plaid-check) report the missing chunks of `zarr` datasets (`MISSING_CHUNK`). Only for datasets written from this version on.
 - (dataset-viewer) `--dataset-id` is honoured when the viewer starts, for local and Hub datasets.
 - (dataset-viewer) bases of any name that contain a mesh are offered, not only those starting with `Base_`. With the `cgns` backend, **Sample Globals** alone shows the Globals of the sample.
 - (plaid-serve) a client that sends a request over 1 MiB receives the error message instead of a closed connection (up to 100 MiB).
@@ -167,6 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-serve) an address that cannot be parsed gets HTTP 400, and the log shows the real port with `--port 0`.
 - (paraview_plugin) the times of a sample are announced in increasing order, whatever the order in which they were added.
 - (paraview_plugin) the self-contained plugin no longer uses type syntax that Python 3.9 of ParaView 5.11 cannot import.
+- (storage/zarr) reading an array that lost a chunk raises a `FileNotFoundError` that names the feature and the file, instead of returning zeros. Only for datasets written from this version on.
+- (plaid-check) report the features of a problem that are absent from any sample, not only from the first one, and `cgns` samples without mesh files (`MISSING_MESH`). Empty samples no longer give errors about missing features.
+- (plaid-check) an unknown `--problem-definition` is an error even if the dataset has no problem definition.
+- (plaid-tools) remove the temporary directory on SIGTERM, and show a readable error for damaged sources.
+- (storage) `init_from_disk` returns the splits in the order of `infos.yaml` with every backend, instead of the order of the disk, so `plaid-tools partition --seed` gives the same result on every machine.
 
 ### Removed
 

@@ -138,7 +138,7 @@ def write_sample(
                 data=value,
                 chunks=_auto_chunks(value.shape, 5_000_000),
                 # Else zero chunks are skipped, like lost ones. The attribute tells
-                # ``plaid-check`` that every chunk must be there.
+                # the readers and ``plaid-check`` that every chunk must be there.
                 config={"write_empty_chunks": True},
                 attributes={"plaid_all_chunks": True},
             )

@@ -189,27 +189,33 @@ def _record_invalid_value(
 
 def _check_zarr_chunks(
     sample: dict[str, Any], location: str, report: CheckReport
-) -> None:
+) -> bool:
     """Report the missing chunks of a stored zarr sample, without reading the others.
 
     Args:
         sample: Zarr array of each feature.
         location: Location of the sample in the report.
         report: Report updated with an error for each incomplete feature.
+
+    Returns:
+        True if no chunk is missing, else the sample cannot be read.
     """
+    complete = True
     for feature, array in sample.items():
         # Old versions of plaid did not write the chunks full of zeros
         if not array.attrs.get("plaid_all_chunks"):
             continue
         missing = array.nchunks - array.nchunks_initialized
         if missing > 0:
+            complete = False
             report.add(
                 "error",
                 "MISSING_CHUNK",
                 f"{location} {feature}",
-                f"{missing} of {array.nchunks} zarr chunks are missing and would be "
-                "read as zeros, please copy or download the dataset again",
+                f"{missing} of {array.nchunks} zarr chunks are missing, please copy "
+                "or download the dataset again",
             )
+    return complete
 
 
 def _format_missing_split_message(split: object) -> str:
@@ -441,14 +447,24 @@ def _check_problem_definition_sample_features(
         return
 
     for feature in features:
+        issue = None
         try:
-            sample.get_feature_by_path(feature)
+            if sample.get_feature_by_path(feature) is None:
+                # A feature may exist at some times only, and a sample may be empty
+                times = sample.get_all_time_values()
+                if times and all(
+                    sample.get_feature_by_path(feature, time=time) is None
+                    for time in times
+                ):
+                    issue = "feature value is None"
         except Exception as exc:
+            issue = str(exc)
+        if issue is not None:
             report.add(
                 "error",
                 "PB_DEF_FEATURE_READ_ERROR",
                 f"{location} {feature}",
-                str(exc),
+                issue,
             )
 
 
@@ -477,6 +493,10 @@ def _check_problem_definition_first_sample_feature_keys(
         )
         return
 
+    times = sample.get_all_time_values()
+    if not times:  # empty sample
+        return
+
     for kind, features in [
         ("INPUT", input_features),
         ("OUTPUT", output_features),
@@ -486,7 +506,7 @@ def _check_problem_definition_first_sample_feature_keys(
                 # A feature may exist at some times only
                 has_value = any(
                     sample.get_feature_by_path(feature, time=time) is not None
-                    for time in sample.get_all_time_values()
+                    for time in times
                 )
             except Exception as exc:
                 report.add(
@@ -671,8 +691,8 @@ def check_dataset(
 
     checksum_report = {}
     # Track shape of each Global feature across all checked splits/samples to
-    # detect inconsistencies (e.g. a Global stored as a scalar in one sample
-    # and as a vector in another).
+    # detect inconsistent numbers of dimensions (e.g. a Global stored as a vector
+    # in one sample and as a matrix in another). Sizes may vary, as for texts.
     global_shape_observations: dict[str, dict[tuple, list[str]]] = {}
     for split in sorted(target_splits):
         dataset = datasetdict[split]
@@ -714,8 +734,10 @@ def check_dataset(
             total=actual_n,
         ):
             try:
-                if declared_backend_for_layout == "zarr":
-                    _check_zarr_chunks(dataset[idx], f"{split}[{idx}]", report)
+                if declared_backend_for_layout == "zarr" and not _check_zarr_chunks(
+                    dataset[idx], f"{split}[{idx}]", report
+                ):
+                    continue
                 sample = converter.to_plaid(dataset, idx)
             except Exception as exc:
                 report.add(
@@ -736,6 +758,18 @@ def check_dataset(
                 # One file is written per time, whose value is read from the file.
                 sample_path = path / "data" / split / f"sample_{idx:09d}"
                 n_files = len(list(sample_path.glob("meshes/mesh_*.cgns")))
+                if n_files == 0:
+                    # An empty sample is written without this directory
+                    lost = (sample_path / "meshes").is_dir()
+                    report.add(
+                        "error" if lost else "warning",
+                        "MISSING_MESH",
+                        f"{split}[{idx}]",
+                        "the mesh files are missing, please copy or download the "
+                        "dataset again"
+                        if lost
+                        else "no mesh file: the sample is empty, or its meshes are lost",
+                    )
                 if n_files > len(times):
                     report.add(
                         "warning",
@@ -844,7 +878,7 @@ def check_dataset(
     # Report Globals whose dimension/shape is not consistent across all
     # checked samples (across splits).
     for global_name, shape_to_locations in global_shape_observations.items():
-        if len(shape_to_locations) <= 1:
+        if len({len(shape) for shape in shape_to_locations}) <= 1:
             continue
         details = "; ".join(
             f"shape={shape} at {locations[:5]}"
@@ -857,7 +891,7 @@ def check_dataset(
             "error",
             "GLOBAL_SHAPE_MISMATCH",
             f"global/{global_name}",
-            f"Global '{global_name}' has inconsistent shapes across samples: {details}",
+            f"Global '{global_name}' has inconsistent numbers of dimensions across samples: {details}",
         )
 
     # Compare checksums from every checked sample to flag identical sample data.
@@ -875,7 +909,15 @@ def check_dataset(
     # If problem definitions are present, verify that their feature references,
     # split names, and sample indices are compatible with the dataset.
     pb_def_dir = path / "problem_definitions"
-    if pb_def_dir.exists():
+    if not pb_def_dir.exists():
+        for pb_name in sorted(set(problem_definitions or [])):
+            report.add(
+                "error",
+                "PB_DEF_UNKNOWN",
+                f"problem_definitions/{pb_name}",
+                "Problem definition not found, the dataset has none",
+            )
+    else:
         try:
             pb_defs = load_problem_definitions_from_disk(path)
         except Exception as exc:
