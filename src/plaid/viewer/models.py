@@ -131,18 +131,6 @@ class SampleRefDTO(BaseModel):
         )
 
 
-class SampleSummary(BaseModel):
-    """Minimal metadata describing a PLAID sample."""
-
-    ref: SampleRefDTO
-    n_times: int
-    time_values: list[float]
-    bases: list[str]
-    zones_by_base: dict[str, list[str]] = Field(default_factory=dict)
-    globals: dict[str, str] = Field(default_factory=dict)
-    fields_by_base: dict[str, list[str]] = Field(default_factory=dict)
-
-
 class ValidationResult(BaseModel):
     """Validation outcome for a PLAID sample."""
 

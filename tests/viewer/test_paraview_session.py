@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import socket
 import sys
+import time
 from pathlib import Path
 from subprocess import PIPE, Popen
 from urllib import request
@@ -209,3 +210,34 @@ def test_server_handles_bind_errors(
         paraview_session._create_server(paraview_session.ServeContext())
     expected = list(range(8081, 8091)) if error_number == errno.EACCES else [8081]
     assert attempted == expected
+
+
+def test_port_is_released_when_paraview_exits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API port is free again once the ParaView process has ended."""
+    process = Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=PIPE)
+    monkeypatch.setattr(
+        paraview_session,
+        "run_paraview_with_plugin_client_server",
+        lambda port, options: process,  # noqa: ARG005 - launcher keywords
+    )
+    # A random port: tests running in parallel cannot take it once released.
+    monkeypatch.setattr(paraview_session, "_PARAVIEW_PORTS", (0,))
+    session = paraview_session.open_dataset_in_paraview(tmp_path)
+
+    def is_released() -> bool:
+        """Return whether another program can bind the API port."""
+        with socket.socket() as other:
+            try:
+                other.bind(("127.0.0.1", session.port))
+            except OSError:
+                return False
+        return True
+
+    assert not is_released()
+    process.communicate(timeout=30)
+    deadline = time.monotonic() + 10
+    while not is_released():
+        assert time.monotonic() < deadline, "the port is still in use"
+        time.sleep(0.05)

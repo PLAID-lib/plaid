@@ -1685,12 +1685,6 @@ class _SummarySample:
     def get_all_time_values(self):
         return [2, 1]
 
-    def get_scalar_names(self):
-        return ["s"]
-
-    def get_scalar(self, _name: str):
-        return 3
-
     def get_global_names(self, **_kwargs):
         return ["IterationValues", "TimeValues", "g", "bad"]
 
@@ -1703,7 +1697,7 @@ class _SummarySample:
         return self._report
 
 
-def test_summary_time_globals_and_validation(
+def test_time_globals_and_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _make_dataset_dir(tmp_path, "ds")
@@ -1719,8 +1713,6 @@ def test_summary_time_globals_and_validation(
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     ref = SampleRef("ds", "train", "0")
-    summary = service.get_sample_summary(ref)
-    assert summary.globals == {"s": "3"}
     assert service.list_time_values(ref) == [1.0, 2.0]
     assert service.describe_globals(ref) == [
         {"name": "g", "shape": [], "dtype": "int", "preview": "4"}
@@ -2003,46 +1995,11 @@ def test_load_infos_handles_read_errors(
     assert PlaidDatasetService._load_infos(base) is None
 
 
-def test_time_keys_describe_tree_empty_and_cached_service(tmp_path: Path) -> None:
+def test_time_keys_empty_and_cached_service(tmp_path: Path) -> None:
     import types
-
-    from CGNS.PAT import cgnskeywords as CK
 
     sample = types.SimpleNamespace(features=types.SimpleNamespace(data={}))
     assert PlaidDatasetService._time_keys(sample) == []
-    assert PlaidDatasetService._describe_tree(sample, []) == (
-        {},
-        {},
-        {},
-    ) or PlaidDatasetService._describe_tree(sample, []) == ([], {}, {})
-
-    visual_base = [
-        "Base",
-        None,
-        [
-            [
-                "Zone",
-                None,
-                [
-                    [
-                        "FlowSolution",
-                        None,
-                        [["Pressure", None, [], CK.DataArray_ts]],
-                        CK.FlowSolution_ts,
-                    ]
-                ],
-                CK.Zone_ts,
-            ]
-        ],
-        CK.CGNSBase_ts,
-    ]
-    tree = ["CGNSTree", None, [visual_base], "CGNSTree_t"]
-    sample = types.SimpleNamespace(data={0.0: tree})
-    assert PlaidDatasetService._describe_tree(sample, [0.0]) == (
-        ["Base"],
-        {"Base": ["Zone"]},
-        {"Base": ["Pressure"]},
-    )
     _cached_service.cache_clear()
     assert _cached_service(str(tmp_path)) is _cached_service(str(tmp_path))
 

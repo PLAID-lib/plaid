@@ -31,7 +31,6 @@ from plaid.viewer.models import (
     DatasetInfo,
     SampleRef,
     SampleRefDTO,
-    SampleSummary,
     ValidationResult,
 )
 
@@ -1344,24 +1343,6 @@ class PlaidDatasetService:
             # unfiltered load.
             return converter.to_plaid(dataset, index)
 
-    def get_sample_summary(self, ref: SampleRef) -> SampleSummary:
-        """Return a minimal summary of the PLAID sample."""
-        sample = self.load_sample(ref)
-        times = self._time_keys(sample)
-        bases, zones_by_base, fields_by_base = self._describe_tree(sample, times)
-        globals_dict = {
-            name: str(sample.get_scalar(name)) for name in sample.get_scalar_names()
-        }
-        return SampleSummary(
-            ref=SampleRefDTO.from_ref(ref),
-            n_times=len(times),
-            time_values=list(times),
-            bases=bases,
-            zones_by_base=zones_by_base,
-            fields_by_base=fields_by_base,
-            globals=globals_dict,
-        )
-
     def list_time_values(self, ref: SampleRef) -> list[float]:
         """Return the sorted list of time values available for a sample.
 
@@ -1704,34 +1685,6 @@ class PlaidDatasetService:
         if not data:
             return []
         return sorted(float(t) for t in data)
-
-    @staticmethod
-    def _describe_tree(sample, times: list[float]):
-        """Walk the CGNS tree of the first timestep and return bases, zones, fields."""
-        bases: list[str] = []
-        zones_by_base: dict[str, list[str]] = {}
-        fields_by_base: dict[str, list[str]] = {}
-        if not times:
-            return bases, zones_by_base, fields_by_base
-        tree = sample.data[times[0]]
-        # Deferred import - CGNS helpers live inside pyCGNS.
-        try:
-            from CGNS.PAT import cgnskeywords as CK
-            from CGNS.PAT import cgnsutils as CU
-        except ImportError:  # pragma: no cover - defensive
-            return bases, zones_by_base, fields_by_base
-        for base_node in CU.hasChildType(tree, CK.CGNSBase_ts) or []:
-            base_name = str(base_node[0])
-            bases.append(base_name)
-            zones_by_base[base_name] = []
-            field_names: set[str] = set()
-            for zone_node in CU.hasChildType(base_node, CK.Zone_ts) or []:
-                zones_by_base[base_name].append(str(zone_node[0]))
-                for sol_node in CU.hasChildType(zone_node, CK.FlowSolution_ts) or []:
-                    for da in CU.hasChildType(sol_node, CK.DataArray_ts) or []:
-                        field_names.add(str(da[0]))
-            fields_by_base[base_name] = sorted(field_names)
-        return bases, zones_by_base, fields_by_base
 
 
 @lru_cache(maxsize=8)

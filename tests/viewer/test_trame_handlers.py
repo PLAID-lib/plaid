@@ -24,6 +24,7 @@ from plaid.viewer.services import PlaidDatasetService
 from plaid.viewer.trame_app import time_axis
 from plaid.viewer.trame_app.dataset_sources import register_dataset_sources
 from plaid.viewer.trame_app.features import register_features
+from plaid.viewer.trame_app.globals_explorer import register_globals_explorer
 from plaid.viewer.trame_app.navigation import register_navigation
 from plaid.viewer.trame_app.time_axis import register_time_axis
 
@@ -758,3 +759,44 @@ def test_open_in_paraview_reports_the_result(server, calls, monkeypatch) -> None
         )
         ctrl.open_in_paraview()
         assert message in state.paraview_status
+
+
+# --- Globals ----------------------------------------------------------------
+
+
+def test_csv_route_serves_current_exports_only(server, tmp_path) -> None:
+    """A CSV link works until its Globals are dropped; others get a 404."""
+    from aiohttp import web
+    from aiohttp.test_utils import make_mocked_request
+
+    records = {"train": [{"sample_id": "0", "values": {GLOBAL: 1.5}}]}
+    service = _service(extract_globals=lambda *_a, **_k: records)
+    state, ctrl = server.state, server.controller
+    server.serve = {}
+    state.update({"dataset_id": "ds", "explore_time_step": "last"})
+    _, discard_globals = register_globals_explorer(server, service, tmp_path)
+    app = web.Application()
+    ctrl.on_server_bind(types.SimpleNamespace(app=app))
+
+    async def get(url: str) -> web.StreamResponse:
+        """Send a request to the handler that the router selects for ``url``."""
+        match = await app.router.resolve(make_mocked_request("GET", url))
+        assert match.http_exception is None, "no route matches the URL"
+        request = make_mocked_request("GET", url, match_info=dict(match))
+        return await match.handler(request)
+
+    async def scenario() -> None:
+        ctrl.extract_globals()
+        async with asyncio.timeout(30):
+            while state.explore_extracting:
+                await asyncio.sleep(0.01)
+        url = f"/{state.explore_csv_url}"
+        assert (await get(url)).status == 200
+        with pytest.raises(web.HTTPNotFound):
+            await get(f"{url}-unknown")
+
+        discard_globals()
+        with pytest.raises(web.HTTPNotFound):
+            await get(url)
+
+    asyncio.run(scenario())

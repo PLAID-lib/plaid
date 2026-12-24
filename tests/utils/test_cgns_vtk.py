@@ -2362,3 +2362,79 @@ def test_structured_tags_read_by_sample_after_vtk_round_trip(grid_coordinates):
         tags = sample.get_nodal_tags(base="Base_2_2", time=0.0)["imax"]
         nodes = sample.get_nodes(base="Base_2_2", time=0.0)[tags]
         assert sorted(map(tuple, nodes[:, :2])) == [(2.0, j) for j in range(4)]
+
+
+# Node numbering of the CGNS standard (SIDS, "Unstructured Grid Element
+# Numbering Conventions"), written as the 1-based corners whose mean gives the
+# position of each node after the corners.
+_WEDGE_CORNERS = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1)]
+_WEDGE_EDGES = [(1, 2), (2, 3), (3, 1), (1, 4), (2, 5), (3, 6), (4, 5), (5, 6), (6, 4)]
+_WEDGE_QUADS = [(1, 2, 5, 4), (2, 3, 6, 5), (3, 1, 4, 6)]
+_HEXA_CORNERS = [
+    *((0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)),
+    *((0, 0, 1), (1, 0, 1), (1, 1, 1), (0, 1, 1)),
+]
+_HEXA_EDGES = [
+    *((1, 2), (2, 3), (3, 4), (4, 1)),
+    *((1, 5), (2, 6), (3, 7), (4, 8)),
+    *((5, 6), (6, 7), (7, 8), (8, 5)),
+]
+_HEXA_FACES = [
+    *((1, 4, 3, 2), (1, 2, 6, 5), (2, 3, 7, 6)),
+    *((3, 4, 8, 7), (1, 5, 8, 4), (5, 6, 7, 8)),
+]
+_HEXA_CENTRE = [(1, 2, 3, 4, 5, 6, 7, 8)]
+
+
+@pytest.mark.parametrize(
+    ("cgns_type", "corners", "other_nodes"),
+    [
+        pytest.param(15, _WEDGE_CORNERS, _WEDGE_EDGES, id="PENTA_15"),
+        pytest.param(16, _WEDGE_CORNERS, _WEDGE_EDGES + _WEDGE_QUADS, id="PENTA_18"),
+        pytest.param(18, _HEXA_CORNERS, _HEXA_EDGES, id="HEXA_20"),
+        pytest.param(
+            19, _HEXA_CORNERS, _HEXA_EDGES + _HEXA_FACES + _HEXA_CENTRE, id="HEXA_27"
+        ),
+    ],
+)
+def test_quadratic_cell_nodes_keep_their_position(cgns_type, corners, other_nodes):
+    """Each node is where the CGNS and VTK numberings expect it, both ways."""
+    vtk = pytest.importorskip("vtk")
+    from vtk.util import numpy_support
+
+    corners = np.array(corners, dtype=float)
+    middles = [corners[np.array(nodes) - 1].mean(axis=0) for nodes in other_nodes]
+    cgns_points = np.vstack([corners, middles])
+    count = len(cgns_points)
+
+    zone = _metadata_test_zone("Zone")
+    zone[1] = np.array([[count, 1, 0]], dtype=np.int32)
+    grid_coordinates, elements, _ = zone[2]
+    for node, values in zip(grid_coordinates[2], cgns_points.T, strict=True):
+        node[1] = values.copy()
+    elements[1] = np.array([cgns_type], dtype=np.int32)
+    elements[2][1][1] = np.arange(1, count + 1)
+    base = _node("Base_3_3", np.array([3, 3]), [zone], label="CGNSBase_t")
+    tree = _node("CGNSTree", None, [base], label="CGNSTree_t")
+
+    cell = cgns_vtk.CGNSTreeToVtk(tree).GetCell(0)
+    assert cell.GetNumberOfPoints() == count
+    parametric = np.array([cell.GetParametricCoords()[i] for i in range(3 * count)])
+    vtk_points = parametric.reshape(-1, 3)
+    converted = [cell.GetPoints().GetPoint(i) for i in range(count)]
+    np.testing.assert_allclose(converted, vtk_points)
+
+    # The way back starts from a cell built by VTK alone.
+    grid = vtk.vtkUnstructuredGrid()
+    points = vtk.vtkPoints()
+    points.SetData(numpy_support.numpy_to_vtk(vtk_points, deep=True))
+    grid.SetPoints(points)
+    grid.InsertNextCell(cell.GetCellType(), count, range(count))
+    tree = cgns_vtk.VtkToCGNSTree(grid, ensure_3D_points=True)
+    zone = tree[2][-1][2][0]
+    nodes = {child[0]: child for child in zone[2]}
+    coordinates = np.transpose([node[1] for node in nodes["GridCoordinates"][2]])
+    (elements,) = [child for child in zone[2] if child[3] == "Elements_t"]
+    assert elements[1][0] == cgns_type
+    (connectivity,) = [c[1] for c in elements[2] if c[0] == "ElementConnectivity"]
+    np.testing.assert_allclose(coordinates[connectivity - 1], cgns_points)
