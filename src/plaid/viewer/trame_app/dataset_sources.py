@@ -76,6 +76,9 @@ def register_dataset_sources(
         the other source and would then display as a stale selection. We
         proactively pick the first id from the active list (or ``None``
         when empty) so the dropdown always reflects the active tab.
+
+        This listener also runs when the server starts: a ``dataset_id``
+        that already belongs to the active source is kept.
         """
         if not config.allow_dataset_change:
             return
@@ -84,7 +87,10 @@ def register_dataset_sources(
             if state.source_tab == "hub"
             else list(state.local_dataset_ids or [])
         )
-        new_id = active_ids[0] if active_ids else None
+        if state.dataset_id in active_ids:
+            new_id = state.dataset_id
+        else:
+            new_id = active_ids[0] if active_ids else None
         if state.dataset_id == new_id:
             # ``@state.change('dataset_id')`` would not fire; refresh
             # splits explicitly so the split dropdown and sample list

@@ -1284,3 +1284,74 @@ def test_root_change_discards_running_globals_extraction(
     asyncio.run(tasks[0])
     assert server.state.explore_names == []
     assert server.state.explore_extracting is False
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize(
+    ("dataset_id", "expected", "source_tab"),
+    [
+        (None, "first", "local"),
+        ("second", "second", "local"),
+        ("org/second", "org/second", "hub"),
+    ],
+)
+def test_started_server_selects_the_configured_dataset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dataset_id: str | None,
+    expected: str,
+    source_tab: str,
+) -> None:
+    """The listeners that run when the server starts keep ``--dataset-id``."""
+    from trame import app
+
+    from plaid.storage.common import reader
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import ParaviewArtifactService, PlaidDatasetService
+    from plaid.viewer.trame_app.server import build_server
+
+    def offline(*_args: object, **_kwargs: object) -> None:
+        raise OSError("no network in tests")
+
+    monkeypatch.setattr(reader, "load_infos_from_hub", offline)
+    monkeypatch.setattr(reader, "load_metadata_from_hub", offline)
+    monkeypatch.setattr("plaid.storage.init_streaming_from_hub", offline)
+    get_server = app.get_server
+    monkeypatch.setattr(
+        app,
+        "get_server",
+        lambda **kwargs: get_server(name=f"started-{dataset_id}", **kwargs),
+    )
+    for name in ("first", "second"):
+        (tmp_path / "root" / name / "data").mkdir(parents=True)
+    service = PlaidDatasetService(
+        ViewerConfig(datasets_root=tmp_path / "root", initial_dataset_id=dataset_id)
+    )
+    service.add_hub_dataset("org/first")
+    service.add_hub_dataset("org/second")
+    server = build_server(service, ParaviewArtifactService(service, tmp_path / "cache"))
+    state = server.state
+
+    async def start_and_stop() -> None:
+        task = server.start(
+            port=0,
+            host="127.0.0.1",
+            exec_mode="task",
+            open_browser=False,
+            show_connection_info=False,
+        )
+        try:
+            await asyncio.wait_for(asyncio.shield(server.ready), 30)
+            assert (state.dataset_id, state.source_tab) == (expected, source_tab)
+
+            # Another tab still selects its first dataset.
+            for tab, first in (("hub", "org/first"), ("local", "first")):
+                if tab != state.source_tab:
+                    state.source_tab = tab
+                    state.flush()
+                    assert state.dataset_id == first
+        finally:
+            await server.stop()
+            await asyncio.wait_for(task, 30)
+
+    asyncio.run(start_and_stop())
