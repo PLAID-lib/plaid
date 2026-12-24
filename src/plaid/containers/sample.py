@@ -1894,7 +1894,11 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             time (float, optional): The time value to consider when searching for the field. If a specific time is not provided, the method will display the tree structure for the default time step.
 
         Returns:
-            Field: A set containing the names of the fields that match the specified criteria.
+            np.ndarray | None: The values of the field, or None if the sample has no such
+                field: the samples of a dataset may have different fields.
+
+        Raises:
+            ValueError: If several solution nodes hold this field at this location.
         """
         # get_zone will look for default time
         search_node = self.get_zone(zone=zone, base=base, time=time)
