@@ -110,8 +110,9 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-# Faster from Python 3.12 on; older versions fall back to the default with a warning.
+# Faster from Python 3.12 on; older versions fall back to the default.
 core = "sysmon"
+disable_warnings = ["no-sysmon"]
 omit = [
   "src/plaid/downloadable_examples/*",
   "src/plaid/cli/paraview_plugin/PlaidParaViewPlugin.py",

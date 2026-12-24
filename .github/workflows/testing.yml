@@ -86,7 +86,7 @@ jobs:
       - name: Run tests (Linux)
         if: runner.os == 'Linux'
         run: |
-          uv run pytest tests --cov=src --cov-report=xml --cov-report=term
+          uv run pytest tests -rs --cov=src --cov-report=xml --cov-report=term
 
       - name: Run examples (Linux)
         if: runner.os == 'Linux'
@@ -149,7 +149,7 @@ jobs:
       - name: Run tests (macOS/Windows)
         if: runner.os != 'Linux'
         run: |
-          conda run -n plaid-dev pytest tests
+          conda run -n plaid-dev pytest tests -rs
 
       - name: Run examples (macOS)
         if: runner.os == 'macOS'

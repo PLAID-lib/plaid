@@ -203,8 +203,10 @@ def register_globals_explorer(  # pragma: no cover - trame/VTK UI startup is not
 
     def _set_explore_status(message: str) -> None:
         """Update the status line from the extraction task."""
-        with state:
-            state.explore_status = message
+        # The message of a fast extraction can arrive after its end (Python 3.14).
+        if state.explore_extracting:
+            with state:
+                state.explore_status = message
 
     async def _extract_globals_task(dataset_id: str, time_step: str) -> None:
         """Read and prepare Globals off the event loop, then publish them.

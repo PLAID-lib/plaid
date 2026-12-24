@@ -786,10 +786,13 @@ def test_csv_route_serves_current_exports_only(server, tmp_path) -> None:
         return await match.handler(request)
 
     async def scenario() -> None:
+        state.flush()  # else the new time step drops the Globals once extracted
         ctrl.extract_globals()
         async with asyncio.timeout(30):
             while state.explore_extracting:
                 await asyncio.sleep(0.01)
+        await asyncio.sleep(0.01)
+        assert state.explore_status.startswith("Extracted 1 samples")
         url = f"/{state.explore_csv_url}"
         assert (await get(url)).status == 200
         with pytest.raises(web.HTTPNotFound):

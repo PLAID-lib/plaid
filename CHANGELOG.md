@@ -139,6 +139,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-check) report the missing chunks of `zarr` datasets (`MISSING_CHUNK`), which are read as zeros. Only for datasets written from this version on.
 - (dataset-viewer) `--dataset-id` is honoured when the viewer starts, for local and Hub datasets.
 - (dataset-viewer) bases of any name that contain a mesh are offered, not only those starting with `Base_`. With the `cgns` backend, **Sample Globals** alone shows the Globals of the sample.
+- (dataset-viewer) the status line no longer stays on "Preparing Globals..." after a very fast extraction with Python 3.14.
 - (dataset-viewer) the temporary cache directory is only accessible to its owner.
 - (ci) the release checksum workflow uses the tag of the release that triggered it, or the one given to a manual run, and fails if the download fails.
 
