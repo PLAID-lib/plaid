@@ -33,6 +33,10 @@ class ViewerConfig:
         allow_dataset_change: When ``True`` (default), the trame UI exposes the
             dataset dropdown. Set to ``False`` to pin the selection configured
             by ``initial_dataset_id`` / startup discovery.
+        host: Bind address of the server. Requests can be addressed to it, to
+            ``localhost`` and to any IP address.
+        allowed_hosts: Other names, without port, that browsers use to reach the
+            viewer.
     """
 
     datasets_root: Path | None = None
@@ -42,3 +46,5 @@ class ViewerConfig:
     allow_root_change: bool = True
     initial_dataset_id: str | None = None
     allow_dataset_change: bool = True
+    host: str = "127.0.0.1"
+    allowed_hosts: tuple[str, ...] = ()

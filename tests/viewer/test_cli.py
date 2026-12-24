@@ -32,6 +32,7 @@ def test_build_parser_defaults() -> None:
     assert args.disable_dataset_change is False
     assert args.host == "127.0.0.1"
     assert args.port == 8080
+    assert args.allowed_host == []
     assert args.hub_repo is None
 
 
@@ -95,6 +96,7 @@ def test_main_wires_services_without_starting_real_runtime(
             calls.append(("allow-root-change", config.allow_root_change))
             calls.append(("initial-dataset-id", config.initial_dataset_id))
             calls.append(("allow-dataset-change", config.allow_dataset_change))
+            calls.append(("hosts", (config.host, config.allowed_hosts)))
 
         def add_hub_dataset(self, repo_id: str) -> str:
             calls.append(("hub", repo_id))
@@ -139,6 +141,10 @@ def test_main_wires_services_without_starting_real_runtime(
                 "0.0.0.0",
                 "--port",
                 "9001",
+                "--allowed-host",
+                "node1",
+                "--allowed-host",
+                "node1.lan",
                 "--disable-root-change",
                 "--dataset-id",
                 "dataset-b",
@@ -157,6 +163,7 @@ def test_main_wires_services_without_starting_real_runtime(
     assert ("allow-root-change", False) in calls
     assert ("initial-dataset-id", "dataset-b") in calls
     assert ("allow-dataset-change", False) in calls
+    assert ("hosts", ("0.0.0.0", ("node1", "node1.lan"))) in calls
     assert ("hub", "org/repo") in calls
     assert ("hub", "bad/repo") in calls
     assert ("artifact-cache", tmp_path / "cache-root") in calls

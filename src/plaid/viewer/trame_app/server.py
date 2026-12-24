@@ -35,6 +35,8 @@ from typing import TYPE_CHECKING, Any, cast
 if TYPE_CHECKING:
     pass
 
+from plaid.cli.serve import _is_allowed_request
+from plaid.viewer.config import ViewerConfig
 from plaid.viewer.models import SampleRef
 from plaid.viewer.services import ParaviewArtifactService, PlaidDatasetService
 from plaid.viewer.trame_app.dataset_sources import (
@@ -101,6 +103,39 @@ _RANGE_MODES = ["Dynamic", "Fix", "Grow only"]
 # ---------------------------------------------------------------------------
 
 
+def _host_middleware(config: ViewerConfig) -> Any:
+    """Build the check of the host and origin, for every route and the WebSocket.
+
+    Args:
+        config: Viewer configuration, with the accepted hosts.
+
+    Returns:
+        The aiohttp middleware.
+    """
+    from aiohttp import web
+
+    declared = {name.lower() for name in config.allowed_hosts}
+    allowed_hosts = {"localhost", config.host.lower(), *declared}
+
+    @web.middleware
+    async def _check_host(request: Any, handler: Any) -> Any:
+        # A proxy can replace the host: pages of the declared names are accepted too.
+        if _is_allowed_request(
+            request.headers.getall("Host", []),
+            request.headers.get("Origin"),
+            allowed_hosts,
+            declared,
+        ):
+            return await handler(request)
+        return web.Response(
+            status=403,
+            text="Host is not allowed; use an IP address, localhost, or a name "
+            "declared with --allowed-host. Pages of other sites cannot send requests",
+        )
+
+    return _check_host
+
+
 def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless safe
     dataset_service: PlaidDatasetService,
     artifact_service: ParaviewArtifactService,
@@ -124,6 +159,11 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
     server = cast(Any, get_server(client_type="vue3"))
     state, ctrl = server.state, server.controller
     config = dataset_service._config
+
+    @ctrl.add("on_server_bind")
+    def _bind_host_middleware(wslink_server: Any) -> None:
+        # First, so that a refused request reaches no other middleware.
+        wslink_server.app.middlewares.insert(0, _host_middleware(config))
 
     pipeline = _VtkPipeline()
     # One-shot flag raised by ``_apply_features`` so the next

@@ -16,7 +16,7 @@ import re
 import signal
 import subprocess
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Container, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from http import HTTPStatus
@@ -285,6 +285,37 @@ def _is_allowed_host(host: str, allowed_hosts: set[str]) -> bool:
     return True
 
 
+def _is_allowed_request(
+    hosts: Sequence[str],
+    origin: str | None,
+    allowed_hosts: set[str],
+    allowed_origins: Container[str | None] = (),
+) -> bool:
+    """Check the ``Host`` and ``Origin`` headers of a request.
+
+    Args:
+        hosts: Values of the ``Host`` headers.
+        origin: Value of the ``Origin`` header, in which browsers name the page that
+            sends the request.
+        allowed_hosts: Accepted host names, in lower case.
+        allowed_origins: Names, in lower case, of the pages accepted when their
+            address differs from the host.
+
+    Returns:
+        Whether the request has one accepted host, and comes from a page of the
+        server or not from a page.
+    """
+    if len(hosts) != 1 or not _is_allowed_host(hosts[0], allowed_hosts):
+        return False
+    if origin is None:
+        return True
+    try:
+        page = urlparse(origin)
+    except ValueError:
+        return False
+    return page.netloc == hosts[0] or page.hostname in allowed_origins
+
+
 @dataclass(slots=True)
 class _DatasetStore:
     """Cached dataset/converter dictionaries for a dataset URI."""
@@ -472,13 +503,10 @@ class _Handler(BaseHTTPRequestHandler):
             return False
 
         server = cast("_ServeHTTPServer", self.server)
-        hosts = self.headers.get_all("Host", [])
-        # Browsers name the page that sends the request in ``Origin``.
-        origin = self.headers.get("Origin")
-        if (
-            len(hosts) == 1
-            and _is_allowed_host(hosts[0], server.allowed_hosts)
-            and (origin is None or urlparse(origin).netloc == hosts[0])
+        if _is_allowed_request(
+            self.headers.get_all("Host", []),
+            self.headers.get("Origin"),
+            server.allowed_hosts,
         ):
             return True
 

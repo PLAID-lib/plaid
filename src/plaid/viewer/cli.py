@@ -75,6 +75,16 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--host", default="127.0.0.1", help="Trame server host.")
     parser.add_argument("--port", type=int, default=8080, help="Trame server port.")
     parser.add_argument(
+        "--allowed-host",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help=(
+            "Machine name, without port, that browsers use to reach the viewer. "
+            "Can be repeated. IP addresses, localhost and --host are always allowed."
+        ),
+    )
+    parser.add_argument(
         "--hub-repo",
         action="append",
         default=None,
@@ -133,6 +143,8 @@ def main(argv: list[str] | None = None) -> int:
         allow_root_change=not args.disable_root_change,
         initial_dataset_id=args.dataset_id,
         allow_dataset_change=not args.disable_dataset_change,
+        host=args.host,
+        allowed_hosts=tuple(args.allowed_host),
     )
 
     with CacheRoot() as cache:

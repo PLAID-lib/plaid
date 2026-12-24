@@ -41,9 +41,28 @@ Useful launch options:
 | `--disable-dataset-change` | Locks the selected dataset: the viewer refuses to read any other one. |
 | `--host 0.0.0.0` | Makes the viewer reachable from another machine. |
 | `--port 8080` | Changes the web server port. |
+| `--allowed-host NAME` | Machine name, without port, that browsers use to reach the viewer. Repeat the option for several names. |
 
 Without `--datasets-root`, the viewer reopens the last local root selected in
 the interface.
+
+## Open the viewer from another address
+
+The viewer answers requests addressed to an IP address, `localhost`, the
+`--host` value or a name declared with `--allowed-host`, on any port, and HTTP
+403 to the others. The pages of other sites cannot send requests to it.
+
+- **IP address or SSH tunnel**: nothing to declare. For example, after
+  `ssh -L 9000:127.0.0.1:8080 node1`, open `http://localhost:9000/`.
+- **Machine name**: declare it, for example
+  `plaid-viewer --host 0.0.0.0 --allowed-host node1.example.com`, then open
+  `http://node1.example.com:8080/`.
+- **Reverse proxy**: declare the public name shown in the address bar of the
+  browser, even if the proxy sends another `Host` header. If that header holds an
+  internal name instead of an IP address or `localhost`, declare this name too.
+- **Hugging Face Spaces**: declare the name under which the Space serves the
+  application, for example `--allowed-host owner-space.hf.space`. It is the value
+  of the `SPACE_HOST` environment variable of the Space.
 
 ## Run with Docker
 
@@ -103,6 +122,8 @@ viewer to a trusted network; this setup does not add authentication or TLS.
 For local datasets, preserve `--datasets-root /datasets --browse-roots
 /datasets` when replacing the default arguments. To change the host port,
 use, for example, `-p 127.0.0.1:8090:8080` without changing the container port.
+To open the viewer with a machine name, add `--allowed-host NAME` to the arguments
+(see [Open the viewer from another address](#open-the-viewer-from-another-address)).
 
 Preferences and Hub downloads are discarded when a container is removed.
 Optionally persist them by adding a named home volume:
