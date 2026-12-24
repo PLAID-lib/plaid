@@ -951,7 +951,10 @@ def test_streaming_base_options_survive_initialisation_and_split_switch(
 
     service = StreamingService(ViewerConfig())
     service.add_hub_dataset(repo_id)
-    service._feature_metadata[repo_id] = (["Base_2_2", mesh_path], [field_path])
+    service._feature_metadata[repo_id] = (
+        ["Base_2_2", "Base_2_2/Zone/ZoneType", mesh_path],
+        [field_path],
+    )
     artifact_service = ParaviewArtifactService(service, tmp_path)
     server = build_server(service, artifact_service)
 
@@ -1355,3 +1358,82 @@ def test_started_server_selects_the_configured_dataset(
             await asyncio.wait_for(task, 30)
 
     asyncio.run(start_and_stop())
+
+
+@pytest.mark.usefixtures("headless_trame_view")
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_base_of_any_name_and_globals_are_displayed(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Globals alone fill their panel; a ``Fluid`` base shows mesh and fields."""
+    import CGNS.PAT.cgnslib as CGL
+    import numpy as np
+    import vtk
+    from trame import app
+
+    from plaid import Sample
+    from plaid.storage import save_to_disk
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import ParaviewArtifactService, PlaidDatasetService
+    from plaid.viewer.trame_app import server as module
+    from plaid.viewer.trame_app.vtk_pipeline import _VtkPipeline
+
+    def constructor(index: int) -> Sample:
+        sample = Sample()
+        sample.init_base(2, 2, "Fluid", time=0.0)
+        sample.init_zone(np.array([[4, 1, 0]]), base="Fluid")
+        square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]])
+        sample.set_nodes(square + index, base="Fluid")
+        CGL.newElements(
+            sample.get_zone(base="Fluid"),
+            "Elements_QUAD_4",
+            "QUAD_4",
+            np.array([1, 1]),
+            np.array([1, 2, 3, 4]),
+        )
+        sample.add_field("p", np.arange(4.0) + index, base="Fluid")
+        sample.add_global("load", float(index))
+        return sample
+
+    # The real pipeline, without its render window.
+    pipeline = _VtkPipeline.__new__(_VtkPipeline)
+    pipeline.render_window = pipeline.reader = pipeline.camera_dataset = None
+    pipeline.renderer = vtk.vtkRenderer()
+    pipeline.mapper = vtk.vtkCompositePolyDataMapper()
+    pipeline.actor = vtk.vtkActor()
+    pipeline.actor.SetMapper(pipeline.mapper)
+    pipeline.renderer.AddActor(pipeline.actor)
+    pipeline.scalar_bar = vtk.vtkScalarBarActor()
+    pipeline.lut = vtk.vtkLookupTable()
+    monkeypatch.setattr(module, "_VtkPipeline", lambda: pipeline)
+    get_server = app.get_server
+    monkeypatch.setattr(
+        app,
+        "get_server",
+        lambda **kwargs: get_server(name=f"any-base-{backend}", **kwargs),
+    )
+
+    save_to_disk(
+        tmp_path / "root" / "ds", constructor, {"train": [0, 1]}, backend=backend
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path / "root"))
+    server = module.build_server(
+        service, ParaviewArtifactService(service, tmp_path / "cache")
+    )
+    state = server.state
+    state.ready()
+    assert state.base_options == ["Fluid"]
+
+    state.show_globals = True
+    state.flush()
+    assert state.status.startswith("Globals only")
+    assert [entry["name"] for entry in state.sample_globals] == ["load"]
+
+    state.active_base = "Fluid"
+    state.flush()
+    server.controller.select_all_features()
+    state.flush()
+    assert state.status == "Loaded sample ds:train:0"
+    assert (state.base_options, state.active_base) == (["Fluid"], "Fluid")
+    assert state.field_options == ["point:p"]
+    assert pipeline.actor.GetBounds()[:4] == (0.0, 1.0, 0.0, 1.0)

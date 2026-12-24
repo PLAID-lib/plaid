@@ -609,6 +609,9 @@ class PlaidDatasetService:
         dataset metadata. The resulting paths intentionally use the same
         catalogue shape as metadata-backed datasets; this keeps the existing
         base/path helpers unchanged for callers.
+
+        shortcut: a base absent from the first sample of every split is not
+        found, read the tree of every sample if such datasets must be supported.
         """
         from plaid.utils.cgns_helper import flatten_cgns_tree
 
@@ -621,17 +624,14 @@ class PlaidDatasetService:
                     per_split[split] = set()
                     continue
                 sample = converterdict[split].to_plaid(dataset, 0)
-                bases = set(sample.get_base_names())
                 paths: set[str] = set()
-                flat_tree, _ = flatten_cgns_tree(sample.get_tree())
-                for path in flat_tree:
-                    head = path.split("/", 1)[0]
-                    if (
-                        head in bases
-                        and head != "Global"
-                        and not head.endswith("_times")
-                    ):
-                        paths.add(path)
+                for tree in sample.data.values():
+                    flat_tree, cgns_types = flatten_cgns_tree(tree)
+                    paths.update(
+                        path
+                        for path in flat_tree
+                        if cgns_types[path.split("/", 1)[0]] == "CGNSBase_t"
+                    )
                 per_split[split] = paths
                 all_paths.update(paths)
             except Exception:
@@ -715,7 +715,7 @@ class PlaidDatasetService:
         return self._features.get(dataset_id)
 
     def list_available_bases(self, dataset_id: str) -> list[str]:
-        """Return the unique CGNS base prefixes (e.g. ``Base_2_2``).
+        """Return the names of the CGNS bases that contain a zone.
 
         Derived from the constant/variable feature catalogues, so the
         list is available *before* any sample has been loaded - which
@@ -728,18 +728,16 @@ class PlaidDatasetService:
         constant_keys, variable_keys = self._load_feature_metadata(dataset_id)
         bases: set[str] = set()
         for path in set(constant_keys) | set(variable_keys):
-            if not path:
-                continue
-            head = path.split("/", 1)[0]
+            # Every CGNS zone has a ``ZoneType``. The ``X_times`` companion that
+            # the storage adds to a base ``X`` has none, but a base that the
+            # user named ``X_times`` does.
+            head, *tail = path.split("/")
             # Skip the synthetic PLAID ``Global`` / ``Global_times`` base
             # (sample-level scalars / tensors); they are surfaced through
             # the dedicated "Globals" toggle in the side drawer.
             if head in {"Global", "Global_times"}:
                 continue
-            # Skip ``Base_X_Y_times`` bookkeeping bases - they are
-            # PLAID time-series duplicates of their companion
-            # ``Base_X_Y`` and are not separately renderable.
-            if head.startswith("Base_") and not head.endswith("_times"):
+            if len(tail) == 2 and tail[1] == "ZoneType":
                 bases.add(head)
         return sorted(bases)
 

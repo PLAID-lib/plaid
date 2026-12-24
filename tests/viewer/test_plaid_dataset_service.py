@@ -1087,6 +1087,8 @@ def test_feature_catalogue_helpers_expose_bases_paths_and_globals(
     constant = {
         "train": {
             "": None,
+            "Base_2_2/Zone/ZoneType": None,
+            "Base_3_3/Zone/ZoneType": None,
             "Base_2_2/Zone/GridCoordinates/CoordinateX": None,
             "Base_2_2_times/Zone/GridCoordinates/CoordinateX": None,
             "Global_times/lift": None,
@@ -1104,6 +1106,7 @@ def test_feature_catalogue_helpers_expose_bases_paths_and_globals(
     assert service.list_base_paths("ds", "Base_2_2") == [
         "Base_2_2/Zone/GridCoordinates/CoordinateX",
         "Base_2_2/Zone/VertexFields/pressure",
+        "Base_2_2/Zone/ZoneType",
         "Base_2_2_times/Zone/GridCoordinates/CoordinateX",
         "Base_2_2_times/Zone/VertexFields/pressure_times",
     ]
@@ -1117,18 +1120,17 @@ def test_feature_catalogue_helpers_discover_cgns_bases_from_sample(
     import types
 
     _make_dataset_dir(tmp_path, "ds")
-    sample = types.SimpleNamespace(
-        get_base_names=lambda: ["Base_2_3", "Global", "Base_2_3_times"],
-        get_tree=lambda: [
-            "CGNSTree",
-            None,
-            [
-                ["Base_2_3", None, [["Zone", None, [], "Zone_t"]], "CGNSBase_t"],
-                ["Global", None, [], "CGNSBase_t"],
-            ],
-            "CGNSTree_t",
+    zone_type = ["ZoneType", None, [], "ZoneType_t"]
+    tree = [
+        "CGNSTree",
+        None,
+        [
+            ["Base_2_3", None, [["Zone", None, [zone_type], "Zone_t"]], "CGNSBase_t"],
+            ["Global", None, [["lift", None, [], "DataArray_t"]], "CGNSBase_t"],
         ],
-    )
+        "CGNSTree_t",
+    ]
+    sample = types.SimpleNamespace(data={0.0: tree})
     _install_fake_init_from_disk(
         monkeypatch,
         {
@@ -1145,7 +1147,11 @@ def test_feature_catalogue_helpers_discover_cgns_bases_from_sample(
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     assert service.list_available_bases("ds") == ["Base_2_3"]
-    assert service.list_base_paths("ds", "Base_2_3") == ["Base_2_3/Zone"]
+    assert service.list_base_paths("ds", "Base_2_3") == [
+        "Base_2_3/Zone",
+        "Base_2_3/Zone/ZoneType",
+    ]
+    assert service.list_globals_paths("ds") == ["Global/lift"]
 
 
 def test_cgns_catalogue_ignores_empty_and_invalid_splits(
@@ -2258,3 +2264,61 @@ def test_extract_globals_with_accented_text(tmp_path: Path, backend: str) -> Non
     actual = [record["values"]["Global/season"] for record in records["train"]]
     assert [value.tobytes() for value in actual] == texts
     assert "été" in b"".join(iter_globals_csv(records)).decode("utf-8")
+
+
+def _mesh_sample(index: int, bases: dict[str, tuple[float, ...]]) -> Sample:
+    """Return a sample with a square, a field and a Global per base and time.
+
+    Args:
+        index: Shifts the values.
+        bases: Times of each base that has a mesh.
+    """
+    import numpy as np
+
+    sample = Sample()
+    for base, times in bases.items():
+        for time in times:
+            sample.init_base(2, 2, base, time=time)
+            sample.init_zone(np.array([[4, 1, 0]]), base=base, time=time)
+            square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]]) + index
+            sample.set_nodes(square, base=base, time=time)
+            sample.add_field("p", np.arange(4.0) + index + time, base=base, time=time)
+            sample.add_global("load", index + time, time=time)
+    return sample
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_bases_with_a_mesh_are_offered_whatever_their_name(
+    tmp_path: Path, backend: str
+) -> None:
+    """Bases without zones and storage paths are not bases to display."""
+    from plaid.storage import save_to_disk
+
+    def constructor(index: int) -> Sample:
+        sample = _mesh_sample(index, {"Fluid": (0.0, 1.0), "Base_2_2": (0.0, 1.0)})
+        sample.init_base(1, 1, "Tables", time=0.0)
+        return sample
+
+    save_to_disk(tmp_path / "ds", constructor, {"train": [0, 1]}, backend=backend)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert service.list_available_bases("ds") == ["Base_2_2", "Fluid"]
+    assert "Global/load" in service.list_globals_paths("ds")
+    assert service.list_available_features("ds") == [
+        "Base_2_2/Zone/VertexFields/p",
+        "Fluid/Zone/VertexFields/p",
+    ]
+
+
+def test_cgns_bases_of_every_time_are_offered(tmp_path: Path) -> None:
+    """A user base may end with ``_times``, or exist only at a later time."""
+    from plaid.storage import save_to_disk
+
+    bases = {"Fluid": (0.0, 1.0), "Fluid_times": (0.0,), "Late": (1.0,)}
+    save_to_disk(
+        tmp_path / "ds",
+        lambda index: _mesh_sample(index, bases),
+        {"train": [0]},
+        backend="cgns",
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert service.list_available_bases("ds") == list(bases)
