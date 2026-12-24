@@ -62,6 +62,29 @@ def _compute_num_shards(hf_dataset_dict: Any) -> dict[str, int]:
     return num_shards
 
 
+def _usable_num_proc(num_proc: int | None, num_shards: dict[str, int]) -> int | None:
+    """Get the number of processes to give to ``datasets``, None to use no pool.
+
+    ``datasets`` starts a pool of one process for ``num_proc=1``, which takes about
+    half a second and brings nothing.
+
+    Args:
+        num_proc (int | None): Number of processes asked for.
+        num_shards (dict[str, int]): Number of shards of each split.
+
+    Returns:
+        int | None: The number of processes, or None to stay in the current one.
+    """
+    if num_proc is None or num_proc <= 1:
+        return None
+    if min(num_shards.values()) < num_proc:
+        logger.warning(
+            f"num_proc changed from {num_proc} to 1 to safely adapt for num_shards={num_shards}"
+        )
+        return None
+    return num_proc
+
+
 def save_datasetdict_to_disk(
     path: str | Path, hf_datasetdict: Any, **kwargs: Any
 ) -> None:
@@ -81,15 +104,7 @@ def save_datasetdict_to_disk(
         None
     """
     num_shards = _compute_num_shards(hf_datasetdict)
-    num_proc = kwargs.get("num_proc")
-    if num_proc is not None:  # pragma: no cover
-        min_num_shards = min(num_shards.values())
-        if min_num_shards < num_proc:
-            logger.warning(
-                f"num_proc changed from {num_proc} to 1 to safely adapt for num_shards={num_shards}"
-            )
-            num_proc = 1
-        del kwargs["num_proc"]
+    num_proc = _usable_num_proc(kwargs.pop("num_proc", None), num_shards)
 
     hf_datasetdict.save_to_disk(
         str(Path(path) / "data"), num_shards=num_shards, num_proc=num_proc, **kwargs
@@ -163,15 +178,7 @@ def push_datasetdict_to_hub(
         None
     """
     num_shards = _compute_num_shards(hf_datasetdict)
-    num_proc = kwargs.get("num_proc")
-    if num_proc is not None:  # pragma: no cover
-        min_num_shards = min(num_shards.values())
-        if min_num_shards < num_proc:
-            logger.warning(
-                f"num_proc changed from {num_proc} to 1 to safely adapt for num_shards={num_shards}"
-            )
-            num_proc = 1
-        del kwargs["num_proc"]
+    num_proc = _usable_num_proc(kwargs.pop("num_proc", None), num_shards)
 
     hf_datasetdict.push_to_hub(
         repo_id, num_shards=num_shards, num_proc=num_proc, **kwargs

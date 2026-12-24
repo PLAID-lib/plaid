@@ -72,7 +72,7 @@ def process_port(tmp_path: Path) -> Generator[int, None, None]:
         ("127.0.0.1", port), serve.ServeContext(default_dataset_uri=str(dataset))
     )
     server.RequestHandlerClass = _SquareHandler
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         yield port

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import os
+import random
 import signal
 import socket
 import subprocess
@@ -26,7 +28,14 @@ DATASETS = Path(__file__).parents[1] / "containers"
 
 
 def _free_port() -> int:
-    """Return a free port: WSL can refuse connections to a server bound to port 0."""
+    """Return a free port.
+
+    WSL can refuse connections to a port chosen by the system, or closed just before. So
+    on Linux, take one at random, in a range specific to the pytest-xdist worker.
+    """
+    if sys.platform == "linux":
+        worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24
+        return 20000 + 500 * worker + random.randrange(500)
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]
@@ -53,7 +62,9 @@ def serve_url(tmp_path) -> Generator[str, None, None]:
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
-    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread = threading.Thread(
+        target=server.serve_forever, args=(0.01,), daemon=True
+    )
     server_thread.start()
 
     try:
@@ -100,7 +111,9 @@ def sample_serve_url(
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
-    server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    server_thread = threading.Thread(
+        target=server.serve_forever, args=(0.01,), daemon=True
+    )
     server_thread.start()
 
     try:
@@ -614,7 +627,7 @@ def test_post_samples_refuses_list_before_loading(tmp_path, sample_ids, message)
 @contextmanager
 def _running(server: _ServeHTTPServer) -> Generator[int, None, None]:
     """Run a server in a thread and yield its port."""
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
         yield server.server_port

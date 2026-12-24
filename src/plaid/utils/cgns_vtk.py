@@ -284,8 +284,11 @@ def _vtk_uniform_unstructured_elements(data_object, returnCellMapping, elementNa
     except ImportError:
         from vtkmodules.util import numpy_support
 
-    # Deprecated since VTK 9.6, but GetCellTypes() needs it and ParaView 5.11 is older.
-    cell_types = numpy_support.vtk_to_numpy(data_object.GetCellTypesArray())
+    try:
+        cell_types = data_object.GetCellTypes()
+    except TypeError:  # before VTK 9.6, as in ParaView 5.11, it needs an argument
+        cell_types = data_object.GetCellTypesArray()
+    cell_types = numpy_support.vtk_to_numpy(cell_types)
     if not np.all(cell_types == cell_types[0]):
         return None
     cgns_type = VtkNumberToCGNSNumber.get(int(cell_types[0]))

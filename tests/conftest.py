@@ -1,11 +1,17 @@
 """This file defines shared pytest fixtures and test configurations."""
 
 import copy
+import os
 import sys
 from collections import Counter
 
-import numpy as np
 import pytest
+
+# Each pytest-xdist worker would otherwise start one thread per core. Set it before the
+# compiled libraries are imported.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+
+import numpy as np
 from Muscat.Bridges.CGNSBridge import MeshToCGNS
 from Muscat.MeshTools import MeshCreationTools as MCT
 

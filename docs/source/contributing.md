@@ -73,7 +73,9 @@ For feature requests:
 To check the installation, you can run the unit test suite:
 
 ```bash
-uv run pytest tests
+uv run pytest tests             # one process per core
+uv run pytest tests --cov=src   # same, with the coverage
+uv run pytest tests -n 0        # one process, for a debugger or a single test
 ```
 
 To test further and learn about simple use cases, you can run and explore the examples:

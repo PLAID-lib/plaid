@@ -127,6 +127,8 @@ def test_lossy_constant_rejected(tmp_path, backend, value):
     assert list(tmp_path.iterdir()) == []
 
 
+# Zarr has no stable format for these bytes yet.
+@pytest.mark.filterwarnings("ignore:The data type .NullTerminatedBytes")
 def test_varying_values_kept_by_one_backend(tmp_path):
     long_bytes = [np.array([b"hello", b"yo"]), np.array([b"hello", b"you"])]
     _assert_same(_roundtrip(tmp_path / "zarr", long_bytes, "zarr"), long_bytes)
@@ -148,6 +150,8 @@ def test_encode_strings_rejects_separator():
         encode_strings(np.array(["abc", "ab\0cd"]))
 
 
+# Zarr has no stable format for these bytes yet.
+@pytest.mark.filterwarnings("ignore:The data type .NullTerminatedBytes")
 @pytest.mark.parametrize("backend", BACKENDS)
 @pytest.mark.parametrize("constant", [True, False])
 def test_2d_characters(tmp_path, backend, constant):

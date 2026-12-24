@@ -354,7 +354,7 @@ def test_vtk_uniform_elements_falls_back_for_unsupported_layouts(monkeypatch):
         def GetNumberOfCells(self):
             return len(self.types)
 
-        def GetCellTypesArray(self):
+        def GetCellTypes(self):
             return self.types
 
         def GetCells(self):
@@ -409,6 +409,9 @@ def test_vtk_uniform_elements_permutates_and_returns_mapping(monkeypatch):
 
         def GetNumberOfCells(self):
             return 1
+
+        def GetCellTypes(self, types):  # noqa: ARG002 (as before VTK 9.6)
+            raise AssertionError
 
         def GetCellTypesArray(self):
             return [26]

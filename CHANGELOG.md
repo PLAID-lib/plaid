@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
 - (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
 - (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
+- (storage) writing an `hf_datasets` dataset with `num_proc=1` no longer starts a process pool, which took about 0.5 s.
+- (tests) `pytest tests` runs on all cores by default; use `-n 0` for a single process.
 - (storage) the values of `plaid.storage.registry.BACKENDS` are class names (strings) until a backend is first used, instead of classes; call `plaid.storage.get_backend(name)` to get a backend.
 - (sample) `Sample.save_to_dir` raises `TypeError` for dtypes that pyCGNS cannot store (e.g. bool, int16, uint8, float16) instead of dropping or corrupting them.
 - (sample) `Sample.add_field` raises `ValueError` when the name is already held by several solution nodes, or by one that covers only a part of the zone; delete it first with `Sample.del_field`. `Sample.update_feature_by_path` rejects multi-dimensional values of another shape.

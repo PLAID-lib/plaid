@@ -2,10 +2,19 @@ from pathlib import Path
 
 import datasets
 import numpy as np
+import pytest
 
 import plaid.storage.hf_datasets as hf_datasets
 from plaid.infos import Infos
 from plaid.storage.hf_datasets import HFBackend
+from plaid.storage.hf_datasets.writer import _usable_num_proc
+
+
+@pytest.mark.parametrize(
+    ("num_proc", "expected"), [(None, None), (1, None), (2, 2), (3, None)]
+)
+def test_a_pool_is_used_only_when_it_helps(num_proc, expected):
+    assert _usable_num_proc(num_proc, {"train": 5, "test": 2}) == expected
 
 
 def test_public_exports_and_backend_name():

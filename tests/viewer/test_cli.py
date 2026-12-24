@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import subprocess
 import sys
 from pathlib import Path
@@ -10,6 +11,15 @@ import pytest
 
 from plaid.viewer import cli as cli_mod
 from plaid.viewer.cli import _build_parser
+
+
+@pytest.fixture(autouse=True)
+def restore_log_level():
+    """Undo the log level that ``main`` sets, which other tests would inherit."""
+    logger = logging.getLogger("plaid")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 def test_build_parser_defaults() -> None:

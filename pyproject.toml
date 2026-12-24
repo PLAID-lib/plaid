@@ -101,7 +101,17 @@ dev = [
     "zensical>=0.0.38",
 ]
 
+[tool.pytest.ini_options]
+# One process per core. Use `-n 0` for a debugger or a single test.
+addopts = "-n logical --dist worksteal"
+filterwarnings = [
+  # Python 3.12 and 3.13 warn at each fork when compiled libraries have started threads.
+  "ignore:This process .* is multi-threaded, use of fork:DeprecationWarning",
+]
+
 [tool.coverage.run]
+# Faster from Python 3.12 on; older versions fall back to the default with a warning.
+core = "sysmon"
 omit = [
   "src/plaid/downloadable_examples/*",
   "src/plaid/cli/paraview_plugin/PlaidParaViewPlugin.py",
