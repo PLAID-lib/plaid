@@ -68,10 +68,14 @@ def viewer_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
                 _status(port, "/", "localhost")
                 break
             except OSError:
-                if process.poll() is not None or time.monotonic() > deadline:
+                code = process.poll()
+                if sys.platform == "win32" and code is not None and code >= 0xC0000000:
+                    # GitHub runners have no OpenGL driver, and no EGL to replace it.
+                    pytest.skip(f"VTK crashes without OpenGL (exit code {code:#x})")
+                if code is not None or time.monotonic() > deadline:
                     # A negative code is a crash: VTK needs EGL without a display.
                     pytest.fail(
-                        f"The viewer did not start (exit code {process.poll()}): "
+                        f"The viewer did not start (exit code {code}): "
                         f"{log.read_text()}"
                     )
                 time.sleep(0.2)
