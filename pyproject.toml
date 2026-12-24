@@ -35,19 +35,19 @@ dependencies = [
   "tqdm>=4.60,<5",
   "pyyaml>=6,<7",
   "pycgns>=6.3,<7",
-  "zarr>=3.1,<4",
-  "datasets>=2.18,<6",
+  "zarr>=3.1.2,<4",
+  "datasets>=4,<6",
   "huggingface_hub>=2.7,<3",
   "numpy>=1.0,<3",
   "pydantic>=2.6,<3",
 ]
 [project.optional-dependencies]
 viewer = [
-    "skrub>=0.10,<1",
+    "skrub>=0.10.1,<1",
     "trame>=4.0,<5.0",
-    "trame-plotly>=3,<4",
+    "trame-plotly>=3.1,<4",
     "trame-vtk>=2.8,<3.0",
-    "trame-vuetify>=2.7,<4.0",
+    "trame-vuetify>=2.9,<4.0",
     "vtk>=9.6.1",
 ]
 
@@ -87,7 +87,7 @@ plaid = ["py.typed"]
 dev = [
     "ipykernel>=6.29.0",
     "jupytext>=1.19.3",
-    "matplotlib>=3,<4",
+    "matplotlib>=3.8.4,<4",
     "muscat[storage]>=2.6.0",
     "mkdocstrings[python]>=0.27.0",
     "nbconvert>=7.16.0",

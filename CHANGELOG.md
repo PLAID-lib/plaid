@@ -65,6 +65,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `Sample.add_field` refuses the names `GridLocation`, `gridlocation`, `PointList` and `PointRange`, which describe the solution node.
 - (sample) `Sample.get_element_tags` also returns the `EdgeCenter` tags of unstructured zones.
 - (storage) `push_to_hub` refuses, before any upload, to replace a sample of the repository that has files the new one does not have (`cgns` and `zarr`): old and new data would be mixed. Pass `delete_stale=True` to delete these files.
+- (dependencies) the minimal versions are now `datasets` 4, `zarr` 3.1.2, and for the viewer `skrub` 0.10.1, `trame-plotly` 3.1 and `trame-vuetify` 2.9: plaid failed with older ones.
+- (CI) the tests also run with the lowest accepted versions of the dependencies, and when `.github/scripts` changes. The CI runs the forbidden-pattern hook, which now ignores relative paths such as `ds/data/train`.
 
 ### Fixed
 

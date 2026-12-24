@@ -37,7 +37,7 @@ jobs:
           code=true
           if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
             git diff --quiet HEAD^1 HEAD -- src tests examples environment.yml \
-              pyproject.toml uv.lock .github/workflows/testing.yml && code=false
+              pyproject.toml uv.lock .github/scripts .github/workflows/testing.yml && code=false
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 
@@ -164,11 +164,42 @@ jobs:
           cd examples
           conda run -n plaid-dev run_examples.bat
 
+  test-minimal:
+    name: Run Tests with the minimal versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # Without `--only-binary`, old versions with no wheel for this Python are compiled.
+      - name: Install the lowest versions that pyproject.toml accepts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          uv venv
+          uv pip install --resolution lowest-direct --only-binary :all: --no-binary plaid \
+            -e ".[viewer]" --group dev
+
+      # Not `uv run`, which would install the versions of uv.lock.
+      - name: Run tests
+        run: .venv/bin/pytest tests -rs
+
   # The only check to require in the protection of main: its name does not depend on the
   # matrix, and it also runs when the tests are skipped.
   tests-passed:
     name: Tests passed
-    needs: [changes, test]
+    needs: [changes, test, test-minimal]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -176,7 +207,7 @@ jobs:
       - name: Check the results
         env:
           CODE: ${{ needs.changes.outputs.code }}
-          RESULT: ${{ needs.test.result }}
+          RESULTS: ${{ needs.test.result }} ${{ needs.test-minimal.result }}
         run: |
-          echo "code changed: $CODE, tests: $RESULT"
-          [ "$RESULT" = "success" ] || { [ "$CODE" = "false" ] && [ "$RESULT" = "skipped" ]; }
+          echo "code changed: $CODE, tests: $RESULTS"
+          [ "$RESULTS" = "success success" ] || { [ "$CODE" = "false" ] && [ "$RESULTS" = "skipped skipped" ]; }

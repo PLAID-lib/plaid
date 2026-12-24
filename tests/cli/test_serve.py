@@ -40,7 +40,13 @@ def _free_port() -> int:
     """
     if sys.platform == "linux":
         worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24
-        return 20000 + 500 * worker + random.randrange(500)
+        while True:
+            port = 20000 + 500 * worker + random.randrange(500)
+            # WSL can still answer, with empty replies, on a port closed long ago.
+            with socket.socket() as probe:
+                probe.settimeout(1)
+                if probe.connect_ex(("127.0.0.1", port)) != 0:
+                    return port
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         return probe.getsockname()[1]

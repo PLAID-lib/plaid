@@ -2904,20 +2904,20 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "beartype", specifier = ">=0.22,<1" },
-    { name = "datasets", specifier = ">=2.18,<6" },
+    { name = "datasets", specifier = ">=4,<6" },
     { name = "huggingface-hub", specifier = ">=2.7,<3" },
     { name = "numpy", specifier = ">=1.0,<3" },
     { name = "pycgns", specifier = ">=6.3,<7" },
     { name = "pydantic", specifier = ">=2.6,<3" },
     { name = "pyyaml", specifier = ">=6,<7" },
-    { name = "skrub", marker = "extra == 'viewer'", specifier = ">=0.10,<1" },
+    { name = "skrub", marker = "extra == 'viewer'", specifier = ">=0.10.1,<1" },
     { name = "tqdm", specifier = ">=4.60,<5" },
     { name = "trame", marker = "extra == 'viewer'", specifier = ">=4.0,<5.0" },
-    { name = "trame-plotly", marker = "extra == 'viewer'", specifier = ">=3,<4" },
+    { name = "trame-plotly", marker = "extra == 'viewer'", specifier = ">=3.1,<4" },
     { name = "trame-vtk", marker = "extra == 'viewer'", specifier = ">=2.8,<3.0" },
-    { name = "trame-vuetify", marker = "extra == 'viewer'", specifier = ">=2.7,<4.0" },
+    { name = "trame-vuetify", marker = "extra == 'viewer'", specifier = ">=2.9,<4.0" },
     { name = "vtk", marker = "extra == 'viewer'", specifier = ">=9.6.1" },
-    { name = "zarr", specifier = ">=3.1,<4" },
+    { name = "zarr", specifier = ">=3.1.2,<4" },
 ]
 provides-extras = ["viewer"]
 
@@ -2925,7 +2925,7 @@ provides-extras = ["viewer"]
 dev = [
     { name = "ipykernel", specifier = ">=6.29.0" },
     { name = "jupytext", specifier = ">=1.19.3" },
-    { name = "matplotlib", specifier = ">=3,<4" },
+    { name = "matplotlib", specifier = ">=3.8.4,<4" },
     { name = "mkdocstrings", extras = ["python"], specifier = ">=0.27.0" },
     { name = "muscat", extras = ["storage"], specifier = ">=2.6.0" },
     { name = "nbconvert", specifier = ">=7.16.0" },

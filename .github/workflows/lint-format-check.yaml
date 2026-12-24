@@ -36,6 +36,10 @@ jobs:
       - name: Ruff format check
         run: uvx ruff@0.17.8 format --check .
 
+      # The same hook as at each commit, on all the Python files of the repository.
+      - name: Check the forbidden patterns
+        run: uvx pre-commit@4.7.0 run check-patterns --all-files
+
       # Keep the pyright version equal to the one in docs/source/contributing.md.
       - name: Type check
         run: |

@@ -11,9 +11,9 @@ dependencies:
   - pyyaml
 #---# storage backends
   - pycgns-core
-  - zarr
+  - zarr>=3.1.2
 #---# SciML
-  - datasets
+  - datasets>=4
   - numpy
 #---# data validation
   - beartype
@@ -40,7 +40,7 @@ dependencies:
 ##### VIEWER #####
   - trame
   - trame-vtk
-  - trame-vuetify
+  - trame-vuetify>=2.9
   - pip
   - pip:
     - plaid@git+https://github.com/PLAID-lib/plaid.git@main

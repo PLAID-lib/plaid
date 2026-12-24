@@ -12,9 +12,9 @@ dependencies:
   - pyyaml
 #---# storage backends
   - pycgns-core
-  - zarr
+  - zarr>=3.1.2
 #---# SciML
-  - datasets
+  - datasets>=4
   - huggingface_hub>=2.7,<3
   - numpy
 #---# data validation
@@ -41,8 +41,8 @@ dependencies:
   - nbconvert
   - ipykernel
 ##### VIEWER #####
-  - skrub
+  - skrub>=0.10.1
   - trame
   - trame-vtk
-  - trame-vuetify
-  - trame-plotly
+  - trame-vuetify>=2.9
+  - trame-plotly>=3.1

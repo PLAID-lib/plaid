@@ -137,7 +137,7 @@ def test_run_paraview_with_plugin_sets_environment(
         ("/mnt/c/ParaView/bin/paraview.exe", True),
         ("paraview.exe", True),
         ("ParaView.EXE", True),
-        ("/mnt/data/ParaView/bin/paraview", False),
+        ("/mnt/d/ParaView/bin/paraview", False),
     ],
 )
 def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
