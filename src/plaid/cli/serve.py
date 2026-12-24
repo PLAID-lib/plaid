@@ -252,7 +252,7 @@ def _dataset_version(dataset_uri: str) -> tuple[int, int, int] | None:
     """
     try:
         stat = Path(dataset_uri, "infos.yaml").stat()
-    except OSError:
+    except (OSError, ValueError):  # ValueError: NUL character in the path
         return None
     return stat.st_mtime_ns, stat.st_ino, stat.st_size
 

@@ -2,6 +2,7 @@
 
 import copy
 import os
+import socket
 import sys
 from collections import Counter
 
@@ -33,6 +34,28 @@ def pytest_handlecrashitem(crashitem, report, sched):
     if sys.platform == "win32" and _crashes[crashitem] <= 2:
         sched.mark_test_pending(crashitem)
         report.outcome = "rerun"
+
+
+@pytest.fixture()
+def loopback(monkeypatch) -> str:
+    """Address for the test servers, which every client connection then uses.
+
+    WSL can send the connections to 127.0.0.1 through Windows, which refuses some of them
+    or gives empty replies. Those between other loopback addresses stay in Linux.
+    """
+    if sys.platform != "linux":
+        return "127.0.0.1"
+    host = "127.0.0.2"
+    connect = socket.create_connection
+
+    def create_connection(address, *args, **kwargs):
+        kwargs["source_address"] = (host, 0)
+        return connect((host, address[1]), *args[:1], **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    # Called by HTTPServer: looking for the name of this address can take 30 s.
+    monkeypatch.setattr(socket, "getfqdn", lambda name="": name)
+    return host
 
 
 @pytest.fixture()

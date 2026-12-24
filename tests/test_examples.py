@@ -3,7 +3,6 @@
 import importlib
 import multiprocessing as mp
 import runpy
-import socket
 import threading
 import warnings
 from collections.abc import Generator
@@ -47,7 +46,7 @@ def _build_sample(_: int) -> Sample:
 
 
 @pytest.fixture()
-def process_port(tmp_path: Path) -> Generator[int, None, None]:
+def process_port(tmp_path: Path, loopback: str) -> Generator[int, None, None]:
     """Serve a one-sample dataset and yield the port of the server."""
     dataset = tmp_path / "dataset"
     save_to_disk(
@@ -64,18 +63,14 @@ def process_port(tmp_path: Path) -> Generator[int, None, None]:
             )
         },
     )
-    # WSL can refuse connections to a server bound to port 0.
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
     server = serve._ServeHTTPServer(
-        ("127.0.0.1", port), serve.ServeContext(default_dataset_uri=str(dataset))
+        (loopback, 0), serve.ServeContext(default_dataset_uri=str(dataset))
     )
     server.RequestHandlerClass = _SquareHandler
     thread = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
     thread.start()
     try:
-        yield port
+        yield server.server_port
     finally:
         server.shutdown()
         server.server_close()

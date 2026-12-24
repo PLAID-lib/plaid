@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import random
 import shutil
 import signal
 import socket
@@ -32,26 +31,6 @@ from plaid.utils.sample_json import sample_from_json_payload
 DATASETS = Path(__file__).parents[1] / "containers"
 
 
-def _free_port() -> int:
-    """Return a free port.
-
-    WSL can refuse connections to a port chosen by the system, or closed just before. So
-    on Linux, take one at random, in a range specific to the pytest-xdist worker.
-    """
-    if sys.platform == "linux":
-        worker = int(os.environ.get("PYTEST_XDIST_WORKER", "gw0")[2:]) % 24
-        while True:
-            port = 20000 + 500 * worker + random.randrange(500)
-            # WSL can still answer, with empty replies, on a port closed long ago.
-            with socket.socket() as probe:
-                probe.settimeout(1)
-                if probe.connect_ex(("127.0.0.1", port)) != 0:
-                    return port
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
-
-
 @pytest.fixture(autouse=True)
 def restore_signals() -> Generator[None, None, None]:
     """Restore the signal handlers replaced by ``serve.main``."""
@@ -63,15 +42,13 @@ def restore_signals() -> Generator[None, None, None]:
 
 
 @pytest.fixture()
-def serve_url(tmp_path) -> Generator[str, None, None]:
+def serve_url(tmp_path, loopback) -> Generator[str, None, None]:
     """Run a local PLAID server and yield its host/port endpoint.
 
     Yields:
         URL base for the temporary HTTP server.
     """
-    server = _ServeHTTPServer(
-        ("127.0.0.1", _free_port()), ServeContext(dataset_root=str(tmp_path))
-    )
+    server = _ServeHTTPServer((loopback, 0), ServeContext(dataset_root=str(tmp_path)))
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
@@ -91,6 +68,7 @@ def serve_url(tmp_path) -> Generator[str, None, None]:
 @pytest.fixture()
 def sample_serve_url(
     monkeypatch,
+    loopback,
 ) -> Generator[tuple[str, list[dict[str, object]]], None, None]:
     """Run a local PLAID server with fake sample serialization.
 
@@ -120,7 +98,7 @@ def sample_serve_url(
         "sample_to_json_payload",
         lambda sample: {"serialized": sample},
     )
-    server = _ServeHTTPServer(("127.0.0.1", _free_port()), FakeContext())
+    server = _ServeHTTPServer((loopback, 0), FakeContext())
     server_address = server.server_address
     host = str(server_address[0])
     port = int(server_address[1])
@@ -546,7 +524,7 @@ def test_unavailable_datasets_give_the_same_error(
 
 
 @pytest.mark.parametrize("route", ["/infos", "/samples"])
-def test_root_serves_only_the_datasets_it_contains(tmp_path, route):
+def test_root_serves_only_the_datasets_it_contains(tmp_path, loopback, route):
     """The same readable dataset is served inside the root, and refused outside it."""
     root = tmp_path / "root"
     for parent in (root, tmp_path / "outside", tmp_path / "root-sibling"):
@@ -555,10 +533,10 @@ def test_root_serves_only_the_datasets_it_contains(tmp_path, route):
 
     def post(port, requested):
         payload = {"dataset": str(requested), "split": "train", "sample_ids": [0]}
-        return _post_json(f"127.0.0.1:{port}", route, payload)
+        return _post_json(f"{loopback}:{port}", route, payload)
 
     context = ServeContext(dataset_root=str(root))
-    with _running(_ServeHTTPServer(("127.0.0.1", _free_port()), context)) as port:
+    with _running(_ServeHTTPServer((loopback, 0), context)) as port:
         for requested in ("dataset", root / "dataset"):
             assert post(port, requested)[0] == 200, requested
         for requested in (
@@ -771,7 +749,7 @@ def _running(server: _ServeHTTPServer) -> Generator[int, None, None]:
 
 
 @pytest.mark.parametrize("host", ["localhost", "127.0.0.1"])
-def test_client_reads_more_samples_than_one_request(monkeypatch, host):
+def test_client_reads_more_samples_than_one_request(monkeypatch, loopback, host):
     """The Python client splits large requests, and keeps the order and duplicates."""
 
     def to_plaid(_dataset, sample_id):
@@ -788,7 +766,7 @@ def test_client_reads_more_samples_than_one_request(monkeypatch, host):
     context.stores[context.resolve_dataset_uri({})] = store
     sample_ids = [3, *reversed(range(serve.MAX_SAMPLE_IDS + 5)), 3]
 
-    with _running(_ServeHTTPServer(("127.0.0.1", _free_port()), context)) as port:
+    with _running(_ServeHTTPServer((loopback, 0), context)) as port:
         client = PlaidClient(host, port)
         assert client.check_connection()
         samples = client.samples(sample_ids, "train")
@@ -914,11 +892,11 @@ def test_reply_to_a_large_request_is_received(host, status):
     assert "error" in payload
 
 
-def test_malformed_request_line_is_refused():
-    server = _ServeHTTPServer(("127.0.0.1", _free_port()), ServeContext())
+def test_malformed_request_line_is_refused(loopback):
+    server = _ServeHTTPServer((loopback, 0), ServeContext())
     with (
         _running(server) as port,
-        socket.create_connection(("127.0.0.1", port), timeout=10) as connection,
+        socket.create_connection((loopback, port), timeout=10) as connection,
     ):
         connection.sendall(b"GET /health HTTP/x\r\nHost: localhost\r\n\r\n")
         with connection.makefile("rb") as reply:
@@ -1403,6 +1381,14 @@ def test_problem_definitions_replaced_during_a_read_are_read_again(
     assert definition["output_features"] == ["Global/v3.0"]
 
 
+def test_dataset_version_of_an_invalid_path():
+    """``Path.resolve`` accepts NUL characters on Windows since Python 3.13."""
+    assert serve._dataset_version("nul\0byte") is None
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32", reason="Windows cannot replace a dataset being read"
+)
 def test_concurrent_requests_get_one_version(tmp_path):
     """Threads reading during replacements get whole samples of one version."""
     path = tmp_path / "data"
