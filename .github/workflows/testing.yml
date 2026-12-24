@@ -3,29 +3,11 @@ name: Tests and Examples
 permissions:
   contents: read
 
+# A pull request runs the tests once, on its merge with main.
 on:
   push:
-    branches:
-      - '**'
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/testing.yml'
-      - 'environment.yml'
-      - 'pyproject.toml'
-      - 'uv.lock'
+    branches: [main]
   pull_request:
-    branches:
-      - '**'
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/testing.yml'
-      - 'environment.yml'
-      - 'pyproject.toml'
-      - 'uv.lock'
   schedule:
     - cron: '0 0 * * *'  # Every day at 00:00 UTC
 
@@ -34,15 +16,41 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      # Compare the whole pull request with main, not only its last commit: a commit
+      # that only touches the docs must not hide the failure of the previous one.
+      - name: Compare with the base branch
+        id: diff
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git diff --quiet HEAD^1 HEAD -- src tests examples environment.yml \
+              pyproject.toml uv.lock .github/workflows/testing.yml && code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test:
     name: Run Tests and Examples (${{ matrix.os }} / py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # macOS runners are scarce: only the oldest and newest Python, except every night.
+        exclude: ${{ fromJSON(github.event_name == 'schedule' && '[]' || '[{"os":"macos-latest","python-version":"3.12"},{"os":"macos-latest","python-version":"3.13"}]') }}
 
     steps:
       - name: Checkout code
@@ -98,11 +106,36 @@ jobs:
           auto-activate-base: false
           miniforge-variant: Miniforge3
 
-      - name: Create environment (macOS/Windows)
+      # The date renews the environment every day, to notice new versions that break plaid.
+      - name: Get the date (macOS/Windows)
         if: runner.os != 'Linux'
-        run: |
-          mamba env create -n plaid-dev python=${{ matrix.python-version }} -f environment.yml
-          conda run -n plaid-dev pip install -e . --no-deps
+        id: date
+        shell: bash
+        run: echo "today=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore environment (macOS/Windows)
+        if: runner.os != 'Linux'
+        id: conda-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CONDA }}/envs/plaid-dev
+          key: conda-${{ runner.os }}-py${{ matrix.python-version }}-${{ steps.date.outputs.today }}-${{ hashFiles('environment.yml') }}
+
+      - name: Create environment (macOS/Windows)
+        if: runner.os != 'Linux' && steps.conda-cache.outputs.cache-hit != 'true'
+        run: mamba env create -n plaid-dev python=${{ matrix.python-version }} -f environment.yml
+
+      # Before plaid is installed, so that the cache does not contain it.
+      - name: Save environment (macOS/Windows)
+        if: runner.os != 'Linux' && steps.conda-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CONDA }}/envs/plaid-dev
+          key: ${{ steps.conda-cache.outputs.cache-primary-key }}
+
+      - name: Install plaid (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: conda run -n plaid-dev pip install -e . --no-deps
 
       - name: Run tests (macOS/Windows)
         if: runner.os != 'Linux'
@@ -121,3 +154,19 @@ jobs:
         run: |
           cd examples
           conda run -n plaid-dev run_examples.bat
+
+  # The only check to require in the protection of main: its name does not depend on the
+  # matrix, and it also runs when the tests are skipped.
+  tests-passed:
+    name: Tests passed
+    needs: [changes, test]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check the results
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULT: ${{ needs.test.result }}
+        run: |
+          echo "code changed: $CODE, tests: $RESULT"
+          [ "$RESULT" = "success" ] || { [ "$CODE" = "false" ] && [ "$RESULT" = "skipped" ]; }

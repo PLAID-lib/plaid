@@ -79,12 +79,15 @@ def main() -> None:
     print("integration point data: ", reader.integ)
     print(reader.time[:, -1])
 
+    # Keep the first and last time steps only, so that the example runs quickly.
+    steps = reader.time[[0, -1]]
+
     # Create one independent CGNS tree for each time step.
     sample = Sample()
     # UtReader.time contains increments and steps; index 4 is the physical time.
     # Use a new CGNS tree for every step so the objects remain independent.
     # Use a mesh view so the NumPy arrays cannot be modified.
-    for step_data in reader.time:
+    for step_data in steps:
         t = step_data[4]
         sample.add_tree(MeshToCGNS(mesh.View()), time=t)
 
@@ -93,7 +96,7 @@ def main() -> None:
 
     # Add nodal and integration-point fields as vertex fields.
     reader.atIntegrationPoints = False
-    for step_data in reader.time:
+    for step_data in steps:
         t = step_data[4]
         print(t)
         reader.SetTimeToRead(t)
@@ -117,7 +120,7 @@ def main() -> None:
 
     mesh_quadrature = GetIntegrationRuleForZsetMesh(saved_mesh)
 
-    for step_data in reader.time:
+    for step_data in steps:
         t = step_data[4]
         print(t)
         reader.SetTimeToRead(t)
