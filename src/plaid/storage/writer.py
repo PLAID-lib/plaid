@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from plaid.storage.common.writer import (
+    check_problem_definitions,
     check_split_name,
     find_stale_files_on_hub,
     prepare_folder,
@@ -202,6 +203,8 @@ def save_to_disk(
             f"sample_callback is currently only supported for the 'cgns' "
             f"backend, got '{backend}'."
         )
+    if pb_defs is not None:
+        check_problem_definitions(pb_defs)
     # ---- validate ids: must be sliceable sequences ---------------------------
     for split_name, split_ids in ids.items():
         check_split_name(split_name)

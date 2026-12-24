@@ -73,8 +73,8 @@ PLAIN = _one(_array(3), _array(3, start=1))
 NEW = _one(_chars("été"), _chars("abcde"))
 
 # Samples, and the backends in which plaid 1.1.0 misreads what is written. All cases were
-# checked against its real code. See ``uses_new_format`` for two exceptions, which are
-# "text" with zarr and "empty_array" with hf_datasets.
+# checked against its real code. See ``uses_new_format`` for one exception, which is
+# "empty_array" with hf_datasets.
 CASES = {
     "plain": (PLAIN, set()),
     "single_sample": (_one(_array(3)), set()),
@@ -97,7 +97,8 @@ CASES = {
         _two((_array(2, 3, 4), _array(2, 3, 4, start=1))) * 2,
         FLAT,
     ),
-    "text": (_one(_chars("abc"), _chars("de")), set()),
+    "text": (_one(_chars("abc"), _chars("de")), {"zarr"}),
+    "text_constant": (_one(_chars("abc")) * 2, set()),
     "text_accented": (NEW, FLAT),
     "text_accented_constant": (_one(_chars("été")) * 2, FLAT),
     "text_varying_with_time": (
@@ -252,7 +253,9 @@ def test_tools_recompute_version(tmp_path, backend):
     subset(new, tmp_path / "accented", select=["train:0"])
     assert _version(tmp_path / "accented") == FORMAT_VERSION
     subset(new, tmp_path / "ascii", select=["train:1"])
-    assert _version(tmp_path / "ascii") is None
+    # A text is always variable in a single sample, which plaid 1.1.0 misreads in zarr.
+    expected = FORMAT_VERSION if backend == "zarr" else None
+    assert _version(tmp_path / "ascii") == expected
     subset(new, tmp_path / "cgns", backend="cgns")
     assert _version(tmp_path / "cgns") is None
 

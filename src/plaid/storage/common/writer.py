@@ -17,7 +17,7 @@ from collections.abc import Callable, Generator, Iterator, Sequence
 from concurrent.futures import as_completed
 from contextlib import contextmanager, suppress
 from itertools import accumulate
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 import numpy as np
@@ -253,15 +253,18 @@ def save_infos_to_disk(path: str | Path, infos: Infos) -> None:
     infos.save_to_file(Path(path) / "infos.yaml")
 
 
-def save_problem_definitions_to_disk(
-    path: str | Path,
-    pb_defs: object,
-) -> None:
-    """Save ProblemDefinitions to disk.
+def check_problem_definitions(pb_defs: object) -> dict[str, ProblemDefinition]:
+    """Check problem definitions, whose identifiers are used as file names.
 
     Args:
-        path (Union[str, Path]): The directory path for saving.
         pb_defs: Mapping from problem definition identifiers to definitions.
+
+    Returns:
+        dict[str, ProblemDefinition]: ``pb_defs``.
+
+    Raises:
+        TypeError: If ``pb_defs`` is not a dictionary of definitions.
+        ValueError: If an identifier is not a plain file name.
     """
     if isinstance(pb_defs, ProblemDefinition):
         raise TypeError(
@@ -271,14 +274,35 @@ def save_problem_definitions_to_disk(
     if not isinstance(pb_defs, dict):
         raise TypeError("pb_defs must be a dict[str, ProblemDefinition]")
 
-    target_dir = Path(path) / "problem_definitions"
-    target_dir.mkdir(parents=True, exist_ok=True)
-
     for name, pb_def in pb_defs.items():
         if not isinstance(name, str) or not name:
             raise TypeError("Problem definition identifiers must be non-empty strings")
         if not isinstance(pb_def, ProblemDefinition):
             raise TypeError("pb_defs values must be ProblemDefinition instances")
+        # The rules of Windows also cover the separator of the other systems.
+        if name == ".." or PureWindowsPath(name).name != name:
+            raise ValueError(
+                f"Invalid problem definition identifier: {name!r}. It is used as a "
+                "file name: it cannot be a path."
+            )
+    return pb_defs
+
+
+def save_problem_definitions_to_disk(
+    path: str | Path,
+    pb_defs: object,
+) -> None:
+    """Save ProblemDefinitions to disk.
+
+    Args:
+        path (Union[str, Path]): The directory path for saving.
+        pb_defs: Mapping from problem definition identifiers to definitions. An
+            identifier is used as a file name and cannot be a path.
+    """
+    checked = check_problem_definitions(pb_defs)
+    target_dir = Path(path) / "problem_definitions"
+    target_dir.mkdir(parents=True, exist_ok=True)
+    for name, pb_def in checked.items():
         pb_def.save_to_file(target_dir / name)
 
 

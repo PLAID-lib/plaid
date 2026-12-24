@@ -445,8 +445,7 @@ def uses_new_format(
 ) -> bool:
     """Tell if a dataset is stored in a way that plaid 1.1.0 misreads.
 
-    Two cases that plaid 1.1.0 also wrote are not reported: it reads variable zarr texts
-    as ``uint8`` codes, and it fails on empty 1D arrays of hf_datasets.
+    Empty 1D arrays of hf_datasets are not reported: plaid 1.1.0 fails on them anyway.
 
     Args:
         backend: ``'zarr'`` or ``'hf_datasets'``.
@@ -476,8 +475,11 @@ def uses_new_format(
         # Variable 3D+ arrays, whose nested Arrow lists are read as objects
         if not is_zarr and variable_schema.get(path, {}).get("ndim", 0) > 2:
             return True
+        # Variable zarr texts, which are read as ``uint8`` codes
+        if is_zarr and variable_schema.get(path, {}).get("dtype") == "string":
+            return True
         # Texts separated by NUL characters: Arrow stores them as a list instead
-        if "several_texts" in found and (is_constant or is_zarr):
+        if "several_texts" in found and is_constant:
             return True
         # Empty zarr arrays, which could not be written
         if "empty" in found and is_zarr and not is_constant:
