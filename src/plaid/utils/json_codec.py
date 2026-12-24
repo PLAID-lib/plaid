@@ -11,14 +11,17 @@ encoded element-wise.
 from __future__ import annotations
 
 import base64
-from typing import Any
+from typing import Any, Union
 
 import numpy as np
 
 ARRAY_ENCODING = "base64"
 BYTE_ORDER = "little"
 
-JSONValue = None | bool | int | float | str | list["JSONValue"] | dict[str, "JSONValue"]
+# Evaluated on import, and Python 3.9 of ParaView 5.11 has no ``X | Y`` for types.
+JSONValue = Union[
+    None, bool, int, float, str, list["JSONValue"], dict[str, "JSONValue"]
+]
 
 
 def encode_json_value(value: Any) -> Any:

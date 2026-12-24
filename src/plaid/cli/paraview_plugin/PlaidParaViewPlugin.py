@@ -115,6 +115,16 @@ def report_error(exc):
     vtk.vtkOutputWindow.GetInstance().DisplayErrorText(f"PLAID: {exc}\n")
 
 
+def use_server_message(exc):
+    """Replace the reason of an HTTP error by the message of the server, if any."""
+    try:
+        message = json.loads(exc.read())["error"]
+    except Exception:  # noqa: BLE001 - the body can be anything, or be cut
+        return
+    if isinstance(message, str):
+        exc.msg = message
+
+
 class PlaidDataSetBase(VTKPythonAlgorithmBase):
     """Base class for Plaid dataset readers and clients, providing common properties and caching logic."""
 
@@ -330,7 +340,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
             except PlaidSourceError as exc:
                 report_error(exc)
                 return [0]
-            self._timestep_values_cache = [float(t) for t in sample_data]
+            self._timestep_values_cache = sorted(float(t) for t in sample_data)
 
         if self._timestep_values_cache is None:
             print_debug(f"GetTimestepValues {[0]}")
@@ -401,6 +411,7 @@ class PlaidClientBase(PlaidDataSetBase):
                 )
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
+            use_server_message(exc)
             print(f"HTTP error: {exc.code} {exc.reason}")
         except error.URLError as exc:
             # DNS failure, connection refused, unreachable host, etc.
@@ -434,6 +445,8 @@ class PlaidClientBase(PlaidDataSetBase):
             with request.urlopen(req, timeout=20) as response:
                 return json.loads(response.read().decode("utf-8"))
         except OSError as exc:
+            if isinstance(exc, error.HTTPError):
+                use_server_message(exc)
             raise PlaidSourceError(
                 f"the request to http://{self.host_name}:{self.port_nb} failed: "
                 f"{getattr(exc, 'reason', exc)}"
@@ -703,6 +716,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
+            use_server_message(exc)
             print(f"HTTP error: {exc.code} {exc.reason}")
             raise
         except error.URLError as exc:
@@ -809,7 +823,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 time_value = float(entry["time"])
                 sample_data[time_value] = cgns_tree_from_json_payload(entry["tree"])
             self._sample_cache = sample_data
-            self._timestep_values_cache = [float(t) for t in sample_data]
+            self._timestep_values_cache = sorted(float(t) for t in sample_data)
 
             if self._timestep_values_cache is None:
                 print_debug(f"GetTimestepValues {[0]}")

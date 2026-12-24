@@ -102,7 +102,7 @@ def test_run_paraview_with_plugin_sets_environment(
     """Launching ParaView should pass plugin-related environment variables."""
     calls = []
 
-    def fake_popen(args, env, stdin):
+    def fake_popen(args, env, stdin, process_group=None):  # noqa: ARG001 - launcher keywords
         calls.append({"args": args, "env": env, "stdin": stdin})
         assert Path(args[2]).is_file()
         assert "PlaidExplorer1" in Path(args[2]).read_text()
@@ -115,6 +115,8 @@ def test_run_paraview_with_plugin_sets_environment(
     )
     monkeypatch.setattr(paraview_plugin.subprocess, "Popen", fake_popen)
     monkeypatch.setenv("PARAVIEW_EXEC", "custom-paraview")
+    # The address inherited from the shell is the one of another server.
+    monkeypatch.setenv("PLAID_HOST", "other.example")
 
     process = paraview_plugin.run_paraview_with_plugin_client_server(port=8123)
 
@@ -124,6 +126,7 @@ def test_run_paraview_with_plugin_sets_environment(
     assert calls[0]["stdin"] == paraview_plugin.subprocess.DEVNULL
     assert calls[0]["env"]["PV_PLUGIN_PATH"] == str(tmp_path)
     assert calls[0]["env"]["PLAID_PORT"] == "8123"
+    assert calls[0]["env"]["PLAID_HOST"] == "127.0.0.1"
     assert os.environ["PARAVIEW_EXEC"] == "custom-paraview"
 
 
@@ -133,6 +136,7 @@ def test_run_paraview_with_plugin_sets_environment(
     [
         ("/mnt/c/ParaView/bin/paraview.exe", True),
         ("paraview.exe", True),
+        ("ParaView.EXE", True),
         ("/mnt/data/ParaView/bin/paraview", False),
     ],
 )
@@ -154,7 +158,7 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
     monkeypatch.setattr(
         paraview_plugin.subprocess,
         "Popen",
-        lambda args, env, stdin: (
+        lambda args, env, stdin, process_group: (  # noqa: ARG005 - launcher keywords
             calls.append({"args": args, "env": env, "stdin": stdin}) or local_process
         ),
     )
@@ -167,7 +171,7 @@ def test_run_paraview_with_plugin_sets_wslenv_for_windows_paraview(
     paraview_plugin.run_paraview_with_plugin_client_server(port=8123)
 
     assert calls[0]["env"]["WSLENV"] == (
-        "EXISTING/u:PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_PORT:SCRIPT_PATH"
+        "EXISTING/u:PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_HOST:PLAID_PORT:SCRIPT_PATH"
     )
     assert calls[0]["env"]["PLAID_PORT"] == "8123"
     # A Windows ParaView started from a Windows drive cannot find a Linux path.
@@ -183,7 +187,7 @@ def test_paraview_script_uses_custom_tree_name(monkeypatch, tmp_path, local_proc
     )
     scripts = []
 
-    def fake_popen(args, env, stdin):
+    def fake_popen(args, env, stdin, process_group=None):  # noqa: ARG001 - launcher keywords
         assert env["SCRIPT_PATH"] == args[2]
         assert stdin == paraview_plugin.subprocess.DEVNULL
         scripts.append(Path(args[2]).read_text())
@@ -205,7 +209,7 @@ def test_paraview_script_directory_is_cleaned_up_on_launch_failure(
     )
     script_paths = []
 
-    def fail(args, env, stdin):
+    def fail(args, env, stdin, process_group=None):  # noqa: ARG001 - launcher keywords
         assert env["SCRIPT_PATH"] == args[2]
         assert stdin == paraview_plugin.subprocess.DEVNULL
         script_paths.append(Path(args[2]))
@@ -222,7 +226,7 @@ def test_run_paraview_leaves_no_temporary_files(monkeypatch, tmp_path, local_pro
     cleanups = []
     launched = []
 
-    def fake_popen(args, env, stdin):  # noqa: ARG001 - launcher keywords
+    def fake_popen(args, env, stdin, process_group):  # noqa: ARG001 - launcher keywords
         launched.append(args)
         plugin_dir = Path(env["PV_PLUGIN_PATH"])
         assert [p.name for p in plugin_dir.iterdir()] == ["PlaidParaViewPlugin.py"]
@@ -306,6 +310,7 @@ def test_process_request_json_returns_response_and_propagates_errors(
         "request": request,
         "error": error,
         "socket": socket,
+        "use_server_message": lambda _exc: None,
     }
     exec(
         compile(ast.Module(body=[method], type_ignores=[]), str(plugin_path), "exec"),

@@ -1,8 +1,10 @@
 """Class to use the /process capability of a server."""
 
 import json
+from contextlib import suppress
+from io import BytesIO
 from typing import Any
-from urllib import request
+from urllib import error, request
 
 from plaid.containers.sample import Sample
 from plaid.utils.json_codec import encode_json_value
@@ -47,6 +49,10 @@ class PlaidClient:
         Returns:
             Decoded JSON response payload.
 
+        Raises:
+            urllib.error.HTTPError: If the server refuses the request. The text of the
+                error is the message of the server, when it sends one.
+
         """
         req = request.Request(
             url=f"{self.protocol}://{self.host}:{self.port}{self.endpoints[endpoint]}",
@@ -54,8 +60,19 @@ class PlaidClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with request.urlopen(req, timeout=self.timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with request.urlopen(req, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            body, reason = b"", exc.reason
+            # The body can be anything, or be cut: then, keep the standard reason.
+            with suppress(Exception):
+                body = exc.read()
+                message = json.loads(body)["error"]
+                reason = message if isinstance(message, str) else reason
+            raise error.HTTPError(
+                exc.url, exc.code, reason, exc.headers, BytesIO(body)
+            ) from None
 
     def check_connection(self) -> bool:
         """Check if the server is healthy by querying the health endpoint."""

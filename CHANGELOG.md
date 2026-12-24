@@ -59,6 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) with `--disable-dataset-change`, the datasets root and the Hub dataset list are fixed too, and the root panel is hidden.
 - (dataset-viewer) stopping the viewer also closes the ParaView that it launched.
 - (dataset-viewer) picking a base or fields keeps the current sample, and the camera frames the new base.
+- (plaid-serve) chunked bodies and invalid `Content-Length` values are refused with HTTP 400, instead of being treated as an empty request or closing the connection.
 
 ### Fixed
 
@@ -159,6 +160,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) the axes of the Globals plot are different Globals by default.
 - (dataset-viewer) the temporary files given to ParaView are removed by the next viewer when the previous one was killed.
 - (dataset-viewer) without the `viewer` extra, `plaid-viewer` prints the installation command instead of a traceback.
+- (plaid-serve) a dataset replaced with `overwrite=True` is served in its new version, and one reply never mixes two versions.
+- (plaid-serve) `PlaidClient` and the ParaView plugin show the message of the server when it refuses a request, instead of only `HTTP Error 403: Forbidden`.
+- (plaid-serve) stopping `plaid-serve --ParaViewRun` also stops a ParaView started by a script (Linux and macOS).
+- (plaid-serve) `plaid-serve --ParaViewRun` opens ParaView on the address given by `--host`, and ignores an inherited `PLAID_HOST`.
+- (plaid-serve) an address that cannot be parsed gets HTTP 400, and the log shows the real port with `--port 0`.
+- (paraview_plugin) the times of a sample are announced in increasing order, whatever the order in which they were added.
+- (paraview_plugin) the self-contained plugin no longer uses type syntax that Python 3.9 of ParaView 5.11 cannot import.
 
 ### Removed
 

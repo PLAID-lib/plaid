@@ -1,7 +1,11 @@
 """Tests for the PLAID procession HTTP client."""
 
+import io
 import json
 from types import SimpleNamespace
+from urllib import error
+
+import pytest
 
 from plaid.containers.sample import Sample
 from plaid.utils.cgns_helper import compare_cgns_trees
@@ -279,3 +283,38 @@ def test_samples_sends_selection_payload_and_decodes_samples(
     assert len(samples) == 2
     _assert_same_sample_content(first_sample, samples[0])
     _assert_same_sample_content(second_sample, samples[1])
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (b'{"error": "Host is not allowed"}', "HTTP Error 403: Host is not allowed"),
+        (b"<html>proxy</html>", "HTTP Error 403: Forbidden"),
+        (b"\xff", "HTTP Error 403: Forbidden"),
+        (b"[]", "HTTP Error 403: Forbidden"),
+        (b'{"error": {"code": 1}}', "HTTP Error 403: Forbidden"),
+        (b'{"POST error": "Not Found"}', "HTTP Error 403: Forbidden"),
+        (b"", "HTTP Error 403: Forbidden"),
+    ],
+)
+def test_refused_request_shows_the_message_of_the_server(monkeypatch, body, message):
+    """The user reads why the server refused; the exception stays an HTTPError."""
+
+    def refuse(req, timeout):  # noqa: ARG001 - urlopen keywords
+        raise error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+
+    monkeypatch.setattr("plaid.utils.process_client.request.urlopen", refuse)
+    with pytest.raises(error.HTTPError) as raised:
+        PlaidClient("node1", 8000).infos()
+    assert str(raised.value) == message
+    assert raised.value.code == 403
+    assert raised.value.read() == body
+
+
+def test_samples_refuses_a_reply_with_missing_samples(monkeypatch):
+    """A server that returns fewer samples than requested is an error."""
+    client = PlaidClient("localhost", 8000)
+    payload = sample_to_json_payload(Sample())
+    monkeypatch.setattr(client, "_request_json", lambda *_args: {"samples": [payload]})
+    with pytest.raises(ValueError, match="shorter"):
+        client.samples([3, 5], "train")

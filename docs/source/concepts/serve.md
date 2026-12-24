@@ -57,7 +57,7 @@ use `--dataset` with them.
 | `--allowed-host NAME` | Machine name, without port, that clients use to reach the server. Repeat the option for several names. |
 | `--dataset PATH` | Local PLAID dataset directory to serve. Requests for any other dataset are refused. |
 | `--root PATH` | Directory containing the PLAID datasets that requests can select. Exactly one of `--dataset` and `--root` is required. |
-| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The exit code is the one of ParaView. The ParaView executable is read from `PARAVIEW_EXEC`. |
+| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_HOST` and `PLAID_PORT` to the address of this server, and stop the server when ParaView exits. The exit code is the one of ParaView. The ParaView executable is read from `PARAVIEW_EXEC`. |
 
 When `--ParaViewRun` is used, the launcher passes a generated script to
 ParaView to create and display a **Plaid Explorer** source. The script is kept
@@ -74,7 +74,8 @@ sent by the web pages of other sites are refused too.
 The server closes a connection on which nothing is sent or received for 30 seconds
 while it reads a request or sends a reply, or whose client reads less than a few KB/s. Loading a sample can take longer.
 
-Dataset endpoints use `POST` with a JSON object body of at most 1 MiB. The
+Dataset endpoints use `POST` with a JSON object body of at most 1 MiB, whose size is
+given by `Content-Length`. Chunked bodies are refused with HTTP 400. The
 server resolves the dataset path in this order:
 
 1. the request `dataset` field;
@@ -86,7 +87,13 @@ The current implementation loads datasets from local directories with
 symbolic links. With `--dataset`, the result must be that dataset. With `--root`,
 relative paths start from the root, and the result must be inside it: a link to a
 dataset stored elsewhere is refused.
-Loaded datasets are cached by resolved path for subsequent sample requests.
+Loaded datasets are cached by resolved path for subsequent sample requests. When a
+dataset is replaced, for example by `save_to_disk(..., overwrite=True)`, the next
+request loads the new version, and one reply never mixes two versions. The server
+detects the change from `infos.yaml`: editing other files in place needs a restart.
+During the replacement itself, a request can get `Dataset is not available`: send it
+again. Windows cannot replace a `zarr` or `hf_datasets` dataset that the server has
+loaded: stop the server first.
 
 ## Discovery endpoints
 
@@ -218,6 +225,9 @@ if client.check_connection():
     )[0]
 ```
 
+When the server refuses a request, the client raises `urllib.error.HTTPError` with the
+message of the server.
+
 The same client also has a `process(...)` method for servers that implement
 `POST /process`, but `plaid-serve` itself intentionally does not implement that
 operation.
@@ -271,8 +281,11 @@ as `ZoneType_t` and `GridLocation_t` may also be supplied as plain JSON strings;
 they are restored as one-byte character arrays.
 
 `plaid-serve --ParaViewRun` starts ParaView with the PLAID plugin and keeps the
-HTTP server alive until ParaView exits. The plugin reads the connection port
-from `PLAID_PORT` and can retrieve `/infos`, `/problem_definition`, and
+HTTP server alive until ParaView exits. Stopping the server with Ctrl-C or SIGTERM
+also stops ParaView, even when `PARAVIEW_EXEC` is a script that starts it. On Windows,
+only the program named by `PARAVIEW_EXEC` is stopped: use the ParaView executable, not
+a script. The plugin reads the address of the server
+from `PLAID_HOST` and `PLAID_PORT` and can retrieve `/infos`, `/problem_definition`, and
 `/samples` from the server.
 
 The launcher bundles the plugin and its CGNS JSON, JSON codec, and VTK conversion
@@ -411,7 +424,7 @@ invalid time metadata, and duplicate timestamps are also reported explicitly.
 ## Error responses
 
 Validation errors return HTTP 400 with an `error` message. Typical validation
-errors include missing dataset paths, invalid JSON bodies, missing, invalid,
+errors include missing dataset paths, invalid JSON bodies or `Content-Length`, missing, invalid,
 repeated, unknown or too many `sample_ids`, unknown splits, unavailable problem definitions, and
 non-string problem-definition names. A dataset that is refused, missing or
 unreadable always returns `Dataset is not available`; the server log gives the

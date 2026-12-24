@@ -73,13 +73,18 @@ def convert_wsl_to_win(wsl_path: str) -> str:
 
 
 def run_paraview_with_plugin_client_server(
-    port: int = 8000, options: dict[str, str] | None = None
+    port: int = 8000,
+    options: dict[str, str] | None = None,
+    host: str = "127.0.0.1",
+    process_group: int | None = None,
 ) -> subprocess.Popen:
     """Launch ParaView with the plugin and a generated explorer script.
 
     Args:
         port: Port of the PLAID data API.
         options: Optional source settings, including ``tree_name``.
+        host: Address at which the plugin reaches the PLAID data API.
+        process_group: Process group of ParaView, see ``subprocess.Popen``.
 
     Returns:
         The ParaView process.
@@ -93,14 +98,16 @@ def run_paraview_with_plugin_client_server(
     plugin_dir.mkdir()
     my_env["PV_PLUGIN_PATH"] = str(get_ParaView_plugin_path_one_file(plugin_dir))
     # my_env["PARAVIEW_LOG_PLUGIN_VERBOSITY"] = "ON" # uncomment this for debug
+    my_env["PLAID_HOST"] = host
     my_env["PLAID_PORT"] = str(port)
 
     current_pv_path = os.environ.get("PARAVIEW_EXEC", paraview_exec)
     windows_exec = os.name != "nt" and current_pv_path.lower().endswith(".exe")
     if windows_exec or current_pv_path.startswith("/mnt/"):
         my_env["WSLENV"] = (
-            my_env.get("WSLENV", "") + ":" if my_env.get("WSLENV") else ""
-        ) + "PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_PORT:SCRIPT_PATH"
+            (my_env.get("WSLENV", "") + ":" if my_env.get("WSLENV") else "")
+            + "PV_PLUGIN_PATH/p:PARAVIEW_LOG_PLUGIN_VERBOSITY:PLAID_HOST:PLAID_PORT:SCRIPT_PATH"
+        )
 
     if options is None:
         options = {}
@@ -152,6 +159,7 @@ Render()
             [current_pv_path, "--script", file_path],
             env=my_env,
             stdin=subprocess.DEVNULL,
+            process_group=process_group,
         )
     except BaseException:
         script_dir.cleanup()

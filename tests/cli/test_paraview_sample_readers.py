@@ -3,6 +3,7 @@
 import ast
 import builtins
 import copy
+import io
 import json
 import shutil
 from pathlib import Path
@@ -716,3 +717,172 @@ def test_explorer_reports_an_unreachable_server_in_one_line(
     assert "Traceback" not in output
     # The failure is not hidden from ParaView.
     assert "returned failure for request" in output
+
+
+def _triangle(number_of_points: int) -> vtk.vtkUnstructuredGrid:
+    """Build a grid with one triangle, and maybe unused points."""
+    grid = vtk.vtkUnstructuredGrid()
+    points = vtk.vtkPoints()
+    for index in range(number_of_points):
+        points.InsertNextPoint(index, index % 2, 0)
+    grid.SetPoints(points)
+    grid.InsertNextCell(vtk.VTK_TRIANGLE, 3, (0, 1, 2))
+    return grid
+
+
+def _refuse(monkeypatch, plugin, body: bytes) -> None:
+    """Make the server of the plugin refuse every request with this body."""
+
+    def urlopen(req, timeout):  # noqa: ARG001 - urlopen keywords
+        raise error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+
+    monkeypatch.setattr(plugin["request"], "urlopen", urlopen)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"error": "use --allowed-host"}', "use --allowed-host"),
+        (b"<html>", "Bad Request"),
+        (b"[]", "Bad Request"),
+        (b'{"error": 3}', "Bad Request"),
+    ],
+)
+def test_plugin_shows_the_message_of_the_server(
+    load_plugin, monkeypatch, capsys, vtk_messages, body, reason
+):
+    """Both sources say why the server refused a request."""
+    plugin = load_plugin(False)
+    _refuse(monkeypatch, plugin, body)
+    source = plugin["PlaidExplorer"]()
+    assert source.GetAvailableSplits() == []
+    assert vtk_messages == [
+        f"PLAID: the request to http://127.0.0.1:8000 failed: {reason}\n"
+    ]
+    assert not source.isServerOK()
+    assert capsys.readouterr().out == f"HTTP error: 400 {reason}\n"
+
+    process = plugin["PlaidProcess"]()
+    with pytest.raises(error.HTTPError, match=f"HTTP Error 400: {reason}"):
+        process.GetSampleData(_triangle(3))
+    assert capsys.readouterr().out == f"HTTP error: 400 {reason}\n"
+
+
+@pytest.mark.parametrize(
+    "class_name", ["PlaidExplorer", "PlaidDataSetReader", "PlaidProcess"]
+)
+def test_times_are_announced_in_order(load_plugin, monkeypatch, class_name):
+    """ParaView gets increasing times, and each one selects its own mesh."""
+    plugin = load_plugin()
+    points = {3.0: 5, 1.0: 3, 2.0: 4}
+    sample = Sample(
+        data={time: VtkToCGNSTree(_triangle(n)) for time, n in points.items()}
+    )
+    assert list(sample.data) == [3.0, 1.0, 2.0]
+    monkeypatch.setitem(
+        plugin,
+        "init_from_disk",
+        lambda _path: (
+            {"train": None},
+            {"train": SimpleNamespace(to_plaid=lambda *_args: sample)},
+        ),
+    )
+    payload = sample_to_json_payload(sample)
+    payload["trees"].sort(key=lambda entry: list(points).index(entry["time"]))
+
+    class Source(plugin[class_name]):
+        """Replace the server."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": {"train": 1}}
+
+        def _request_json(self, _endpoint, _payload):
+            """Return the sample as a server does."""
+            return {"samples": [payload]}
+
+    source = Source()
+    if class_name == "PlaidProcess":
+        producer = vtk.vtkTrivialProducer()
+        producer.SetOutput(_triangle(3))
+        source.SetInputConnection(producer.GetOutputPort())
+    else:
+        source.SetSelectedSplit("train")
+        assert source.GetTimestepValues() == [1.0, 2.0, 3.0]
+    source.UpdateInformation()
+    info = source.GetOutputInformation(0)
+    executive = source.GetExecutive()
+    assert info.Get(executive.TIME_STEPS()) == (1.0, 2.0, 3.0)
+    assert info.Get(executive.TIME_RANGE()) == (1.0, 3.0)
+    for time in (2.0, 1.0, 3.0):
+        source.UpdateTimeStep(time)
+        assert source.GetOutputDataObject(0).GetNumberOfPoints() == points[time]
+
+
+@pytest.mark.parametrize(
+    ("class_name", "setter", "value", "url"),
+    [
+        ("PlaidExplorer", "SetHost", "node2", "http://node2:8000/samples"),
+        ("PlaidExplorer", "SetPortNB", 9000, "http://127.0.0.1:9000/samples"),
+        ("PlaidExplorer", "SetProcess", 1, "http://127.0.0.1:8000/process"),
+        ("PlaidProcess", "SetHost", "node2", "http://node2:8001/process"),
+        ("PlaidProcess", "SetPortNB", 9000, "http://127.0.0.1:9000/process"),
+        ("PlaidProcess", "SetProcessOperation", "b", "http://127.0.0.1:8001/process"),
+    ],
+)
+def test_data_of_the_previous_server_are_not_kept(
+    load_plugin, monkeypatch, class_name, setter, value, url
+):
+    """Changing the address or the process asks for the data again, once."""
+    plugin = load_plugin()
+    urls = []
+
+    def urlopen(req, timeout):  # noqa: ARG001 - urlopen keywords
+        urls.append(req.full_url)
+        trees = [{"time": float(len(urls)), "tree": None}]
+        reply = {"num_samples": {"train": 1}, "samples": [{"trees": trees}]}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(plugin["request"], "urlopen", urlopen)
+    monkeypatch.setitem(plugin, "cgns_tree_from_json_payload", lambda tree: tree)
+    source = plugin[class_name]()
+    arguments = (_triangle(3),) if class_name == "PlaidProcess" else ()
+    if class_name == "PlaidExplorer":
+        source.SetSelectedSplit("train")
+    before = source.GetSampleData(*arguments)
+    urls_before = len(urls)
+    getattr(source, setter)(value)
+    modified = source.GetMTime()
+    after = source.GetSampleData(*arguments)
+    assert after != before
+    assert urls[-1] == url
+    if setter in ("SetHost", "SetPortNB") and class_name == "PlaidExplorer":
+        assert urls[urls_before:] == [url.replace("samples", "infos"), url]
+    count = len(urls)
+    getattr(source, setter)(value)
+    assert source.GetSampleData(*arguments) is after
+    assert source.GetMTime() == modified
+    assert len(urls) == count
+
+
+def test_bundled_plugin_is_valid_for_the_python_of_paraview_5_11(tmp_path):
+    """Python 3.9 has no ``X | Y`` types, which are evaluated outside functions."""
+    directory = get_ParaView_plugin_path_one_file(tmp_path)
+    text = (Path(directory) / "PlaidParaViewPlugin.py").read_text()
+    tree = ast.parse(text, feature_version=(3, 9))
+
+    def evaluated_on_import(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, (ast.FunctionDef, ast.Lambda)) and child in (
+                node.body if isinstance(node.body, list) else [node.body]
+            ):
+                continue
+            yield child
+            yield from evaluated_on_import(child)
+
+    unions = [
+        node.lineno
+        for node in evaluated_on_import(tree)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)
+    ]
+    assert unions == []

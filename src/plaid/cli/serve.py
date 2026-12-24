@@ -12,17 +12,21 @@ import argparse
 import ipaddress
 import json
 import logging
+import os
 import re
 import signal
 import subprocess
+import sys
 import threading
-from collections.abc import Container, Iterable, Iterator, Sequence
+import time
+from collections.abc import Callable, Container, Iterable, Iterator, Sequence
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
+from email.message import Message
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any, Protocol, cast, runtime_checkable
+from typing import Any, Protocol, TypeVar, cast, runtime_checkable
 from urllib.parse import urlparse
 
 from plaid.containers import Sample
@@ -34,6 +38,7 @@ from plaid.storage.common.reader import (
 from plaid.utils.sample_json import sample_to_json_payload
 
 log = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 HEALTH_PAYLOAD: dict[str, object] = {"status": "ok"}
 ENTRY_POINTS_PAYLOAD: dict[str, object] = {
@@ -50,6 +55,8 @@ MAX_REQUEST_BYTES = 1024 * 1024
 MAX_DISCARDED_BYTES = 100 * MAX_REQUEST_BYTES
 WRITE_CHUNK_BYTES = 64 * 1024
 MAX_SAMPLE_IDS = 100
+MAX_READS = 5
+STOP_TIMEOUT = 5
 # Same message for every cause, so that clients cannot probe the file system.
 DATASET_UNAVAILABLE = "Dataset is not available"
 
@@ -96,6 +103,29 @@ class ServerLifecycleProtocol(Protocol):
         """Close the server socket."""
 
 
+def _content_length(headers: Message) -> int:
+    """Return the size of a request body.
+
+    Args:
+        headers: Request headers.
+
+    Returns:
+        Number of bytes, 0 without a body.
+
+    Raises:
+        ValueError: If the size is not declared, or is not a valid number.
+    """
+    if "Transfer-Encoding" in headers:
+        raise ValueError(
+            "Transfer-Encoding is not supported: send the body with Content-Length"
+        )
+    value = headers.get("Content-Length", "0").strip()
+    # int() refuses very long numbers.
+    if not (value.isascii() and value.isdecimal() and len(value) < 20):
+        raise ValueError("Content-Length must be a valid number of bytes")
+    return int(value)
+
+
 def _parse_optional_request_payload(
     handler: BaseHTTPRequestHandler,
 ) -> dict[str, object]:
@@ -110,8 +140,8 @@ def _parse_optional_request_payload(
     Raises:
         ValueError: If a provided body is invalid, too large or not a JSON object.
     """
-    content_length = int(handler.headers.get("Content-Length", "0"))
-    if content_length <= 0:  # pragma: no cover
+    content_length = _content_length(handler.headers)
+    if content_length == 0:
         return {}
     if content_length > MAX_REQUEST_BYTES:
         raise ValueError(f"Request body must not exceed {MAX_REQUEST_BYTES} bytes")
@@ -209,6 +239,48 @@ def _hide_load_errors(dataset_uri: str) -> Iterator[None]:
     except Exception as exc:
         log.warning("Failed to load dataset from %s", dataset_uri, exc_info=True)
         raise ValueError(DATASET_UNAVAILABLE) from exc
+
+
+def _dataset_version(dataset_uri: str) -> tuple[int, int, int] | None:
+    """Identify the version of a dataset, without reading it.
+
+    Args:
+        dataset_uri: Dataset path.
+
+    Returns:
+        Signature of ``infos.yaml``, which is written last, or ``None`` without this file.
+    """
+    try:
+        stat = Path(dataset_uri, "infos.yaml").stat()
+    except OSError:
+        return None
+    return stat.st_mtime_ns, stat.st_ino, stat.st_size
+
+
+def _read_one_version(dataset_uri: str, read: Callable[[], _T]) -> _T:
+    """Read a dataset, again if it was replaced meanwhile.
+
+    Args:
+        dataset_uri: Dataset path.
+        read: Function reading the files.
+
+    Returns:
+        Result of ``read``, whose data all come from one version of the dataset.
+
+    Raises:
+        ValueError: If the dataset is replaced during every attempt.
+    """
+    for _ in range(MAX_READS):
+        version = _dataset_version(dataset_uri)
+        try:
+            result = read()
+        except Exception:
+            if _dataset_version(dataset_uri) == version:
+                raise
+        else:
+            if _dataset_version(dataset_uri) == version:
+                return result
+    raise ValueError(DATASET_UNAVAILABLE)
 
 
 def _parse_split(request: dict[str, object]) -> str | None:
@@ -324,6 +396,7 @@ class _DatasetStore:
 
     datasetdict: dict[str, Any]
     converterdict: dict[str, Any]
+    version: tuple[int, int, int] | None = None
 
 
 @dataclass(slots=True)
@@ -348,7 +421,7 @@ class ServeContext:
         )
 
     def _get_store(self, dataset_uri: str) -> _DatasetStore:
-        """Load and cache a PLAID dataset from disk.
+        """Load a PLAID dataset from disk, or get it from the cache if it is unchanged.
 
         Args:
             dataset_uri: Path returned by ``resolve_dataset_uri``.
@@ -359,8 +432,10 @@ class ServeContext:
         Raises:
             ValueError: If dataset cannot be loaded.
         """
-        if dataset_uri in self.stores:
-            return self.stores[dataset_uri]
+        version = _dataset_version(dataset_uri)
+        store = self.stores.get(dataset_uri)
+        if store is not None and store.version == version:
+            return store
 
         with _hide_load_errors(dataset_uri):
             datasetdict, converterdict = init_from_disk(dataset_uri)
@@ -368,7 +443,7 @@ class ServeContext:
         if len(datasetdict) == 0:
             raise ValueError("Dataset has no splits")
 
-        store = _DatasetStore(datasetdict=datasetdict, converterdict=converterdict)
+        store = _DatasetStore(datasetdict, converterdict, version)
         self.stores[dataset_uri] = store
         return store
 
@@ -421,6 +496,14 @@ class ServeContext:
         Raises:
             ValueError: If the split or a sample ID is unknown.
         """
+        return _read_one_version(
+            dataset_uri, lambda: self._read_samples(dataset_uri, split, sample_ids)
+        )
+
+    def _read_samples(
+        self, dataset_uri: str, split: str | None, sample_ids: list[int]
+    ) -> list[Sample]:
+        """Read samples, see ``get_sample_objects``."""
         store = self._get_store(dataset_uri)
         split_key = self._resolve_split(store, split)
         dataset = store.datasetdict[split_key]
@@ -447,7 +530,9 @@ class ServeContext:
             Serialized dataset infos.
         """
         with _hide_load_errors(dataset_uri):
-            infos = load_infos_from_disk(dataset_uri)
+            infos = _read_one_version(
+                dataset_uri, lambda: load_infos_from_disk(dataset_uri)
+            )
         return cast(dict[str, object], infos.model_dump())
 
     @staticmethod
@@ -468,7 +553,9 @@ class ServeContext:
             ValueError: If the requested definition is unavailable.
         """
         with _hide_load_errors(dataset_uri):
-            problem_definitions = load_problem_definitions_from_disk(dataset_uri)
+            problem_definitions = _read_one_version(
+                dataset_uri, lambda: load_problem_definitions_from_disk(dataset_uri)
+            )
         if not problem_definitions:
             raise ValueError("Dataset has no problem definition")
         if name is not None:
@@ -499,7 +586,7 @@ class _Handler(BaseHTTPRequestHandler):
     timeout = 30
 
     def parse_request(self) -> bool:
-        """Parse the request and check its host and origin, for every route and method.
+        """Parse and check the request line and headers, for every route and method.
 
         Returns:
             Whether the request can be handled.
@@ -513,6 +600,12 @@ class _Handler(BaseHTTPRequestHandler):
             self.headers.get("Origin"),
             server.allowed_hosts,
         ):
+            try:
+                _content_length(self.headers)
+                urlparse(self.path)
+            except ValueError as exc:
+                self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+                return False
             return True
 
         # An unread body can reset the connection before the client reads the reply.
@@ -548,10 +641,13 @@ class _Handler(BaseHTTPRequestHandler):
 
         Closing a connection with unread data resets it, and the reply is lost.
         """
-        length = self.headers.get("Content-Length", "")
-        if not length.isdecimal() or int(length) <= MAX_REQUEST_BYTES:
+        try:
+            length = _content_length(self.headers)
+        except ValueError:  # unknown size: read until the client leaves
+            length = MAX_DISCARDED_BYTES
+        if length <= MAX_REQUEST_BYTES:
             return
-        remaining = min(int(length), MAX_DISCARDED_BYTES)
+        remaining = min(length, MAX_DISCARDED_BYTES)
         with suppress(ConnectionError):  # the client can leave after the reply
             while remaining > 0 and (data := self.rfile.read1(WRITE_CHUNK_BYTES)):
                 remaining -= len(data)
@@ -699,17 +795,53 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _signal_group(process: Any, signum: int) -> bool:
+    """Send a signal to a process and to those it started.
+
+    Args:
+        process: Leader of a process group. It can have exited before the others.
+        signum: Signal to send, or 0 to only look for running processes.
+
+    Returns:
+        Whether the group exists. It never does on Windows, which has no groups.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        os.killpg(process.pid, signum)
+    except OSError:  # no such group, or only zombies on macOS
+        return False
+    return True
+
+
+def _kill_process(process: Any) -> None:
+    """Kill an external process and those it started.
+
+    Args:
+        process: Process to kill.
+    """
+    if sys.platform == "win32" or not _signal_group(process, signal.SIGKILL):
+        process.kill()
+
+
 def _stop_process(process: Any) -> None:
     """Terminate an external process, and kill it if it does not exit in time.
 
     Args:
-        process: Process to stop.
+        process: Process to stop, with those it started.
     """
-    process.terminate()
+    if not _signal_group(process, signal.SIGTERM):
+        process.terminate()
+    deadline = time.monotonic() + STOP_TIMEOUT
     try:
-        process.wait(timeout=5)
+        process.wait(timeout=STOP_TIMEOUT)
+        # A launch script can exit before the ParaView it started.
+        while _signal_group(process, 0):
+            if time.monotonic() > deadline:
+                raise subprocess.TimeoutExpired("ParaView", STOP_TIMEOUT)
+            time.sleep(0.05)
     except (subprocess.TimeoutExpired, KeyboardInterrupt):
-        process.kill()
+        _kill_process(process)
         process.wait()
 
 
@@ -740,7 +872,7 @@ def _run_server_until_process_exits(
         _stop_process(process)
     except Exception:
         log.exception("Stopping ParaView after unexpected server lifecycle error")
-        process.kill()
+        _kill_process(process)
         raise
     finally:
         log.info("Shutting down PLAID data API")
@@ -770,7 +902,7 @@ def main(argv: list[str] | None = None) -> int:
     server = _ServeHTTPServer(
         (str(args.host), int(args.port)), context, args.allowed_host
     )
-    log.info("PLAID data API listening on http://%s:%s", args.host, args.port)
+    log.info("PLAID data API listening on http://%s:%s", args.host, server.server_port)
 
     if not args.ParaViewRun:
         log.info("Running PLAID data API until interrupted")
@@ -783,8 +915,19 @@ def main(argv: list[str] | None = None) -> int:
     else:
         from .paraview_plugin import run_paraview_with_plugin_client_server
 
+        # ParaView has its own process group, which a closed terminal does not stop.
+        if (
+            sys.platform != "win32"
+            and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN  # nohup
+        ):
+            signal.signal(signal.SIGHUP, signal.default_int_handler)
+        address = str(server.server_address[0])
         try:
-            process = run_paraview_with_plugin_client_server(port=server.server_port)
+            process = run_paraview_with_plugin_client_server(
+                port=server.server_port,
+                host="127.0.0.1" if address == "0.0.0.0" else address,
+                process_group=0,
+            )
         except BaseException:
             server.server_close()
             raise

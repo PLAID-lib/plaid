@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 from collections.abc import Generator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from http.client import HTTPConnection, HTTPResponse
 from http.server import HTTPServer, ThreadingHTTPServer
 from pathlib import Path
@@ -24,7 +24,10 @@ import pytest
 from plaid.cli import serve
 from plaid.cli.serve import ServeContext, _ServeHTTPServer
 from plaid.containers import Sample
+from plaid.problem_definition import ProblemDefinition
+from plaid.storage import save_to_disk
 from plaid.utils.process_client import PlaidClient
+from plaid.utils.sample_json import sample_from_json_payload
 
 DATASETS = Path(__file__).parents[1] / "containers"
 
@@ -44,11 +47,13 @@ def _free_port() -> int:
 
 
 @pytest.fixture(autouse=True)
-def restore_sigterm() -> Generator[None, None, None]:
-    """Restore the SIGTERM handler replaced by ``serve.main``."""
-    handler = signal.getsignal(signal.SIGTERM)
+def restore_signals() -> Generator[None, None, None]:
+    """Restore the signal handlers replaced by ``serve.main``."""
+    names = [name for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    handlers = {name: signal.getsignal(getattr(signal, name)) for name in names}
     yield
-    signal.signal(signal.SIGTERM, handler)
+    for name, handler in handlers.items():
+        signal.signal(getattr(signal, name), handler)
 
 
 @pytest.fixture()
@@ -228,6 +233,38 @@ def _post_without_network(
         response = HTTPResponse(client)
         response.begin()
         return response.status, json.loads(response.read())
+
+
+def _reply_to(request: bytes, server=None) -> tuple[int, dict[str, object]]:
+    """Send a raw request over a socket pair, and return the reply of the server.
+
+    As HTTP clients, this reads the reply once the request is sent, then disconnects.
+    There is no TCP connection: with some network modes, WSL sends those of 127.0.0.1
+    through Windows, which resets some of them.
+    """
+    if server is None:
+        server = SimpleNamespace(
+            context=ServeContext(default_dataset_uri="data"),
+            allowed_hosts={"localhost"},
+        )
+    client, server_side = socket.socketpair()
+
+    def handle():
+        with server_side:
+            serve._Handler(server_side, ("test", 0), server)
+
+    handler = threading.Thread(target=handle, daemon=True)
+    with client:
+        client.settimeout(10)
+        handler.start()
+        client.sendall(request)
+        response = HTTPResponse(client)
+        response.begin()
+        reply = response.status, json.loads(response.read())
+        response.close()
+    handler.join(timeout=10)
+    assert not handler.is_alive()
+    return reply
 
 
 def test_health_entry_point_returns_ok(serve_url: str) -> None:
@@ -762,22 +799,15 @@ def _request_with_hosts(
 ) -> int:
     """Send a request with the given ``Host`` headers and return its status."""
     server = _ServeHTTPServer(
-        (bind_host, _free_port()), ServeContext(), allowed_hosts=["Node1.lan"]
+        (bind_host, 0), ServeContext(), allowed_hosts=["Node1.lan"]
     )
-    with _running(server) as port:
-        connection = HTTPConnection("127.0.0.1", port, timeout=10)
-        connection.putrequest(method, path, skip_host=True)
-        for host in hosts:
-            connection.putheader("Host", host)
-        if origin is not None:
-            connection.putheader("Origin", origin)
-        body = b"{}" if method == "POST" else b""
-        connection.putheader("Content-Length", str(len(body)))
-        connection.endheaders(body)
-        response = connection.getresponse()
-        response.read()
-        connection.close()
-        return response.status
+    server.server_close()  # only its settings are used
+    headers = [f"Host: {host}" for host in hosts]
+    if origin is not None:
+        headers.append(f"Origin: {origin}")
+    body = "{}" if method == "POST" else ""
+    lines = [f"{method} {path} HTTP/1.1", *headers, f"Content-Length: {len(body)}"]
+    return _reply_to("\r\n".join([*lines, "", body]).encode(), server)[0]
 
 
 @pytest.mark.parametrize("port", ["", ":8000"])
@@ -832,6 +862,9 @@ def test_other_names_are_refused_on_every_route(method, path):
         ("http://localhost:8000", 200),
         ("http://other.example", 403),
         ("http://localhost:9000", 403),
+        ("http://localhost", 403),
+        ("http://evil-localhost:8000", 403),
+        ("http://localhost:8000.other.example", 403),
         ("null", 403),
     ],
 )
@@ -866,15 +899,13 @@ def test_missing_and_malformed_hosts_are_refused(hosts):
 @pytest.mark.parametrize(("host", "status"), [("localhost", 400), ("a.example", 403)])
 def test_reply_to_a_large_request_is_received(host, status):
     """The client reads the reply after sending the whole body."""
-    server = _ServeHTTPServer(("127.0.0.1", _free_port()), ServeContext())
-    with _running(server) as port:
-        connection = HTTPConnection("127.0.0.1", port, timeout=60)
-        body = b"x" * (2 * serve.MAX_REQUEST_BYTES)
-        connection.request("POST", "/infos", body, {"Host": host})
-        response = connection.getresponse()
-        assert response.status == status
-        assert "error" in json.loads(response.read())
-        connection.close()
+    body = b"x" * (2 * serve.MAX_REQUEST_BYTES)
+    head = (
+        f"POST /infos HTTP/1.1\r\nHost: {host}\r\nContent-Length: {len(body)}\r\n\r\n"
+    )
+    received, payload = _reply_to(head.encode() + body)
+    assert received == status
+    assert "error" in payload
 
 
 def test_malformed_request_line_is_refused():
@@ -912,10 +943,14 @@ def test_serve_context_get_store_loads_and_caches_dataset(monkeypatch, tmp_path)
     assert context.get_sample_objects(str(dataset), "train", [0]) == [sample]
 
 
-def test_serve_context_get_store_rejects_missing_dataset(tmp_path):
-    """Dataset loading should fail before storage initialization for bad paths."""
+def test_serve_context_get_store_rejects_missing_dataset(tmp_path, caplog):
+    """The client gets a neutral message, and the server log says what happened."""
     with pytest.raises(ValueError, match="not available"):
         ServeContext()._get_store(str(tmp_path / "missing"))
+    (record,) = caplog.records
+    assert record.levelname == "WARNING"
+    assert record.message == f"Failed to load dataset from {tmp_path / 'missing'}"
+    assert "it is not a directory" in caplog.text
 
 
 def test_serve_context_get_store_rejects_empty_dataset(monkeypatch, tmp_path):
@@ -1034,9 +1069,10 @@ def test_run_server_until_process_exits_starts_and_stops_server(caplog, return_c
     assert main_thread_calls == ["wait", "shutdown", "server_close"]
 
 
-def test_run_server_until_process_exits_terminates_on_keyboard_interrupt():
+def test_run_server_until_process_exits_terminates_on_keyboard_interrupt(monkeypatch):
     """KeyboardInterrupt should terminate ParaView and still close the server."""
     calls = []
+    monkeypatch.setattr(serve, "_signal_group", lambda *_args: False)
 
     def wait(timeout=None):
         calls.append(("wait", timeout))
@@ -1094,9 +1130,10 @@ def test_keyboard_interrupt_kills_process_ignoring_sigterm(monkeypatch):
             process.kill()
 
 
-def test_run_server_until_process_exits_kills_process_on_error():
+def test_run_server_until_process_exits_kills_process_on_error(monkeypatch):
     """Unexpected lifecycle errors should kill ParaView and close the server."""
     calls = []
+    monkeypatch.setattr(serve, "_signal_group", lambda *_args: False)
 
     server = SimpleNamespace(
         serve_forever=lambda: None,
@@ -1159,6 +1196,7 @@ def test_main_runs_until_paraview_process_exits(monkeypatch, return_code):
     class FakeServer:
         def __init__(self, address, context, allowed_hosts):  # noqa: ARG002
             self.server_port = address[1]
+            self.server_address = ("192.0.2.7", address[1])
             calls.append(("init", address, context.default_dataset_uri))
 
     monkeypatch.setattr(serve, "_ServeHTTPServer", FakeServer)
@@ -1171,13 +1209,15 @@ def test_main_runs_until_paraview_process_exits(monkeypatch, return_code):
     )
     monkeypatch.setattr(
         "plaid.cli.paraview_plugin.run_paraview_with_plugin_client_server",
-        lambda port: calls.append(("launch", port)) or process,
+        lambda port, host, process_group: (
+            calls.append(("launch", port, host, process_group)) or process
+        ),
     )
 
     argv = ["--port", "8123", "--dataset", "data", "--ParaViewRun"]
     assert serve.main(argv) == return_code
     assert calls[0] == ("init", ("127.0.0.1", 8123), "data")
-    assert calls[1] == ("launch", 8123)
+    assert calls[1] == ("launch", 8123, "192.0.2.7", 0)
     assert calls[2][0] == "run_until_exit"
     assert calls[2][2] is process
 
@@ -1191,13 +1231,14 @@ def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
 
         def __init__(self, address, context, allowed_hosts):  # noqa: ARG002
             self.server_port = address[1]
+            self.server_address = address
             calls.append(("bind", context.default_dataset_uri))
 
         def server_close(self):
             """Record socket closure."""
             calls.append("close")
 
-    def fail(port):
+    def fail(port, **_kwargs):
         """Simulate ParaView not being installed."""
         calls.append(("launch", port))
         raise OSError("ParaView not found")
@@ -1215,3 +1256,379 @@ def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
 def test_malformed_origin_is_refused():
     """A page address that cannot be parsed is not one of the server."""
     assert not serve._is_allowed_request(["localhost"], "http://[", {"localhost"})
+
+
+def _write_dataset(path: Path, backend: str, value: float) -> None:
+    """Write a dataset whose constant, variable and definition depend on ``value``.
+
+    The number of samples is ``value`` too.
+    """
+
+    def build(index: int) -> Sample:
+        sample = Sample()
+        sample.add_global("constant", value)
+        sample.add_global("variable", value + index / 10)
+        return sample
+
+    definition = ProblemDefinition(
+        input_features=["Global/constant"],
+        output_features=[f"Global/v{value}"],
+        train_split={"train": "all"},
+        test_split={"train": "all"},
+    )
+    save_to_disk(
+        path,
+        sample_constructor=build,
+        ids={"train": list(range(int(value)))},
+        backend=backend,
+        pb_defs={"main": definition},
+        overwrite=True,
+    )
+
+
+def _served_versions(context: ServeContext) -> dict[str, float]:
+    """Return the version of the dataset seen by each kind of reply."""
+
+    def post(path, **payload):
+        status, reply = _post_without_network(context, path, payload)
+        assert status == 200, reply
+        return reply
+
+    (sample,) = post("/samples", sample_ids=[1])["samples"]
+    sample = sample_from_json_payload(sample)
+    (feature,) = post("/problem_definition")["output_features"]
+    return {
+        "constant": float(sample.get_global("constant")),
+        "variable": float(sample.get_global("variable")) - 0.1,
+        "infos": post("/infos")["num_samples"]["train"],
+        "problem_definition": float(feature.removeprefix("Global/v")),
+    }
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_replaced_dataset_is_served_entirely(tmp_path, backend):
+    """After ``overwrite=True``, no reply keeps data of the old dataset."""
+    if sys.platform == "win32" and backend != "cgns":
+        pytest.skip("Windows cannot replace a dataset that is still loaded")
+    context = ServeContext(default_dataset_uri=str(tmp_path / "data"))
+    for value in (2.0, 5.0):
+        _write_dataset(tmp_path / "data", backend, value)
+        assert _served_versions(context) == pytest.approx(
+            {
+                "constant": value,
+                "variable": value,
+                "infos": value,
+                "problem_definition": value,
+            }
+        )
+
+
+def test_dataset_is_loaded_again_only_when_replaced(monkeypatch, tmp_path):
+    """The cache is kept as long as the dataset is the same."""
+    loads = []
+
+    def load(path):
+        loads.append(path)
+        return init_from_disk(path)
+
+    init_from_disk = serve.init_from_disk
+    monkeypatch.setattr(serve, "init_from_disk", load)
+    _write_dataset(tmp_path / "data", "cgns", 2.0)
+    context = ServeContext(default_dataset_uri=str(tmp_path / "data"))
+    for _ in range(3):
+        _served_versions(context)
+    assert len(loads) == 1
+    _write_dataset(tmp_path / "data", "cgns", 3.0)
+    for _ in range(3):
+        _served_versions(context)
+    assert len(loads) == 2
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_dataset_replaced_during_a_read_is_read_again(tmp_path, fails):
+    """A reply never mixes two versions, and a read broken by the change is retried."""
+    path = tmp_path / "data"
+    _write_dataset(path, "cgns", 2.0)
+    context = ServeContext(default_dataset_uri=str(path))
+    store = context._get_store(str(path))
+    real = store.converterdict["train"]
+    reads = []
+
+    def to_plaid(dataset, sample_id):
+        sample = real.to_plaid(dataset, sample_id)
+        reads.append(sample_id)
+        if len(reads) == 1:
+            _write_dataset(path, "cgns", 3.0)
+            if fails:
+                raise OSError("file removed")
+        return sample
+
+    store.converterdict["train"] = SimpleNamespace(to_plaid=to_plaid)
+    samples = context.get_sample_objects(str(path), "train", [0, 1])
+    assert [float(sample.get_global("constant")) for sample in samples] == [3.0, 3.0]
+
+
+def test_problem_definitions_replaced_during_a_read_are_read_again(
+    monkeypatch, tmp_path
+):
+    """The files of the definitions come from one version."""
+    path = tmp_path / "data"
+    _write_dataset(path, "cgns", 2.0)
+    read = serve.load_problem_definitions_from_disk
+    reads = []
+
+    def load(uri):
+        definitions = read(uri)
+        reads.append(uri)
+        if len(reads) == 1:
+            _write_dataset(path, "cgns", 3.0)
+        return definitions
+
+    monkeypatch.setattr(serve, "load_problem_definitions_from_disk", load)
+    definition = ServeContext.get_problem_definition(str(path))
+    assert definition["output_features"] == ["Global/v3.0"]
+
+
+def test_concurrent_requests_get_one_version(tmp_path):
+    """Threads reading during replacements get whole samples of one version."""
+    path = tmp_path / "data"
+    _write_dataset(path, "cgns", 2.0)
+    context = ServeContext(default_dataset_uri=str(path))
+    stop = threading.Event()
+    seen: list[list[tuple[float, float]]] = []
+    errors: list[Exception] = []
+
+    def read():
+        while not stop.is_set():
+            try:
+                samples = context.get_sample_objects(str(path), "train", [0, 1])
+            except ValueError as error:
+                # Between the removal of the old version and the arrival of the new one.
+                if str(error) != "Dataset is not available":
+                    errors.append(error)
+            except Exception as error:  # noqa: BLE001 - reported by the main thread
+                errors.append(error)
+            else:
+                seen.append(
+                    [
+                        (
+                            float(s.get_global("constant")),
+                            float(s.get_global("variable")),
+                        )
+                        for s in samples
+                    ]
+                )
+
+    threads = [threading.Thread(target=read) for _ in range(4)]
+    for thread in threads:
+        thread.start()
+    try:
+        for value in (3.0, 4.0, 5.0, 6.0):
+            _write_dataset(path, "cgns", value)
+    finally:
+        stop.set()
+        for thread in threads:
+            thread.join(timeout=30)
+    assert errors == []
+    assert seen
+    for (first, variable0), (second, variable1) in seen:
+        assert first == second == variable0 == pytest.approx(variable1 - 0.1)
+
+
+@pytest.mark.parametrize("path", ["/problem_definition", "/infos", "/health"])
+@pytest.mark.parametrize(
+    ("header", "message"),
+    [
+        (b"Transfer-Encoding: chunked", "Content-Length"),
+        (b"Content-Length: " + b"9" * 5000, "Content-Length"),
+        (b"Content-Length: -5", "Content-Length"),
+        (b"Content-Length: many", "Content-Length"),
+    ],
+    ids=["chunked", "huge", "negative", "text"],
+)
+def test_bodies_of_unknown_size_are_refused(monkeypatch, path, header, message):
+    """A body that cannot be read is a client error, not an empty request."""
+    monkeypatch.setattr(
+        ServeContext, "get_problem_definition", staticmethod(lambda *_a, **_k: {})
+    )
+    status, payload = _reply_to(
+        b"POST "
+        + path.encode()
+        + b" HTTP/1.1\r\nHost: localhost\r\n"
+        + header
+        + b"\r\n\r\n"
+        b'14\r\n{"problem_definition\r\n0\r\n\r\n'
+    )
+    assert status == 400
+    assert message in payload["error"]
+
+
+@pytest.mark.parametrize("method", [b"GET", b"POST"])
+def test_malformed_address_is_refused(method):
+    """An address that cannot be parsed gets a reply."""
+    status, payload = _reply_to(
+        method + b" http://[ HTTP/1.1\r\nHost: localhost\r\n\r\n"
+    )
+    assert status == 400
+    assert "error" in payload
+
+
+@pytest.fixture()
+def fake_paraview(tmp_path) -> Generator[Path, None, None]:
+    """Write a launch script that starts a fake ParaView as a child process.
+
+    The fake ParaView writes its PID and address of the server in ``started``.
+    """
+    started = tmp_path / "started"
+    program = tmp_path / "program.py"
+    program.write_text(
+        "import os, pathlib, signal, sys, time\n"
+        "if os.environ.get('FAKE_IGNORES_SIGTERM'):\n"
+        "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "text = ' '.join([str(os.getpid()), os.environ['PLAID_HOST'],"
+        " os.environ['PLAID_PORT']])\n"
+        f"path = pathlib.Path({str(started)!r})\n"
+        "path.with_suffix('.tmp').write_text(text)\n"
+        "path.with_suffix('.tmp').rename(path)\n"
+        "time.sleep(60)\n"
+    )
+    script = tmp_path / "paraview.sh"
+    # Without ``exec``, the shell stays the parent of ParaView.
+    script.write_text(f"#!/bin/sh\n'{sys.executable}' '{program}'\nexit 0\n")
+    script.chmod(0o755)
+    yield script
+    if started.exists():
+        with suppress(ProcessLookupError):
+            os.kill(int(started.read_text().split()[0]), signal.SIGKILL)
+
+
+def _is_running(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def _wait_until(condition, timeout: float = 60) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups")
+@pytest.mark.parametrize("name", ["SIGTERM", "SIGINT", "SIGHUP"])
+def test_stopped_server_stops_paraview_started_by_a_script(
+    monkeypatch, tmp_path, fake_paraview, name
+):
+    """No ParaView outlives the server, and it was given the address of this server."""
+    monkeypatch.setenv("PARAVIEW_EXEC", str(fake_paraview))
+    monkeypatch.setenv("PLAID_HOST", "other.example")
+    started = tmp_path / "started"
+    command = [sys.executable, "-m", "plaid.cli.serve", "--dataset", str(tmp_path)]
+    command += ["--port", "0", "--ParaViewRun"]
+    log_path = tmp_path / "log"
+    with log_path.open("w") as log, subprocess.Popen(command, stderr=log) as server:
+        try:
+            _wait_until(started.exists)
+            pid, host, port = started.read_text().split()
+            server.send_signal(getattr(signal, name))
+            server.wait(timeout=30)
+        finally:
+            server.kill()
+    text = log_path.read_text()
+    assert server.returncode == 0, text
+    assert host == "127.0.0.1"
+    assert int(port) > 0
+    assert f"listening on http://{host}:{port}\n" in text
+    _wait_until(lambda: not _is_running(int(pid)), timeout=5)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no process groups")
+@pytest.mark.parametrize("second_interrupt", [False, True])
+def test_paraview_ignoring_sigterm_behind_a_script_is_killed(
+    monkeypatch, tmp_path, fake_paraview, second_interrupt
+):
+    """The script stops at once, but ParaView needs the time limit or a second Ctrl-C."""
+    monkeypatch.setenv("FAKE_IGNORES_SIGTERM", "1")
+    monkeypatch.setenv("PLAID_HOST", "")
+    monkeypatch.setenv("PLAID_PORT", "0")
+    started = tmp_path / "started"
+    monkeypatch.setattr(serve, "STOP_TIMEOUT", 30 if second_interrupt else 0.5)
+    with subprocess.Popen([fake_paraview], process_group=0) as process:
+        _wait_until(started.exists)
+        pid = int(started.read_text().split()[0])
+        if second_interrupt:
+            timer = threading.Timer(1, signal.raise_signal, [signal.SIGINT])
+            timer.start()
+        start = time.monotonic()
+        serve._stop_process(process)
+        assert time.monotonic() - start < 15
+        _wait_until(lambda: not _is_running(pid), timeout=5)
+
+
+@pytest.mark.parametrize(
+    ("bind_host", "contacted"),
+    [("0.0.0.0", "127.0.0.1"), ("", "127.0.0.1"), ("localhost", "127.0.0.1")],
+)
+def test_paraview_contacts_an_address_of_the_server(monkeypatch, bind_host, contacted):
+    """The bind address is not always an address that a client can reach."""
+    launched = []
+
+    def launch(port, host, process_group):  # noqa: ARG001 - launcher keywords
+        launched.append(host)
+        return SimpleNamespace(wait=lambda: 0)
+
+    monkeypatch.setattr(
+        "plaid.cli.paraview_plugin.run_paraview_with_plugin_client_server", launch
+    )
+    argv = ["--host", bind_host, "--port", "0", "--dataset", "data", "--ParaViewRun"]
+    assert serve.main(argv) == 0
+    assert launched == [contacted]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_samples_are_selected_by_id_when_some_are_missing(tmp_path, backend):
+    """A dataset downloaded in part keeps the original sample IDs."""
+    path = tmp_path / "data"
+    _write_dataset(path, backend, 4.0)
+    for missing in (0, 2):
+        shutil.rmtree(path / "data" / "train" / f"sample_{missing:09d}")
+    context = ServeContext(default_dataset_uri=str(path))
+    samples = context.get_sample_objects(str(path), "train", [3, 1])
+    assert [float(sample.get_global("variable")) for sample in samples] == [4.3, 4.1]
+    status, payload = _post_without_network(context, "/samples", {"sample_ids": [2, 3]})
+    assert status == 400
+    assert payload == {"error": "Unknown sample_ids for split 'train': [2]"}
+
+
+def test_endless_body_is_not_read_forever(monkeypatch):
+    """The server stops reading a refused body after a limit."""
+    assert serve.MAX_DISCARDED_BYTES == 100 * 1024 * 1024
+    monkeypatch.setattr(serve, "MAX_DISCARDED_BYTES", 3 * 1024 * 1024)
+    client, server_side = socket.socketpair()
+    server = SimpleNamespace(context=ServeContext(), allowed_hosts={"localhost"})
+    handler = threading.Thread(
+        target=serve._Handler, args=(server_side, ("test", 0), server), daemon=True
+    )
+
+    def send():
+        with suppress(OSError):
+            client.sendall(
+                b"POST /infos HTTP/1.1\r\nHost: localhost\r\n"
+                b"Content-Length: 999999999999\r\n\r\n"
+            )
+            while True:
+                client.sendall(b"x" * 65536)
+
+    sender = threading.Thread(target=send, daemon=True)
+    with client, server_side:
+        sender.start()
+        handler.start()
+        handler.join(timeout=10)
+        stopped = not handler.is_alive()
+        client.shutdown(socket.SHUT_RDWR)
+    sender.join(timeout=10)
+    assert stopped
+    assert not sender.is_alive()
