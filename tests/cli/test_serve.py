@@ -863,6 +863,20 @@ def test_missing_and_malformed_hosts_are_refused(hosts):
     assert _request_with_hosts("GET", "/health", hosts) == 403
 
 
+@pytest.mark.parametrize(("host", "status"), [("localhost", 400), ("a.example", 403)])
+def test_reply_to_a_large_request_is_received(host, status):
+    """The client reads the reply after sending the whole body."""
+    server = _ServeHTTPServer(("127.0.0.1", _free_port()), ServeContext())
+    with _running(server) as port:
+        connection = HTTPConnection("127.0.0.1", port, timeout=60)
+        body = b"x" * (2 * serve.MAX_REQUEST_BYTES)
+        connection.request("POST", "/infos", body, {"Host": host})
+        response = connection.getresponse()
+        assert response.status == status
+        assert "error" in json.loads(response.read())
+        connection.close()
+
+
 def test_malformed_request_line_is_refused():
     server = _ServeHTTPServer(("127.0.0.1", _free_port()), ServeContext())
     with (

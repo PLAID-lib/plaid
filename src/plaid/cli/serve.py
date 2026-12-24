@@ -47,6 +47,7 @@ PROCESS_UNSUPPORTED_PAYLOAD: dict[str, object] = {
     "error": "Endpoint /process is not supported by PLAID serve"
 }
 MAX_REQUEST_BYTES = 1024 * 1024
+MAX_DISCARDED_BYTES = 100 * MAX_REQUEST_BYTES
 WRITE_CHUNK_BYTES = 64 * 1024
 MAX_SAMPLE_IDS = 100
 # Same message for every cause, so that clients cannot probe the file system.
@@ -540,6 +541,20 @@ class _Handler(BaseHTTPRequestHandler):
         # The time limit covers a whole write: small ones only stop stalled clients.
         for start in range(0, len(body), WRITE_CHUNK_BYTES):
             self.wfile.write(body[start : start + WRITE_CHUNK_BYTES])
+        self._discard_large_body()
+
+    def _discard_large_body(self) -> None:
+        """Read a body refused for its size, so that the client can read the reply.
+
+        Closing a connection with unread data resets it, and the reply is lost.
+        """
+        length = self.headers.get("Content-Length", "")
+        if not length.isdecimal() or int(length) <= MAX_REQUEST_BYTES:
+            return
+        remaining = min(int(length), MAX_DISCARDED_BYTES)
+        with suppress(ConnectionError):  # the client can leave after the reply
+            while remaining > 0 and (data := self.rfile.read1(WRITE_CHUNK_BYTES)):
+                remaining -= len(data)
 
     def do_GET(self) -> None:
         """Handle GET serve API discovery requests."""
