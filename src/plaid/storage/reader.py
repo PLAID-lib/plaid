@@ -11,6 +11,7 @@ Key features:
 - Sample conversion between storage formats and PLAID objects
 """
 
+from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,7 @@ class Converter:
         constant_features: Any,
         num_samples: Any,
         variable_schema: dict[str, Any] | None = None,
+        streamed_features: list[str] | None = None,
     ) -> None:
         """Initialize a :class:`Converter`.
 
@@ -70,6 +72,9 @@ class Converter:
             num_samples: Mapping providing the number of samples for each split.
             variable_schema: Types of the variable features, used to restore the dtype
                 of samples given as Python lists.
+            streamed_features: Features of the samples given to :meth:`sample_to_dict`
+                and :meth:`sample_to_plaid`, with the nodes and times needed to rebuild
+                them. If None, these samples must have all the features.
         """
         self.backend = backend
         self.backend_spec = get_backend(backend)
@@ -79,6 +84,7 @@ class Converter:
         self.constant_features = set(constant_features)
         self.num_samples = num_samples
         self.variable_schema = variable_schema or {}
+        self.streamed_features = streamed_features
 
     def to_dict(
         self,
@@ -205,7 +211,9 @@ class Converter:
             dtype = self.variable_schema.get(feat, {}).get("dtype")
             if value is not None and dtype not in (None, "string"):
                 var_sample_dict[feat] = value.astype(dtype, copy=False)
-        return to_sample_dict(var_sample_dict, self.flat_cst, self.cgns_types)
+        return to_sample_dict(
+            var_sample_dict, self.flat_cst, self.cgns_types, self.streamed_features
+        )
 
     def sample_to_plaid(self, sample: Any) -> Sample:
         """Convert a sample to PLAID format (identity function for most backends).
@@ -371,11 +379,16 @@ def init_streaming_from_hub(
     Args:
         repo_id: Hugging Face repository ID (e.g., 'username/dataset-name').
         split_ids: Optional dictionary mapping split names to iterables of sample IDs to stream.
-        features: Optional list of features to stream.
+        features: Optional list of features to stream, used by the ``zarr`` and
+            ``hf_datasets`` backends. The nodes and times needed to rebuild samples are
+            added. The converters rebuild samples with these features only.
 
     Returns:
         tuple: A tuple containing (datasetdict, converterdict) where datasetdict maps
             split names to streaming dataset objects and converterdict maps split names to Converter objects.
+
+    Raises:
+        KeyError: If a feature is not in the dataset.
     """
     infos = load_infos_from_hub(repo_id)
 
@@ -383,21 +396,29 @@ def init_streaming_from_hub(
     assert backend is not None  # required in persisted infos
     num_samples = infos.num_samples
 
-    backend_spec = get_backend(backend)
-    datasetdict = backend_spec.init_datasetdict_streaming_from_hub(
-        repo_id, split_ids, features
-    )
-
+    streamed_features = None
     if backend == "cgns":
         # As in ``init_from_disk``: no metadata is published for this backend.
-        flat_cst = {str(s): {} for s in datasetdict}
-        variable_schema = {}
-        constant_schema = {str(s): {} for s in datasetdict}
-        cgns_types = {}
+        flat_cst = constant_schema = defaultdict(dict)
+        variable_schema = cgns_types = {}
     else:
         flat_cst, variable_schema, constant_schema, cgns_types = load_metadata_from_hub(
             repo_id
         )
+        if features is not None:
+            constant_features = {f for cst in constant_schema.values() for f in cst}
+            streamed_features = update_features_for_CGNS_compatibility(
+                features, constant_features, variable_schema
+            )
+            features = sorted(variable_schema.keys() & set(streamed_features))
+            if not features:
+                # No variable is requested, but rows without any column are lost.
+                features = [f for f in variable_schema if f.endswith("_times")][:1]
+                features = features or list(variable_schema)[:1]
+
+    datasetdict = get_backend(backend).init_datasetdict_streaming_from_hub(
+        repo_id, split_ids, features
+    )
 
     converterdict = {}
     for split in datasetdict:
@@ -409,6 +430,7 @@ def init_streaming_from_hub(
             list(constant_schema[str(split)].keys()),
             num_samples[str(split)],
             variable_schema,
+            streamed_features,
         )
 
     return datasetdict, converterdict

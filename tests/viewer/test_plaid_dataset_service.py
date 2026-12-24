@@ -8,8 +8,10 @@ function to return small in-memory stand-ins for ``dataset_dict`` and
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from plaid.containers.sample import Sample
@@ -1251,63 +1253,98 @@ def test_load_sample_without_filter_does_not_forward_features(
     assert converter.last_features is None
 
 
-def test_streaming_open_expands_features_via_cgns_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+@pytest.mark.parametrize("varies", [True, False])
+@pytest.mark.parametrize(
+    "selection, expected",
+    [
+        (["Base/Zone/VertexFields/p"], {"Base/Zone/VertexFields/p"}),
+        (["Global/index"], {"Global/index"}),
+        ([], set()),
+        (
+            None,
+            {"Base/Zone/VertexFields/p", "Base/Zone/VertexFields/u", "Global/index"},
+        ),
+    ],
+)
+def test_streaming_loads_the_selected_features(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    varies: bool,
+    selection: list[str] | None,
+    expected: set[str],
 ) -> None:
-    """Streaming path: ``init_streaming_from_hub`` receives the expanded list.
+    """From a dataset saved by plaid, through the real readers and converters."""
+    import datasets
 
-    The expansion is delegated to
-    ``plaid.utils.cgns_helper.update_features_for_CGNS_compatibility``;
-    we patch that helper to a deterministic stub and assert the service
-    hands the stub's output through.
-    """
-    repo_id = "org/stream_filter"
-    variable = {"Base_2_2/Zone/VertexFields/pressure": None}
-    constant = {"train": {"Base": None, "Base_2_2/Zone": None}}
-    _install_fake_metadata(
-        monkeypatch, variable_schema=variable, constant_schema=constant
+    from plaid.storage import save_to_disk
+    from plaid.storage.common import reader as common_reader
+    from plaid.storage.hf_datasets import reader as hf_reader
+    from plaid.storage.zarr import reader as zarr_reader
+    from plaid.utils.cgns_helper import flatten_cgns_tree
+
+    def constructor(index: int) -> Sample:
+        n_nodes = 3 + index * varies
+        sample = Sample()
+        sample.init_base(2, 2, "Base")
+        sample.init_zone(np.array([[n_nodes, 1, 0]]), zone="Zone")
+        sample.set_nodes(np.arange(2.0 * n_nodes).reshape(n_nodes, 2))
+        for name in ("p", "u"):
+            sample.add_field(name, np.arange(n_nodes) + float(index))
+        sample.add_global("index", index)
+        return sample
+
+    hub = tmp_path / "hub"
+    save_to_disk(hub, constructor, {"train": [0, 1]}, backend=backend)
+
+    def hf_hub_download(repo_id: str, filename: str, repo_type: str) -> str:  # noqa: ARG001
+        return str(hub / filename)
+
+    def snapshot_download(repo_id: str, local_dir: Path, **_: object) -> str:  # noqa: ARG001
+        shutil.copytree(hub, local_dir, dirs_exist_ok=True)
+        return str(local_dir)
+
+    monkeypatch.setattr(common_reader, "snapshot_download", snapshot_download)
+    for module in (common_reader, zarr_reader):
+        monkeypatch.setattr(module, "hf_hub_download", hf_hub_download)
+    get_mapper = zarr_reader.fsspec.get_mapper
+    monkeypatch.setattr(
+        zarr_reader.fsspec,
+        "get_mapper",
+        lambda url: get_mapper(str(hub / url.split("/resolve/main/")[1])),
     )
-
-    captured: dict[str, object] = {}
-
-    def _fake_init_streaming_from_hub(_repo, features=None):
-        captured["features"] = features
-        return (
-            {"train": _FakeDataset(range(1))},
-            {"train": _FakeConverter({0: object()})},
+    if backend == "hf_datasets":
+        parquet = str(tmp_path / "train.parquet")
+        datasets.load_from_disk(str(hub / "data"))["train"].to_parquet(parquet)
+        monkeypatch.setattr(
+            hf_reader,
+            "load_dataset",
+            lambda _repo, **kwargs: datasets.load_dataset(
+                "parquet", data_files={"train": parquet}, **kwargs
+            ),
         )
-
-    import plaid.storage as storage
-
-    monkeypatch.setattr(
-        storage,
-        "init_streaming_from_hub",
-        _fake_init_streaming_from_hub,
-        raising=False,
-    )
-
-    from plaid.utils import cgns_helper
-
-    def _fake_expand(features, _constant, _variable):
-        # Deterministic: append a sentinel so we can verify that the
-        # service actually routes through the helper instead of
-        # forwarding the raw user selection.
-        return sorted(set(features) | {"__expanded__"})
-
-    monkeypatch.setattr(
-        cgns_helper,
-        "update_features_for_CGNS_compatibility",
-        _fake_expand,
-    )
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
-    service.add_hub_dataset(repo_id)
-    service.set_features(repo_id, ["Base_2_2/Zone/VertexFields/pressure"])
-    service.list_samples(repo_id)  # triggers ``_open``
-    assert captured["features"] == [
-        "Base_2_2/Zone/VertexFields/pressure",
-        "__expanded__",
-    ]
+    service.add_hub_dataset("org/ds")
+    service.set_features("org/ds", selection)
+    service.advance_stream_cursor("org/ds", "train")
+    ref = service.advance_stream_cursor("org/ds", "train")
+    flat, _ = flatten_cgns_tree(service.load_sample(ref).get_tree())
+
+    controlled = {
+        "Base/Zone/VertexFields/p",
+        "Base/Zone/VertexFields/u",
+        "Global/index",
+    }
+    assert controlled & set(flat) == expected
+    if "Global/index" in expected:
+        assert flat["Global/index"] == 1
+    if selection != ["Global/index"]:
+        np.testing.assert_array_equal(
+            flat["Base/Zone/GridCoordinates/CoordinateX"], [0, 2, 4, 6][: 3 + varies]
+        )
 
 
 def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
@@ -1350,14 +1387,6 @@ def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
         raising=False,
     )
 
-    from plaid.utils import cgns_helper
-
-    monkeypatch.setattr(
-        cgns_helper,
-        "update_features_for_CGNS_compatibility",
-        lambda features, _constant, _variable: sorted(features),
-    )
-
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     service.add_hub_dataset(repo_id)
     service.set_features(repo_id, [])
@@ -1367,67 +1396,6 @@ def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
         "Base_2_2/Zone",
         "Base_2_2/Zone/GridCoordinates/CoordinateX",
     ]
-
-
-def test_streaming_hf_requests_only_parquet_columns_on_next(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Hub constants must not be requested as Parquet columns on Next."""
-    from types import SimpleNamespace
-
-    import pyarrow as pa
-
-    import plaid.storage as storage
-    from plaid.storage.common import reader as reader_mod
-
-    repo_id = "org/force_asr"
-    base = "Base_2_2"
-    zone = f"{base}/Zone"
-    coordinate = f"{zone}/GridCoordinates/CoordinateX"
-    constant = {
-        "train": {
-            base: None,
-            f"{base}_times": None,
-            zone: None,
-            f"{zone}_times": None,
-            f"{zone}/ZoneType": None,
-            f"{zone}/ZoneType_times": None,
-            f"{zone}/GridCoordinates": None,
-            f"{zone}/GridCoordinates_times": None,
-            f"{zone}/VertexFields": None,
-            f"{zone}/VertexFields_times": None,
-        }
-    }
-    variable = {coordinate: None, f"{coordinate}_times": None}
-    _install_fake_metadata(
-        monkeypatch, variable_schema=variable, constant_schema=constant
-    )
-    monkeypatch.setattr(
-        reader_mod,
-        "load_infos_from_hub",
-        lambda _repo: SimpleNamespace(storage_backend="hf_datasets"),
-    )
-    requested: list[str] = []
-
-    def fake_init(_repo: str, features=None):
-        requested[:] = features or []
-
-        def rows():
-            missing = set(requested) - set(variable)
-            if missing:
-                raise pa.ArrowInvalid(f"No match for FieldRef.Name({min(missing)})")
-            yield {coordinate: [0.0]}
-
-        return {"train": rows()}, {"train": object()}
-
-    monkeypatch.setattr(storage, "init_streaming_from_hub", fake_init)
-    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
-    service.add_hub_dataset(repo_id)
-    service.set_features(repo_id, [coordinate])
-
-    service.advance_stream_cursor(repo_id, "train")
-
-    assert requested == sorted(variable)
 
 
 def test_set_features_invalidates_store_cache(

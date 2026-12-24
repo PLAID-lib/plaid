@@ -487,14 +487,15 @@ def find_stale_files_on_hub(
         repo_id: The repository ID, which may not exist yet.
         local_dir: Local directory of the dataset to push.
         infos: Infos of the dataset to push.
-        delete_stale: Whether the stale files will be deleted. If not, they are only
-            reported by a warning.
+        delete_stale: Whether the stale files will be deleted. If not, whole samples are
+            only reported by a warning.
 
     Returns:
         Paths of the stale files in the repository.
 
     Raises:
-        ValueError: If the local dataset is incomplete and ``delete_stale`` is True, or
+        ValueError: If the local dataset is incomplete and ``delete_stale`` is True, if
+            stale files would be mixed with those of a pushed sample and it is False, or
             if ``datasets`` would delete files that it must not.
     """
     try:
@@ -531,6 +532,15 @@ def find_stale_files_on_hub(
         _check_complete(local_dir, infos, stale)
     elif stale:
         folders = sorted({"/".join(name.split("/")[:3]) for name in stale})
+        mixed = [folder for folder in folders if (local_dir / folder).is_dir()]
+        if mixed:
+            raise ValueError(
+                f"{len(mixed)} samples of '{repo_id}' have files that are not in "
+                f"{local_dir}, which would be mixed with the pushed ones: "
+                f"{', '.join(mixed[:10])}{', ...' if len(mixed) > 10 else ''}. Pass "
+                "delete_stale=True to delete the files that the local dataset does not "
+                "have, or push to another repository."
+            )
         logger.warning(
             f"'{repo_id}' keeps {len(stale)} stale files that are not in {local_dir}, "
             f"in {len(folders)} places: {', '.join(folders[:10])}"

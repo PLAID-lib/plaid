@@ -613,8 +613,8 @@ def update_features_for_CGNS_compatibility(
 
     Note:
         - The function creates a copy of the input features list to avoid modifying the original.
-        - Features with type 'field' automatically include their parent FlowSolution node
-          and GridLocation metadata.
+        - Features of a FlowSolution node, whatever its name, automatically include this
+          node and its GridLocation metadata.
         - Global features trigger inclusion of 'Global' and 'Global_times' nodes.
         - Spatial features (coordinates, elements, boundary conditions) include full zone
           hierarchy (Base, Zone, ZoneType, FamilyName) and related structural information.
@@ -631,24 +631,29 @@ def update_features_for_CGNS_compatibility(
     bases = set()
     spatial_features_b_z = set()
 
-    feat_to_append_from_fields = []
+    parents = set()
     for feat in features:
         details = get_feature_details_from_path(feat)
+        parts = feat.split("/")
         if "base" in details:
             bases.add(details["base"])
         if details["type"] == "global":
             bases.add("Global")
-        if details["type"] in ["elements", "coordinate", "boundary_condition", "field"]:
+        # Solutions can have any name: their content has the type "other".
+        in_solution = details["type"] == "field" or (
+            details["type"] == "other" and len(parts) > 3
+        )
+        if in_solution or details["type"] in [
+            "elements",
+            "coordinate",
+            "boundary_condition",
+        ]:
             spatial_features_b_z.add((details["base"], details["zone"]))
-        if details["type"] == "field":
-            parts = feat.split("/")
-            root = "/".join(parts[:-1])
-            if root not in features:
-                feat_to_append_from_fields.append(root)
-
-    for feat in feat_to_append_from_fields:
-        features.append(feat)
-        features.append(feat + "/GridLocation")
+        if in_solution:
+            parents.add("/".join(parts[:3]) + "/GridLocation")
+        if details["type"] in ["zone", "field", "other"]:
+            parents.update("/".join(parts[:n]) for n in range(1, len(parts)))
+    features += parents - set(features)
 
     if "Global" in bases:
         features.append("Global")

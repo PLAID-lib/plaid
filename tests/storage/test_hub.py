@@ -3,6 +3,7 @@
 import os
 import shutil
 import time
+from functools import partial
 from pathlib import Path
 from unittest.mock import MagicMock, create_autospec
 
@@ -265,6 +266,48 @@ def test_delete_stale_only_deletes_stale_samples(tmp_path, hub, backend):
         "train": 1,
         "test": 1,
     }
+
+
+def _timed_sample(n_times, index):
+    sample = Sample()
+    for t in range(n_times):
+        sample.init_base(2, 2, "Base", time=float(t))
+        sample.add_global("index", 10 * n_times + index, time=float(t))
+        if n_times > 2:
+            sample.add_global("extra", index, time=float(t))
+    return sample
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_push_never_mixes_the_files_of_a_sample(tmp_path, hub, backend):
+    ids = {"train": [0, 1]}
+    old, new = (
+        _save(tmp_path / str(n), ids, backend, partial(_timed_sample, n))
+        for n in (5, 2)
+    )
+    push_to_hub("org/ds", old)
+    before = {name: (hub.repo / name).read_bytes() for name in _files(hub.repo)}
+    hub.commits.clear()
+    hub.api.create_repo.reset_mock()
+
+    with pytest.raises(
+        ValueError, match="data/train/sample_000000000.*delete_stale=True"
+    ):
+        push_to_hub("org/ds", new)
+
+    assert not hub.commits
+    hub.api.create_repo.assert_not_called()
+    assert before == {name: (hub.repo / name).read_bytes() for name in _files(hub.repo)}
+
+    push_to_hub("org/ds", new, delete_stale=True)
+    download_from_hub("org/ds", tmp_path / "copy")
+    assert _files(tmp_path / "copy" / "data") == _files(new / "data")
+    datasets, converters = init_from_disk(tmp_path / "copy")
+    for i in range(2):
+        sample = converters["train"].to_plaid(datasets["train"], i)
+        assert sample.get_all_time_values() == [0.0, 1.0]
+        assert sample.get_global_names() == ["index"]
+        assert sample.get_global("index", time=1.0) == 20 + i
 
 
 def test_delete_stale_deletes_files_of_kept_samples(tmp_path, hub):

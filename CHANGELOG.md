@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `Sample.save_to_dir` raises `ValueError` when two nodes with the same parent, such as two zones, have the same name, instead of losing one of them.
 - (sample) `Sample.add_field` refuses the names `GridLocation`, `gridlocation`, `PointList` and `PointRange`, which describe the solution node.
 - (sample) `Sample.get_element_tags` also returns the `EdgeCenter` tags of unstructured zones.
+- (storage) `push_to_hub` refuses, before any upload, to replace a sample of the repository that has files the new one does not have (`cgns` and `zarr`): old and new data would be mixed. Pass `delete_stale=True` to delete these files.
 
 ### Fixed
 
@@ -184,6 +185,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (sample) `Sample.save_to_dir` writes the time step of each tree, so trees given to `Sample(data=...)` with the same or no time metadata are all loaded back.
 - (sample) tags no longer include the points of their `BCDataSet_t`, decreasing `PointRange` are read, and zones whose sizes are stored as a column are supported.
 - (problem_definition) `save_to_file` always writes UTF-8, and `from_path` names the file in which plaid 1.1.0 may have saved a dotted name such as `pb_0.5`.
+- (storage) `Converter.to_plaid` and `to_dict` read the right rows of a `hf_datasets` dataset after `select`, `shuffle`, `filter` or `train_test_split`.
+- (storage) `init_streaming_from_hub(features=[...])` works with `zarr` and `hf_datasets`: the nodes needed by the features are added, and `sample_to_plaid` returns samples with these features only.
+- (storage) `to_plaid(features=[...])` reads the fields of a solution with any name, and `GridLocation` or a solution node requested alone.
+- (storage) saving a Python value (list, number, text) or a 2D array of strings with `zarr` or `hf_datasets` raises an error that names the node.
+- (dataset-viewer) selecting features of a streamed dataset loads them, instead of failing when the sample is read.
 
 ### Removed
 

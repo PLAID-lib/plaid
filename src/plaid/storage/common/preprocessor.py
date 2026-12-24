@@ -272,6 +272,7 @@ def build_sample_dict(
             if a path ends with the reserved suffix "_times", if a feature
             changes CGNS type, dtype or leading dimensions between times, or if a text has a NUL
             character before its end, is not UTF-8 or is an array of several strings.
+        TypeError: If a value is not a NumPy one.
     """
     sample_flat_trees = {}
     sample_cgns_types = {}
@@ -316,9 +317,19 @@ def build_sample_dict(
             if path not in flat:
                 continue
             value = flat[path]
+            if value is not None and not isinstance(value, (np.ndarray, np.generic)):
+                raise TypeError(
+                    f"'{path}' has a value of type {type(value).__name__}, which only "
+                    "the 'cgns' backend may store: use a NumPy array"
+                )
             if isinstance(value, np.ndarray):
                 # The storage libraries do not take longlong for int64.
                 value = value.view(value.dtype.str)
+                if value.dtype.kind == "U" and value.ndim > 1:
+                    raise ValueError(
+                        f"'{path}' is a {value.ndim}D array of strings, which cannot "
+                        "be stored: use a single string or an S1 array"
+                    )
 
             # Handle byte-array encoded strings
             if (

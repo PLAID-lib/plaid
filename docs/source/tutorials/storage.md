@@ -183,11 +183,13 @@ print(f"duration push to hub N_PROC={N_PROC} is {time.time()-start} s")
 # Note: for maximal compatibility, you may need to call `save_to_disk` and `push_to_hub` under an `if __name__ == "__main__":` guard.
 ```
 
-!!! warning "Pushing a smaller dataset to the same repository"
-    By default, `push_to_hub` keeps the samples of the repository that the local dataset
+!!! warning "Pushing another dataset to the same repository"
+    By default, `push_to_hub` refuses, before any upload, to replace a sample of the
+    repository that has files the new one does not have, such as other times or features:
+    old and new data would be mixed. It keeps the samples of the repository that the local dataset
     no longer has, and lists them in a warning: they are then downloaded with the
     dataset, and `init_from_disk` refuses the copy if a whole split was removed.
-    `push_to_hub(..., delete_stale=True)` deletes them, including the splits
+    `push_to_hub(..., delete_stale=True)` deletes all these files, including the splits
     that were removed. Do not use it with a partial copy of the dataset: it is refused
     when samples or features are missing.
 
@@ -404,3 +406,7 @@ show_cgns_tree(plaid_sample.get_tree(0.))
 # Utility to extract the elements from the CGNS tree of the plaid sample
 get_element_names(plaid_sample.get_tree(0.))
 ```
+
+With the **zarr** and **hf_datasets** backends, `init_streaming_from_hub(..., features=[...])`
+streams only these features and the mesh they need: `converter.sample_to_plaid` then
+returns samples with these features only, as `converter.to_plaid(..., features=[...])` does.

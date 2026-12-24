@@ -236,12 +236,10 @@ class PlaidDatasetService:
         self._features: dict[str, list[str] | None] = {}
         # Memoised ``(constant_feature_keys, variable_feature_keys)`` per
         # dataset, retrieved through ``load_metadata_from_disk`` or
-        # ``load_metadata_from_hub``. Used to (a) populate the UI
-        # checkbox list through :meth:`list_available_features` and (b)
-        # expand user-selected feature paths with
-        # :func:`plaid.utils.cgns_helper.update_features_for_CGNS_compatibility`
-        # before handing them to ``init_streaming_from_hub`` (which, unlike
-        # :meth:`Converter.to_plaid`, does not expand features by itself).
+        # ``load_metadata_from_hub``. Used to populate the UI checkbox list
+        # through :meth:`list_available_features`. The nodes needed by the
+        # selected features are added by :meth:`Converter.to_plaid` and
+        # ``init_streaming_from_hub``.
         self._feature_metadata: dict[str, tuple[list[str], list[str]]] = {}
         # Memoised per-split feature catalogue for a dataset. Unlike
         # ``_feature_metadata`` (which aggregates constants across
@@ -1602,62 +1600,36 @@ class PlaidDatasetService:
         if self._is_hub_dataset(dataset_id):
             # Deferred import so the module can be loaded without PLAID present.
             from plaid.storage import init_streaming_from_hub
-            from plaid.utils.cgns_helper import (
-                update_features_for_CGNS_compatibility,
-            )
 
             features = self._features.get(dataset_id)
             # ``features is None`` means "no filter active" - let PLAID
             # materialise every feature, as before. An *empty* list is
             # a deliberate user choice ("show me only the geometry"):
-            # we hand PLAID the union of every constant feature path
-            # (so ``init_streaming_from_hub`` keeps the mesh and zone
-            # metadata) and nothing else. Passing ``features=[]``
-            # directly is not an option because PLAID's ``if features``
-            # gate treats empty lists as "unfiltered".
+            # we hand PLAID every path that is neither a field nor a global,
+            # as :meth:`_decode_sample` does. Passing ``features=[]`` would
+            # give empty samples.
             if features is None:
                 datasetdict, converterdict = init_streaming_from_hub(dataset_id)
             else:
-                constant_keys, variable_keys = self._load_feature_metadata(dataset_id)
-                # When the user explicitly cleared the filter (empty
-                # ``features`` list) we still need a valid set of paths
-                # to keep the mesh/zones around. We use every constant
-                # path EXCEPT the ``Global`` ones: those are gated by
-                # the dedicated "Globals" toggle, so an empty selection
-                # must not silently re-load them on streaming datasets.
-                if features:
-                    base_features = list(features)
-                else:
+                base_features = list(features)
+                if not base_features:
+                    constant_keys, variable_keys = self._load_feature_metadata(
+                        dataset_id
+                    )
+                    fields = set(self.list_available_features(dataset_id))
+                    # The "Globals" toggle controls the ``Global`` paths.
                     base_features = [
                         p
-                        for p in constant_keys
-                        if p != "Global"
-                        and p != "Global_times"
-                        and not p.startswith("Global/")
-                        and not p.startswith("Global_times/")
+                        for p in [*constant_keys, *variable_keys]
+                        if p.removesuffix("_times") not in fields
+                        and p.split("/", 1)[0] not in {"Global", "Global_times"}
                     ]
-                expanded_features = update_features_for_CGNS_compatibility(
-                    base_features, constant_keys, variable_keys
-                )
-                # The HF streaming reader passes these paths as Parquet
-                # ``columns``. Constants are loaded separately from the
-                # dataset metadata; they are not Parquet columns. Requesting
-                # them here fails only when the first row is fetched.
-                from plaid.storage.common.reader import (
-                    load_infos_from_hub,
-                )
-
-                infos = load_infos_from_hub(dataset_id)
-                if infos is not None and infos.storage_backend == "hf_datasets":
-                    expanded_features = sorted(
-                        set(expanded_features) & set(variable_keys)
-                    )
                 try:
                     datasetdict, converterdict = init_streaming_from_hub(
-                        dataset_id, features=expanded_features
+                        dataset_id, features=base_features
                     )
                 except KeyError:
-                    # ``expanded_features`` is derived from the
+                    # ``base_features`` is derived from the
                     # dataset-wide metadata union and can therefore name
                     # paths that are not materialised as columns in a
                     # given split's HF table. The HF bridge then raises

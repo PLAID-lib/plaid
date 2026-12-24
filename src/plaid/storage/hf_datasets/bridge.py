@@ -242,6 +242,8 @@ def to_var_sample_dict(
         dict[str, Optional[np.ndarray]]: The variable sample dictionary.
     """
     table = ds.data
+    if ds._indices is not None:  # the rows of ``select``, ``shuffle``, ``filter``...
+        i = ds._indices.column(0)[i].as_py()
 
     if features is None:
         selected_features = list(table.column_names)

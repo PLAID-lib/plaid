@@ -345,8 +345,10 @@ def push_to_hub(
         illustration_urls: Optional list of illustration URLs.
         arxiv_paper_urls: Optional list of arXiv paper URLs.
         delete_stale: If True, deletes from the repository the samples that
-            ``local_dir`` does not have, including those of removed splits. If False,
-            they are kept with a warning. Only sample files under ``data/`` are deleted,
+            ``local_dir`` does not have, including those of removed splits, and the
+            other files of the pushed samples. If False, these samples are kept with a
+            warning, and a push that would mix old and new files in a sample is
+            refused. Only sample files under ``data/`` are deleted,
             after the upload of the new ones. The ``'hf_datasets'`` backend
             always replaces the shards of the pushed splits, and needs this option to
             push a dataset without a split of the repository.
@@ -354,7 +356,8 @@ def push_to_hub(
     Raises:
         ValueError: If a split name is invalid, see :func:`save_to_disk`, if
             ``local_dir`` is a partial copy of its dataset and ``delete_stale`` is
-            True, or if the ``'hf_datasets'`` backend would delete
+            True, if a pushed sample has other files in the repository and
+            ``delete_stale`` is False, or if the ``'hf_datasets'`` backend would delete
             something else than shards to replace. Nothing is uploaded in these cases.
     """
     infos = load_infos_from_disk(local_dir)

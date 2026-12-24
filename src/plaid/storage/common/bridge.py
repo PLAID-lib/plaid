@@ -253,7 +253,8 @@ def flat_dict_to_sample_dict(
             if val is None and np.any(times_struc[:, 1] >= 0):
                 raise ValueError(
                     f"The values of '{path_v}' are missing. If only some features "
-                    "were downloaded, select them with the `features` argument."
+                    "were downloaded, select them with the `features` argument of "
+                    "`Converter.to_plaid` or `Converter.to_dict`."
                 )
             last_end = int(times_struc[:, 2].max(initial=-1))
             if last_end != -1 and (val is None or last_end != val.shape[-1]):

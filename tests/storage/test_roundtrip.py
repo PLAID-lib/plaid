@@ -16,7 +16,7 @@ import fsspec
 import numpy as np
 import pytest
 import zarr
-from datasets import load_from_disk
+from datasets import load_dataset, load_from_disk
 from huggingface_hub import HfApi
 
 import plaid.storage.cgns.reader as cgns_reader
@@ -108,6 +108,66 @@ def test_unsupported_dtype_is_refused_with_its_name(tmp_path, backend):
     with pytest.raises((TypeError, ValueError), match="counts.*uint64"):
         _roundtrip(samples, backend, tmp_path)
     assert not (tmp_path / "dataset").exists()
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("varies", [True, False])
+@pytest.mark.parametrize("value", [[1.0, 2.0], 1.0, 1, "text", b"text"])
+def test_python_values_are_refused_with_their_node(tmp_path, backend, varies, value):
+    samples = [_mesh_sample(0), _mesh_sample(1)]
+    for index, sample in enumerate(samples):
+        extra = value * (1 + index * varies)
+        sample.get_base("Base")[2].append(["Extra", extra, [], "DataArray_t"])
+
+    with pytest.raises(TypeError, match=f"'Base/Extra'.*{type(value).__name__}"):
+        _roundtrip(samples, backend, tmp_path)
+    assert not (tmp_path / "dataset").exists()
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("texts", [[["a", "b"], ["c", "d"]], [["a"]]])
+def test_2d_texts_are_refused_with_their_node(tmp_path, backend, texts):
+    samples = [_mesh_sample(0), _mesh_sample(1)]
+    for sample, suffix in zip(samples, "xy", strict=True):
+        value = np.char.add(np.array(texts), suffix)
+        sample.get_base("Base")[2].append(["Extra", value, [], "DataArray_t"])
+
+    with pytest.raises(ValueError, match="'Base/Extra'.*2D"):
+        _roundtrip(samples, backend, tmp_path)
+
+
+def test_hf_datasets_selections_read_their_own_rows(tmp_path):
+    _roundtrip(_make_samples([10.0, 11.0, 12.0, 13.0]), "hf_datasets", tmp_path)
+    datasets, converters = init_from_disk(tmp_path / "dataset")
+    dataset, converter = datasets["train"], converters["train"]
+
+    def read(selection):
+        return [
+            float(converter.to_plaid(selection, i).get_global("value"))
+            for i in range(len(selection))
+        ]
+
+    selection = dataset.select([3, 0, 0])
+    assert read(selection) == [13.0, 10.0, 10.0]
+    assert converter.to_plaid(selection, -3).get_global("value") == 13.0
+    for index in (3, -4):
+        with pytest.raises(IndexError):
+            converter.to_plaid(selection, index)
+    for index in (4, -5):
+        with pytest.raises(IndexError):
+            converter.to_plaid(dataset, index)
+
+    assert read(dataset.select(range(1, 3))) == [11.0, 12.0]
+    assert read(selection.select([1, 0])) == [10.0, 13.0]
+    assert read(dataset.filter(lambda row: row["Global/value"][0] % 2)) == [11.0, 13.0]
+    shuffled = dataset.shuffle(seed=0)
+    order = [row["Global/value"][0] for row in shuffled]
+    assert order != [10.0, 11.0, 12.0, 13.0]
+    assert read(shuffled) == order
+    parts = dataset.train_test_split(test_size=2, seed=1)
+    for part in parts.values():
+        assert read(part) == [row["Global/value"][0] for row in part]
+    assert sorted(read(parts["train"]) + read(parts["test"])) == [10, 11, 12, 13]
 
 
 @pytest.mark.parametrize("backend", BACKENDS)
@@ -297,8 +357,14 @@ def test_indexers_reject_invalid_indices(tmp_path, backend, times):
     _roundtrip(samples, backend, tmp_path)
     datasets, converters = init_from_disk(tmp_path / "dataset")
 
-    for indexer, error in [([4], IndexError), ([[0, 1]], ValueError)]:
-        with pytest.raises(error):
+    for indexer, error in [
+        ([4], IndexError),
+        ([-5], IndexError),
+        ([[0, 1]], ValueError),
+    ]:
+        # NumPy checks the features that hold several times.
+        message = "'Global/value'" if len(times) == 1 else ""
+        with pytest.raises(error, match=message):
             converters["train"].to_dict(
                 datasets["train"], 0, indexers={"Global/value": indexer}
             )
@@ -1111,6 +1177,119 @@ def test_zarr_streaming_missing_chunk(fake_hub):
         converters["train"].sample_to_plaid(sample)
 
 
+def _flat(sample):
+    return flatten_cgns_tree(sample.get_tree(0.0))[0] if sample.data else {}
+
+
+@pytest.fixture
+def stream_parquet(fake_hub, monkeypatch):
+    """Let ``load_dataset`` stream the parquet file written by ``_fill_hub``."""
+
+    def fake_load_dataset(repo_id, *, streaming, columns):  # noqa: ARG001
+        files = {"new": str(fake_hub / "data" / "new-00000-of-00001.parquet")}
+        return load_dataset(
+            "parquet", data_files=files, streaming=streaming, columns=columns
+        )
+
+    monkeypatch.setattr(hf_datasets_reader, "load_dataset", fake_load_dataset)
+
+
+@pytest.mark.usefixtures("stream_parquet")
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize(
+    "features",
+    [
+        ["Base/Zone/VertexFields/p"],
+        ["Global/index"],
+        ["Global/index", "Base/Zone/VertexFields/u"],
+        ["Global/constant"],  # no column to stream
+        [],
+        None,
+    ],
+)
+def test_partial_streaming(fake_hub, backend, features):
+    samples = [
+        _mesh_sample(0, (0.0, 1.0), fields=["p", "u"]),
+        _mesh_sample(1, (0.0, 2.0), fields=["p", "u"], zone_nodes=4),
+        _mesh_sample(2, (0.0,), fields=["u"], zone_nodes=5),
+    ]
+    for sample in samples:
+        sample.add_global("constant", 7.0, time=0.0)
+    _fill_hub(fake_hub, samples, backend)
+
+    streams, converters = storage_reader.init_streaming_from_hub(
+        "org/ds", features=features
+    )
+    streamed = [converters["new"].sample_to_plaid(row) for row in streams["new"]]
+
+    datasets, converters = init_from_disk(fake_hub)
+    _assert_same_samples(
+        streamed,
+        [converters["new"].to_plaid(datasets["new"], i, features) for i in range(3)],
+    )
+    for name in ("p", "u"):
+        kept = features is None or f"Base/Zone/VertexFields/{name}" in features
+        assert (f"Base/Zone/VertexFields/{name}" in _flat(streamed[0])) == kept
+    assert ("Global/constant" in _flat(streamed[0])) == (
+        features is None or "Global/constant" in features
+    )
+
+
+@pytest.mark.usefixtures("stream_parquet")
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+def test_partial_streaming_refuses_unknown_or_lost_features(fake_hub, backend):
+    _fill_hub(fake_hub, [_mesh_sample(i, fields=["p"]) for i in range(2)], backend)
+    with pytest.raises(KeyError, match="Global/typo"):
+        storage_reader.init_streaming_from_hub("org/ds", features=["Global/typo"])
+
+    feature = "Base/Zone/VertexFields/p"
+    streams, converters = storage_reader.init_streaming_from_hub(
+        "org/ds", features=[feature]
+    )
+    row = dict(next(iter(streams["new"])))
+    del row[feature]
+    with pytest.raises(ValueError, match=f"'{feature}' are missing"):
+        converters["new"].sample_to_plaid(row)
+
+
+GEOMETRY = {"Base", "Base/Zone", "Base/Zone/ZoneType", "Base/Zone/GridCoordinates"} | {
+    f"Base/Zone/GridCoordinates/Coordinate{axis}" for axis in "XY"
+}
+
+
+@pytest.mark.parametrize("backend", FLAT_BACKENDS)
+@pytest.mark.parametrize("name", ["Sol", "VertexFields"])
+@pytest.mark.parametrize(
+    "requested, expected",
+    [
+        (["p"], GEOMETRY | {"{}", "{}/GridLocation", "{}/p"}),
+        (["GridLocation"], GEOMETRY | {"{}", "{}/GridLocation"}),
+        (["", "p"], GEOMETRY | {"{}", "{}/GridLocation", "{}/p"}),
+        ([""], {"Base", "Base/Zone", "{}"}),
+    ],
+)
+def test_partial_read_of_any_solution_name(
+    tmp_path, backend, name, requested, expected
+):
+    samples = [_mesh_sample(i, fields=["p", "u"]) for i in range(2)]
+    for sample in samples:
+        sample.set_nodes(np.arange(6.0).reshape(3, 2))
+        CGU.getNodeByPath(sample.get_tree(), "Base/Zone/VertexFields")[0] = name
+    solution = f"Base/Zone/{name}"
+    features = [f"{solution}/{feature}".rstrip("/") for feature in requested]
+
+    (sample, _) = _save_and_load(
+        tmp_path / "ds", {"train": samples}, backend, features=features
+    )["train"]
+
+    paths = {
+        path
+        for path in _flat(sample)
+        if path != "CGNSLibraryVersion" and "/Time" not in path
+    }
+    assert paths == {path.format(solution) for path in expected}
+
+
 def _fill_hub(hub, samples, backend):
     pb_defs = {
         "pb": ProblemDefinition(
@@ -1384,6 +1563,26 @@ def test_invalid_arguments(tmp_path):
         )
     with pytest.raises(ValueError, match="split 'train'"):
         _compute_num_shards({"train": []})
+
+
+def test_values_after_the_last_time_interval_are_refused():
+    times = np.array([0.0, 0, 2, 1.0, 2, 3])
+    flat = {"Global/v": np.arange(4.0), "Global/v_times": times}
+    with pytest.raises(ValueError, match="intervals of 'Global/v' do not match"):
+        flat_dict_to_sample_dict(flat, {})
+
+
+@pytest.mark.parametrize("dtype", ["float32", ">f4"])
+def test_constants_are_written_with_the_dtype_of_the_schema(tmp_path, dtype):
+    common_writer.save_constants_to_disk(
+        tmp_path,
+        {"train": {"Global/v": {"dtype": dtype, "ndim": 1}}},
+        {"train": {"Global/v": np.array([1.0, 2.0], dtype=">f8")}},
+    )
+    folder = tmp_path / "constants" / "train"
+    assert (folder / "data.mmap").read_bytes() == b"\0\0\x80\x3f\0\0\0\x40"
+    layout = json.loads((folder / "layout.json").read_text())
+    assert layout == {"Global/v": {"offset": 0, "shape": [2], "dtype": "<f4"}}
 
 
 def test_save_constants_accepts_a_str_path(tmp_path):
