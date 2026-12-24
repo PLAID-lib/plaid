@@ -2,6 +2,11 @@ name: Get SHA256 of release asset
 
 on:
   workflow_dispatch:  # manual trigger
+    inputs:
+      tag:
+        description: "Release tag (e.g. 0.1.9), the latest release if empty"
+        required: false
+        type: string
   release:
     types: [created]
 
@@ -16,23 +21,30 @@ jobs:
   get-sha256:
     runs-on: ubuntu-latest
     steps:
-      - name: Get latest release tag
-        id: get_latest
+      - name: Select release tag
+        id: select_tag
         run: |
-            tag=$(gh release view --repo ${{ github.repository }} --json tagName -q .tagName)
-            echo "tag=$tag" >> $GITHUB_OUTPUT
+          # Empty on a manual run without a tag: use the latest release.
+          if [ -z "$TAG" ]; then
+            TAG=$(gh release view --repo "$REPO" --json tagName -q .tagName)
+          fi
+          echo "Release tag: $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
         env:
-            GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          REPO: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Download release asset and compute SHA256
         run: |
           ASSET_NAME=${TAG}.tar.gz
-          curl -L -o "$ASSET_NAME" https://github.com/PLAID-lib/plaid/archive/refs/tags/"$TAG".tar.gz
+          # Retry on 404 too: GitHub may create the archive after the release.
+          curl --fail --location --retry 5 --retry-delay 10 --retry-all-errors \
+            -o "$ASSET_NAME" https://github.com/PLAID-lib/plaid/archive/refs/tags/"$TAG".tar.gz
           sha256sum "$ASSET_NAME" > "plaid-${ASSET_NAME}.sha256"
           cat "plaid-${ASSET_NAME}.sha256"
         env:
-          TAG: ${{ steps.get_latest.outputs.tag }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.select_tag.outputs.tag }}
 
       - name: Upload SHA256 file
         uses: actions/upload-artifact@v4
