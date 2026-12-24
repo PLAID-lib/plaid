@@ -75,9 +75,12 @@ jobs:
         if: runner.os == 'Linux'
         uses: astral-sh/setup-uv@v6
 
+      # Without EGL, VTK crashes when the viewer starts on a machine without a display.
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
           uv sync --locked --dev --extra viewer
 
       - name: Run tests (Linux)

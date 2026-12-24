@@ -69,7 +69,11 @@ def viewer_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[int]:
                 break
             except OSError:
                 if process.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail(f"The viewer did not start: {log.read_text()}")
+                    # A negative code is a crash: VTK needs EGL without a display.
+                    pytest.fail(
+                        f"The viewer did not start (exit code {process.poll()}): "
+                        f"{log.read_text()}"
+                    )
                 time.sleep(0.2)
         yield port
     finally:
