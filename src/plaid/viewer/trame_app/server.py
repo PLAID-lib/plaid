@@ -501,7 +501,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
         try:
             with _silence_stderr():
                 dataset_service.discover_sample_features(ref)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - the sample can still be shown
             logger.warning("Failed to list the features of the sample: %s", exc)
         try:
             current_features = dataset_service.get_features(state.dataset_id)
@@ -514,7 +514,7 @@ def build_server(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                     state.base_options = dataset_service.list_available_bases(
                         state.dataset_id
                     )
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - keep the previous bases
                 logger.warning("Failed to list bases: %s", exc)
             _clear_scene(
                 status="Pick a Base or enable Globals to load the sample",

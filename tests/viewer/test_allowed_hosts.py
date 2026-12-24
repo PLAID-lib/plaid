@@ -278,15 +278,20 @@ def test_locked_dataset_is_the_only_one_served(tmp_path: Path) -> None:
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="uses POSIX signals and a script")
+@pytest.mark.parametrize(
+    "command", ["exec sleep 300", "sleep 300 & echo $! > PID; wait"]
+)
 @pytest.mark.parametrize("name", ["SIGTERM", "SIGKILL"])
 def test_paraview_and_temporary_files_do_not_outlive_the_viewer(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, name: str, command: str
 ) -> None:
     """A killed viewer cannot stop ParaView: its files are removed later."""
     temporary, pid_file = tmp_path / "tmp", tmp_path / "pid"
     temporary.mkdir()
     paraview = tmp_path / "paraview"
-    paraview.write_text(f"#!/bin/sh\necho $$ > {pid_file}\nexec sleep 300\n")
+    # ParaView itself, or a script that starts it.
+    script = f"echo $$ > PID; {command}" if "exec" in command else command
+    paraview.write_text(f"#!/bin/sh\n{script}\n".replace("PID", str(pid_file)))
     paraview.chmod(0o755)
     monkeypatch.setenv("PARAVIEW_EXEC", str(paraview))
     monkeypatch.setenv("TMPDIR", str(temporary))

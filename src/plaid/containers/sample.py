@@ -352,8 +352,8 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
 
         Raises:
             ValueError: If the directory is not empty and ``overwrite`` is False, if a
-                name is not a valid CGNS name, or if two nodes with the same parent,
-                such as two zones, have the same name.
+                name is not a valid CGNS name, if two nodes with the same parent, such
+                as two zones, have the same name, or if a base has several time values.
             TypeError: If an array has a dtype that CGNS files cannot store.
             subprocess.CalledProcessError: If the subprocess fails with ``memory_safe``.
 
@@ -365,7 +365,7 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             is None once loaded. A warning is logged for each of them.
 
             The ``Time/TimeValues`` of every base are written with the time step of the
-            tree, whatever their value in the sample, which is not modified.
+            tree, whatever their single value in the sample, which is not modified.
         """
         path = Path(path)
 
@@ -422,8 +422,16 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
             tree = _to_saveable_tree(self.data[time])
             # `load` reads the time in the file.
             for node in tree[__CHILDREN__]:
-                if node[3] == CGK.CGNSBase_ts:
-                    _set_time_values(node, time)
+                if node[3] != CGK.CGNSBase_ts:
+                    continue
+                values: CGNSNode | None = CGU.getNodeByPath(node, "Time/TimeValues")
+                n_times = 0 if values is None else np.size(values[__VALUE__])
+                if n_times > 1:
+                    raise ValueError(
+                        f"base {node[__NAME__]!r} has {n_times} time values, but a "
+                        "sample has one tree per time: the others would be lost"
+                    )
+                _set_time_values(node, time)
             if memory_safe:
                 tmpfile = mesh_dir / f"mesh_{i:09d}.pkl"
                 cmd = [sys.executable, str(CGNS_WORKER), tmpfile, str(outfname)]
@@ -514,7 +522,12 @@ class Sample(BaseModel, arbitrary_types_allowed=True, extra="forbid"):
                     ) from error
                 time = CGH.get_time_values(tree)
 
-                (self.data[time],) = (tree,)
+                if time in self.data:
+                    logger.warning(
+                        f"{mesh_path} has the same time ({time}) as a mesh already "
+                        "loaded, and replaces it"
+                    )
+                self.data[time] = tree
 
     # # -------------------------------------------------------------------------#
     def __str__(self) -> str:

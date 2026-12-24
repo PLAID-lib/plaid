@@ -14,7 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-serve) a `/samples` request accepts at most 100 distinct `sample_ids`; `PlaidClient.samples` sends several requests when needed.
 - (plaid-serve) the server answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
 - (plaid-serve) `plaid-serve --ParaViewRun` returns the exit code of ParaView.
-- (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server.
+- (dataset-viewer) dataset identifiers are validated: local ones must name a direct child of the datasets root, and Hub ones must be valid `namespace/name` repo ids. `--disable-root-change` and `--disable-dataset-change` are enforced by the server; the second one also fixes the datasets root and the Hub dataset list, and hides the root panel.
 - (logging) `import plaid` no longer configures the root logger; call `logging.basicConfig(level=logging.INFO)` in your application to see PLAID's INFO messages.
 - (storage) `import plaid` is about twice as fast: storage backends are loaded on first use.
 - (storage) writing an `hf_datasets` dataset with `num_proc=1` no longer starts a process pool, which took about 0.5 s.
@@ -30,14 +30,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `zarr` and `hf_datasets` refuse at write time names ending with `_times`, and features whose dtype or leading dimensions change between times; `zarr` also refuses two names that map to the same key (`a__b` and `a/b`). Time-varying strings and arrays with 3 or more dimensions use a new layout that older versions of plaid cannot read correctly.
 - (storage) `save_to_disk` accepts empty splits with the `cgns` backend for any `num_proc`, and raises a clear `ValueError` with the others. With `overwrite=True`, the path received by `sample_callback` is temporary.
 - (storage) `zarr` and `hf_datasets` mark nodes that are missing or have no value in some samples or times; older versions of plaid cannot read datasets that need these marks.
-- (storage) `infos.yaml` has a `format_version` when a `zarr` or `hf_datasets` dataset stores data that plaid 1.1.0 would misread: non-ASCII text, nodes without value or missing from some samples, 3D+ arrays or strings that vary with time, empty arrays and texts that vary between samples in `zarr`. plaid 1.1.0 refuses these datasets with an error naming the field; the others have no such field. Datasets with a newer format version are refused with a request to upgrade plaid.
+- (storage) `infos.yaml` has a `format_version` when a `zarr` or `hf_datasets` dataset stores data that plaid 1.1.0 would misread: non-ASCII text, nodes without value or missing from some samples, 3D+ arrays or strings that vary with time, empty arrays; with `hf_datasets`, variable arrays of 3 dimensions or more; with `zarr`, texts that vary between samples (read as `uint8` codes) and variable features whose stored path has a `__` of its own, such as `Global/a__b`. plaid 1.1.0 refuses these datasets with an error naming the field; the others have no such field. Datasets with a newer format version are refused with a request to upgrade plaid.
 - (storage) `push_to_hub(..., delete_stale=True)` deletes from the repository the samples and splits that the local dataset no longer has, in the commit that updates `infos.yaml`. It refuses a partial copy of the dataset. Without it, a warning lists them. With `hf_datasets`, a push that would delete the shards of a removed split, or files of `data/` that are not parquet shards, raises `ValueError`.
 - (storage) invalid arguments raise `ValueError` or `TypeError` instead of `AssertionError`, also with `python -O`.
 - (storage) `save_to_disk` and `download_from_hub` write `infos.yaml` last, so a `sample_callback` can no longer read it. `init_from_disk` names the splits that `infos.yaml` does not declare in its `KeyError`.
 - (storage) with `num_proc > 1`, a `ValueError` raised while preprocessing samples is no longer wrapped in a `RuntimeError`.
 - (storage) parallel writes use `concurrent.futures.ProcessPoolExecutor`, which limits `num_proc` to 61 on Windows.
-- (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing with `zarr` is about twice as fast, and opening a local `zarr` dataset no longer opens every sample.
-- (storage/zarr) reading some features of a sample no longer opens the other ones: about 20 times faster for one field out of 600. Reading whole samples is about 1.5 times faster.
+- (storage) `save_to_disk` calls `sample_constructor` exactly twice per sample with `zarr` and `hf_datasets`, instead of once more per split. Writing large arrays with `zarr` is about twice as fast (no change in a test with 600 small arrays per sample), and opening a local `zarr` dataset no longer opens every sample.
+- (storage/zarr) reading some features of a sample no longer opens the other ones: about 20 times faster for one field out of 600. Reading whole samples is 1.1 to 1.6 times faster, depending on their content.
 - (storage) `huggingface_hub>=2.7,<3` is now a declared dependency. `num_workers` has no effect in `push_to_hub` with the `cgns` and `zarr` backends. `plaid.storage.common.reader.prepare_local_folder_for_download` is removed.
 - (plaid-check) warn about traces of data damaged by older versions: `TRANSPOSED_ZONE`, `DROPPED_FEATURES`, `DUPLICATED_FIELD` and `DUPLICATED_TIME`. `TRANSPOSED_ZONE` only recognizes a transposed zone size: transposed fields or coordinates of a `cgns` dataset written by plaid 1.1.0 are not detected when the size of their zone is right.
 - (dataset-viewer) split `viewer/trame_app/server.py` into `layout`, `vtk_pipeline`, `globals_explorer`, `globals_helpers`, `navigation`, `time_axis`, `features` and `dataset_sources`, without behaviour change.
@@ -51,18 +51,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (CI) the lint workflow runs pyright and fails on any error, and ruff also checks the `B`, `UP` and `SIM` rules.
 - (storage) split names must be letters, digits and underscores, or several such words separated by single dots, and not `all`, with all backends: `save_to_disk`, `push_to_hub` and `plaid-tools` refuse the others before writing anything. Names such as `train-1` were accepted by `cgns` and `zarr`; existing datasets stay readable, and `plaid-tools partition` can write each split again under another name.
 - (sample) `Sample.add_global` refuses the name `Time`, which is the node that holds the time of the `Global` base.
-- (storage/zarr) chunks full of zeros are written too, so that a lost chunk can be detected. Datasets with many zeros have more files (up to 86% more in a test where 19 fields out of 20 are zero, written in about 10 to 25% more time, still faster than plaid 1.1.0).
+- (storage/zarr) chunks full of zeros are written too, so that a lost chunk is detected by the reader and by `plaid-check`. Datasets with many zeros have more files (up to 86% more in a test where 19 fields out of 20 are zero, written in about 10 to 25% more time, still faster than plaid 1.1.0).
 - (dataset-viewer) the viewer answers requests addressed to an IP address, `localhost`, the `--host` value or a name declared with the new `--allowed-host NAME`, unless a web page of another site sends them.
 - (plaid-serve) a connection blocked for 30 seconds while reading a request or sending a reply is closed. A client that reads less than a few KB/s is closed too.
 - (plaid-check) messages about globals give the time: `train[0][0.0] global/x`.
 - (ci) the test jobs have a maximum duration.
-- (dataset-viewer) with `--disable-dataset-change`, the datasets root and the Hub dataset list are fixed too, and the root panel is hidden.
-- (dataset-viewer) stopping the viewer also closes the ParaView that it launched.
+- (dataset-viewer) stopping the viewer also closes the ParaView that it launched, also through a script on Linux and macOS.
 - (dataset-viewer) picking a base or fields keeps the current sample, and the camera frames the new base.
 - (plaid-serve) chunked bodies and invalid `Content-Length` values are refused with HTTP 400, instead of being treated as an empty request or closing the connection.
 - (plaid-tools) `subset`, `merge` and `partition` refuse a source whose number of samples differs from `infos.yaml`, such as a damaged dataset or a partial download, and an output inside a source. Complete splits can still be selected with `--select`.
 - (plaid-check) `GLOBAL_SHAPE_MISMATCH` is only reported when the number of dimensions of a global changes between samples: texts and arrays of variable size are valid.
-- (sample) `Sample.save_to_dir` raises `ValueError` when two nodes with the same parent, such as two zones, have the same name, instead of losing one of them.
+- (sample) `Sample.save_to_dir` raises `ValueError` when two nodes with the same parent, such as two zones or two tags, have the same name, instead of losing one of them. A base with several time values is refused too.
 - (sample) `Sample.add_field` refuses the names `GridLocation`, `gridlocation`, `PointList` and `PointRange`, which describe the solution node.
 - (sample) `Sample.get_element_tags` also returns the `EdgeCenter` tags of unstructured zones.
 - (storage) `push_to_hub` refuses, before any upload, to replace a sample of the repository that has files the new one does not have (`cgns` and `zarr`): old and new data would be mixed. Pass `delete_stale=True` to delete these files.
@@ -130,7 +129,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (plaid-check) report an error (`MISSING_SPLIT`) when a non-empty split declared in `infos.yaml` is absent from disk, and name all the identical samples in duplicate warnings.
 - (plaid-check) no longer crashes on fields held by several solution nodes.
 - (plaid-check) report an error when `problem_definitions` is a file instead of crashing.
-- (plaid-serve) stopping the server, with Ctrl-C or SIGTERM, always stops the ParaView it launched and removes temporary files.
+- (plaid-serve) stopping the server, with Ctrl-C or SIGTERM, stops the ParaView it launched, also through a script on Linux and macOS, and removes temporary files.
 - (plaid-serve/dataset-viewer) `plaid-serve --ParaViewRun` and "Open in ParaView" work from a Windows drive under WSL.
 - (ParaView plugin) refresh the timesteps when the selected sample or split changes, and show matrix globals of the experimental VTK Sample reader in the right orientation.
 - (ParaView plugin) the sample shown is always the one selected, also after loading a state file or changing split, host or port. An invalid selection gives an error instead of another sample.
@@ -142,25 +141,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `zarr` and `hf_datasets` refuse to write a `<Base>/Time` node whose content would be changed or lost when reading, instead of losing it silently. A node without value, or absent, is still accepted and gets its usual value when reading. The `cgns` backend stores any content.
 - (sample/storage) names that a backend loses or cannot read back are refused at creation and at write: empty, `.`, `..`, with a leading space, a backslash or a control character. Existing samples and datasets stay readable.
 - (storage) `indexers` made of booleans or floats raise a `TypeError` instead of being cast to integers, which read wrong values; convert a mask with `np.flatnonzero(mask)`. Unsigned indices too large for int64 raise an `IndexError`.
-- (storage) `format_version` is also set for `hf_datasets` datasets with variable arrays of 3 dimensions or more, and for `zarr` datasets with texts that vary between samples, which plaid 1.1.0 reads as `uint8` codes.
 - (storage) `save_to_disk` and `save_problem_definitions_to_disk` refuse the identifiers of `pb_defs` that are paths, such as `../name` or `a/b`: the file was written outside `problem_definitions`, or in a subfolder that is never read.
 - (storage) parallel writes no longer leave worker processes behind when the main process is killed (SIGKILL, SIGTERM, lack of memory).
 - (plaid-check) check globals at every time, and coordinates: NaN or Inf after the first time or in a coordinate were not seen, and a global present at some times only gave false errors. An invalid value that does not change with time is reported once.
 - (plaid-check) report the missing chunks of `zarr` datasets (`MISSING_CHUNK`). Only for datasets written from this version on.
 - (dataset-viewer) `--dataset-id` is honoured when the viewer starts, for local and Hub datasets.
-- (dataset-viewer) bases of any name that contain a mesh are offered, not only those starting with `Base_`. With the `cgns` backend, **Sample Globals** alone shows the Globals of the sample.
+- (dataset-viewer) bases of any name that contain a mesh are offered, not only those starting with `Base_`, also when the first sample does not have them; with `cgns`, they are listed once a sample that has them is shown. With the `cgns` backend, **Sample Globals** alone shows the Globals of the sample.
 - (plaid-serve) a client that sends a request over 1 MiB receives the error message instead of a closed connection (up to 100 MiB).
 - (dataset-viewer) the status line no longer stays on "Preparing Globals..." after a very fast extraction with Python 3.14.
 - (dataset-viewer) the temporary cache directory is only accessible to its owner.
 - (ci) the release checksum workflow uses the tag of the release that triggered it, or the one given to a manual run, and fails if the download fails.
 - (sample) `Sample.save_to_dir` keeps `np.longlong` arrays, such as the connectivity of meshes converted from VTK, instead of losing them without a message. `zarr` and `hf_datasets` accept them too.
 - (sample) a `Sample.save_to_dir` that fails removes what it wrote, instead of leaving a sample with only some of its times.
-- (cgns_vtk) CGNS/VTK round trips no longer add a global named `Time`.
 - (cgns_vtk) trees made by `VtkToCGNSTree` can be saved with `zarr` and `hf_datasets` without going through a CGNS file.
-- (storage) `format_version` is also set for `zarr` datasets with variable features whose paths plaid 1.1.0 misreads, such as `Global/a__b`.
 - (storage) the error for a dtype that `zarr` and `hf_datasets` cannot store gives the name of the feature.
 - (dataset-viewer) `plaid-viewer` no longer stops after 300 s without a browser.
-- (dataset-viewer) bases missing from the first sample can be displayed; with `cgns`, they are listed once a sample that has them is shown.
 - (dataset-viewer) fields that exist only at some times are offered at these times.
 - (dataset-viewer) a field with only NaN values shows a message and a readable legend.
 - (dataset-viewer) the axes of the Globals plot are different Globals by default.
@@ -168,7 +163,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (dataset-viewer) without the `viewer` extra, `plaid-viewer` prints the installation command instead of a traceback.
 - (plaid-serve) a dataset replaced with `overwrite=True` is served in its new version, and one reply never mixes two versions.
 - (plaid-serve) `PlaidClient` and the ParaView plugin show the message of the server when it refuses a request, instead of only `HTTP Error 403: Forbidden`.
-- (plaid-serve) stopping `plaid-serve --ParaViewRun` also stops a ParaView started by a script (Linux and macOS).
 - (plaid-serve) `plaid-serve --ParaViewRun` opens ParaView on the address given by `--host`, and ignores an inherited `PLAID_HOST`.
 - (plaid-serve) an address that cannot be parsed gets HTTP 400, and the log shows the real port with `--port 0`.
 - (paraview_plugin) the times of a sample are announced in increasing order, whatever the order in which they were added.
@@ -190,6 +184,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - (storage) `to_plaid(features=[...])` reads the fields of a solution with any name, and `GridLocation` or a solution node requested alone.
 - (storage) saving a Python value (list, number, text) or a 2D array of strings with `zarr` or `hf_datasets` raises an error that names the node.
 - (dataset-viewer) selecting features of a streamed dataset loads them, instead of failing when the sample is read.
+- (sample) `Sample.load` warns when two mesh files have the same time, which older versions could write: only the last one is kept.
 
 ### Removed
 

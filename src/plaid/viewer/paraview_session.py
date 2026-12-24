@@ -11,7 +11,7 @@ from subprocess import Popen
 from typing import Any
 
 from plaid.cli.paraview_plugin import run_paraview_with_plugin_client_server
-from plaid.cli.serve import ServeContext, _ServeHTTPServer
+from plaid.cli.serve import ServeContext, _ServeHTTPServer, _stop_process
 
 logger = logging.getLogger(__name__)
 _PARAVIEW_PORTS = range(8081, 8091)
@@ -75,7 +75,10 @@ def _close_sessions() -> None:
     with _sessions_lock:
         sessions = list(_sessions)
     for session in sessions:
-        session.process.terminate()
+        try:
+            _stop_process(session.process)
+        except Exception:  # the other sessions must be closed too
+            logger.exception("Failed to stop ParaView")
         session.close()
 
 
@@ -128,7 +131,9 @@ def open_dataset_in_paraview(dataset_path: Path) -> ParaViewSession:
         # Bind and serve before launching: the plugin can connect immediately.
         server_thread.start()
         process = run_paraview_with_plugin_client_server(
-            port=server.server_port, options={"tree_name": path.name}
+            port=server.server_port,
+            options={"tree_name": path.name},
+            process_group=0,  # to also stop a ParaView started by a script
         )
         session = ParaViewSession(server, process, server_thread)
         session.start()

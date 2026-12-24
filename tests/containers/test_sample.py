@@ -2,6 +2,7 @@
 
 import copy
 import logging
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -382,6 +383,27 @@ class Test_Sample:
         assert [loaded.get_global("g", time) for time in loaded.data] == [1.0] * 3
         for time, expected in before.items():
             assert compare_cgns_trees(expected, sample.data[time])
+
+    def test_save_refuses_a_base_with_several_times(self, sample, tmp_path):
+        """A file has one time: the others would be lost."""
+        sample.init_base(2, 2, "Fluid", time=0.0)
+        CGU.getNodeByPath(sample.get_tree(0.0), "/CGNSTree/Fluid/Time/TimeValues")[
+            1
+        ] = np.array([0.0, 1.0, 2.0])
+        with pytest.raises(ValueError, match="'Fluid' has 3 time values"):
+            sample.save_to_dir(tmp_path / "sample")
+        assert not (tmp_path / "sample").exists()
+
+    def test_load_warns_about_files_with_the_same_time(self, sample, tmp_path, caplog):
+        """Older versions could write them: only the last one is kept."""
+        for time in (0.0, 1.0):
+            sample.add_global("g", time, time=time)
+        sample.save_to_dir(tmp_path / "sample")
+        assert not caplog.records
+        meshes = tmp_path / "sample" / "meshes"
+        shutil.copy(meshes / "mesh_000000001.cgns", meshes / "mesh_000000000.cgns")
+        assert Sample.load_from_dir(tmp_path / "sample").get_all_time_values() == [1.0]
+        assert "mesh_000000001.cgns has the same time (1.0)" in caplog.text
 
     def test_save_refuses_two_zones_with_the_same_name(self, sample, tmp_path):
         sample.init_base(2, 2, "Fluid")

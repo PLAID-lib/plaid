@@ -316,7 +316,7 @@ def register_features(
                 available_globals_paths["paths"] = dataset_service.list_globals_paths(
                     state.dataset_id
                 )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - keep the previous lists
             logger.warning("Failed to list features: %s", exc)
         # Expand the user's high-level pick (a base name and/or the
         # ``Globals`` switch) into the concrete PLAID feature paths

@@ -182,7 +182,8 @@ PLAID plugin connected to a loopback-only `plaid-serve` data API. The viewer
 chooses the first available API port from **8081–8090**, keeping it close to the
 default viewer port (8080), and keeps the server running until that ParaView
 instance exits. Stopping the viewer also closes this ParaView, so save your work
-first. If the viewer is killed (`kill -9`), ParaView stays open without its data
+first. On Windows, only the program named by `PARAVIEW_EXEC` is closed: use the
+ParaView executable, not a script. If the viewer is killed (`kill -9`), ParaView stays open without its data
 API, and the next viewer removes the temporary files that were left. If all ports in this range are in use
 or denied, the launch reports an error instead of using a high-numbered port.
 Your firewall must allow the selected API port. ParaView must be installed

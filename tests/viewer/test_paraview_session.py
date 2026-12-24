@@ -22,7 +22,7 @@ def test_open_dataset_serves_selected_path_on_actual_port(
     dataset.mkdir()
     launched: list[tuple[int, dict[str, str]]] = []
 
-    def launch(port: int, options: dict[str, str]) -> Popen[bytes]:
+    def launch(port: int, options: dict[str, str], **_: object) -> Popen[bytes]:
         """Capture the API port and source options passed to ParaView.
 
         Args:
@@ -64,7 +64,7 @@ def test_launch_failure_releases_port(
     dataset = tmp_path / "selected"
     dataset.mkdir()
 
-    def fail(port: int, options: dict[str, str]) -> None:
+    def fail(port: int, options: dict[str, str], **_: object) -> None:
         """Raise when ParaView cannot be started.
 
         Args:
@@ -122,7 +122,7 @@ def test_session_closes_after_paraview_exits(
     monkeypatch.setattr(
         paraview_session,
         "run_paraview_with_plugin_client_server",
-        lambda port, options: process,  # noqa: ARG005 - launcher keywords
+        lambda **_: process,
     )
     session = paraview_session.open_dataset_in_paraview(dataset)
     try:
@@ -148,7 +148,7 @@ def test_session_logs_a_failed_paraview(
     monkeypatch.setattr(
         paraview_session,
         "run_paraview_with_plugin_client_server",
-        lambda port, options: process,  # noqa: ARG005 - launcher keywords
+        lambda **_: process,
     )
     session = paraview_session.open_dataset_in_paraview(tmp_path)
     session._wait_for_paraview()
@@ -220,7 +220,7 @@ def test_port_is_released_when_paraview_exits(
     monkeypatch.setattr(
         paraview_session,
         "run_paraview_with_plugin_client_server",
-        lambda port, options: process,  # noqa: ARG005 - launcher keywords
+        lambda **_: process,
     )
     # A random port: tests running in parallel cannot take it once released.
     monkeypatch.setattr(paraview_session, "_PARAVIEW_PORTS", (0,))
