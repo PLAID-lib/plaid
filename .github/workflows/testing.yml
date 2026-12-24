@@ -20,6 +20,7 @@ jobs:
   changes:
     name: Detect code changes
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
     steps:
@@ -43,6 +44,8 @@ jobs:
   test:
     name: Run Tests and Examples (${{ matrix.os }} / py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
+    # About 4 minutes on Linux and 13 on Windows; waiting for a runner does not count.
+    timeout-minutes: 40
     needs: changes
     if: needs.changes.outputs.code == 'true'
     strategy:
@@ -165,6 +168,7 @@ jobs:
     needs: [changes, test]
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Check the results
         env:

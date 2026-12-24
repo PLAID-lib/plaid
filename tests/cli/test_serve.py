@@ -11,6 +11,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Generator
 from contextlib import contextmanager
 from http.client import HTTPConnection, HTTPResponse
@@ -569,8 +570,12 @@ def test_post_problem_definition_rejects_dataset_without_definition(tmp_path, na
         (b"\xff", None, "utf-8"),
     ],
 )
-def test_post_rejects_unusable_bodies(tmp_path, body, content_length, message):
+def test_post_rejects_unusable_bodies(
+    monkeypatch, tmp_path, body, content_length, message
+):
     """Oversized and malformed bodies are client errors."""
+    # A body that is wrongly read never comes: fail quickly instead of waiting.
+    monkeypatch.setattr(serve._Handler, "timeout", 2)
     status, payload = _post_without_network(
         ServeContext(default_dataset_uri=str(tmp_path)),
         "/infos",
@@ -580,6 +585,61 @@ def test_post_rejects_unusable_bodies(tmp_path, body, content_length, message):
 
     assert status == 400
     assert message in payload["error"]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [
+        b"",
+        b"POST /infos HTTP/1.1\r\nHost: localhost\r\n",
+        b"POST /infos HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\n{",
+    ],
+    ids=["nothing", "headers", "body"],
+)
+def test_stalled_requests_are_closed(monkeypatch, sent):
+    """A client that stops sending its request does not keep a thread."""
+    assert serve._Handler.timeout == 30
+    monkeypatch.setattr(serve._Handler, "timeout", 0.3)
+    client, server_side = socket.socketpair()
+    with client, server_side:
+        client.sendall(sent)
+        server = SimpleNamespace(context=ServeContext(), allowed_hosts={"localhost"})
+        handler = threading.Thread(
+            target=serve._Handler, args=(server_side, ("test", 0), server), daemon=True
+        )
+        handler.start()
+        handler.join(timeout=10)
+        assert not handler.is_alive()
+
+
+@pytest.mark.parametrize("reads", [True, False])
+def test_only_clients_that_stop_reading_are_cut(monkeypatch, reads):
+    """A slow client gets its whole reply, even if it takes longer than the limit."""
+    monkeypatch.setattr(serve._Handler, "timeout", 1)
+    infos = {"text": "x" * 6_000_000}
+    monkeypatch.setattr(ServeContext, "get_infos", staticmethod(lambda _uri: infos))
+    monkeypatch.setattr(ServeContext, "resolve_dataset_uri", lambda *_args: "data")
+    client, server_side = socket.socketpair()
+    with client, server_side:
+        client.settimeout(10)
+        client.sendall(b"POST /infos HTTP/1.0\r\nHost: localhost\r\n\r\n")
+        server = SimpleNamespace(context=ServeContext(), allowed_hosts={"localhost"})
+        handler = threading.Thread(
+            target=serve._Handler, args=(server_side, ("test", 0), server), daemon=True
+        )
+        start = time.monotonic()
+        handler.start()
+        received = b""
+        while reads and len(received) < 6_000_000:
+            received += client.recv(200_000)
+            time.sleep(0.05)
+        handler.join(timeout=10)
+        assert not handler.is_alive()
+        assert time.monotonic() - start > 1
+        if reads:
+            while len(received.partition(b"\r\n\r\n")[2]) < len(json.dumps(infos)):
+                received += client.recv(200_000)
+            assert json.loads(received.partition(b"\r\n\r\n")[2]) == infos
 
 
 def test_internal_errors_do_not_expose_details(monkeypatch, tmp_path):

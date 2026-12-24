@@ -47,6 +47,7 @@ PROCESS_UNSUPPORTED_PAYLOAD: dict[str, object] = {
     "error": "Endpoint /process is not supported by PLAID serve"
 }
 MAX_REQUEST_BYTES = 1024 * 1024
+WRITE_CHUNK_BYTES = 64 * 1024
 MAX_SAMPLE_IDS = 100
 # Same message for every cause, so that clients cannot probe the file system.
 DATASET_UNAVAILABLE = "Dataset is not available"
@@ -493,6 +494,9 @@ class ServeContext:
 class _Handler(BaseHTTPRequestHandler):
     """HTTP handler for PLAID dataset requests."""
 
+    # Seconds without any progress of a read or write before closing the connection.
+    timeout = 30
+
     def parse_request(self) -> bool:
         """Parse the request and check its host and origin, for every route and method.
 
@@ -533,7 +537,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        # The time limit covers a whole write: small ones only stop stalled clients.
+        for start in range(0, len(body), WRITE_CHUNK_BYTES):
+            self.wfile.write(body[start : start + WRITE_CHUNK_BYTES])
 
     def do_GET(self) -> None:
         """Handle GET serve API discovery requests."""
@@ -613,6 +619,8 @@ class _Handler(BaseHTTPRequestHandler):
 
         except ValueError as exc:
             self._send_json({"error": str(exc)}, status=HTTPStatus.BAD_REQUEST)
+        except TimeoutError:
+            raise  # The base class logs it and closes the connection.
         except Exception:
             log.exception("Serve API request failed")
             self._send_json(
