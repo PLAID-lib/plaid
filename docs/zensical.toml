@@ -46,7 +46,6 @@ nav = [
       { "Dataset" = "concepts/dataset.md" },
       { "Default values" = "concepts/defaults.md" },
       { "Disk format" = "concepts/disk_format.md" },
-      { "Datasets from older versions" = "concepts/damaged_datasets.md" },
     ] },
     { "Examples and tutorials" = [
       { "Overview" = "examples_tutorials.md" },
