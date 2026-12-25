@@ -8,6 +8,7 @@ import os
 import socket
 import subprocess
 import sys
+import threading
 import warnings
 from pathlib import Path
 from subprocess import Popen
@@ -112,6 +113,111 @@ def test_windows_paraview_arguments_quote_spaces_and_quotes():
         == r'"Z:\Program Files\\"'
     )
     assert paraview_plugin._quote_windows_argument("--script") == "--script"
+    assert paraview_plugin._quote_windows_argument('a"b') == r'"a\"b"'
+    assert paraview_plugin._quote_windows_argument(r"a\"b") == r'"a\\\"b"'
+
+
+class _FakePipeStream:
+    """In-memory pipe stream implementing the launcher stream protocol."""
+
+    def __init__(self, readline):
+        self._readline = readline
+
+    def read(self) -> str:
+        """Read the remaining text."""
+        return ""
+
+    def readline(self) -> str:
+        """Read the next line from the configured callback."""
+        return self._readline()
+
+    def close(self) -> None:
+        """Close the stream."""
+
+
+def test_read_line_with_timeout_reads_stream_without_fileno():
+    """An in-memory stream without fileno is read in a worker thread."""
+    stream = _FakePipeStream(lambda: "memory line\n")
+
+    assert paraview_plugin._read_line_with_timeout(stream, 1.0) == "memory line\n"
+
+
+def test_read_line_with_timeout_falls_back_when_selector_rejects_fd():
+    """A stream whose descriptor cannot be polled is read in a thread."""
+
+    class InvalidDescriptorStream(_FakePipeStream):
+        """Report an invalid descriptor while still providing text lines."""
+
+        def fileno(self) -> int:
+            return -1
+
+    stream = InvalidDescriptorStream(lambda: "fallback line\n")
+
+    assert paraview_plugin._read_line_with_timeout(stream, 1.0) == "fallback line\n"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="WSL launches read POSIX pipes")
+def test_read_line_with_timeout_reads_until_eof_without_newline():
+    """A final line without newline is assembled across pipe reads."""
+
+    class PipeStream(_FakePipeStream):
+        """Expose a real pipe descriptor to the selector."""
+
+        def __init__(self, fd):
+            super().__init__(lambda: "")
+            self._fd = fd
+
+        def fileno(self) -> int:
+            return self._fd
+
+    read_fd, write_fd = os.pipe()
+    try:
+        os.write(write_fd, b"partial")
+        os.close(write_fd)
+        write_fd = -1
+        stream = PipeStream(read_fd)
+        assert paraview_plugin._read_line_with_timeout(stream, 1.0) == "partial"
+    finally:
+        if write_fd != -1:
+            os.close(write_fd)
+        os.close(read_fd)
+
+
+@pytest.mark.parametrize("error_type", [OSError, ValueError])
+def test_read_line_with_timeout_propagates_thread_read_error(error_type):
+    """Errors raised by a background reader are re-raised to the caller."""
+
+    def fail() -> str:
+        raise error_type("broken pipe")
+
+    with pytest.raises(error_type, match="broken pipe"):
+        paraview_plugin._read_line_with_timeout(_FakePipeStream(fail), 1.0)
+
+
+def test_read_line_with_timeout_raises_when_reader_blocks():
+    """A stream that blocks longer than the timeout raises TimeoutError."""
+    release = threading.Event()
+
+    class BlockingStream(_FakePipeStream):
+        """Block until the test releases the background reader."""
+
+        def readline(self) -> str:
+            release.wait(timeout=5)
+            return "too late\n"
+
+    try:
+        with pytest.raises(TimeoutError, match="Timed out"):
+            paraview_plugin._read_line_with_timeout(BlockingStream(None), 0.01)
+    finally:
+        release.set()
+
+
+def test_windows_paraview_process_poll_delegates_to_launcher():
+    """Polling the wrapper reports the PowerShell waiter status."""
+    launcher = SimpleNamespace(returncode=7, poll=lambda: 7)
+    process = paraview_plugin._WindowsParaViewProcess(launcher, 4242, "123456789")
+
+    assert process.poll() == 7
 
 
 def test_wsl_windows_paraview_uses_real_windows_pid(monkeypatch, tmp_path):

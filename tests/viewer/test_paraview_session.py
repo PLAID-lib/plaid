@@ -165,6 +165,61 @@ def test_session_construction_failure_stops_process_and_releases_server(
         released.bind(("127.0.0.1", port))
 
 
+def test_session_failure_logs_process_stop_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A failed process stop is logged while the API server is still released."""
+    dataset = tmp_path / "selected"
+    dataset.mkdir()
+    port = 0
+
+    class Process:
+        uses_process_group = False
+        pid = 4242
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            pass
+
+        def wait(self, timeout: float | None = None) -> int:
+            del timeout
+            return 0
+
+        def kill(self) -> None:
+            pass
+
+    class FailingSession:
+        def __init__(self, server: object, _process: object, _thread: object) -> None:
+            nonlocal port
+            port = server.server_port
+            raise RuntimeError("session failed")
+
+    def fail_stop(process: object) -> None:
+        assert isinstance(process, Process)
+        raise OSError("cannot stop")
+
+    monkeypatch.setattr(
+        paraview_session,
+        "run_paraview_with_plugin_client_server",
+        lambda **_: Process(),
+    )
+    monkeypatch.setattr(paraview_session, "ParaViewSession", FailingSession)
+    monkeypatch.setattr(paraview_session, "_PARAVIEW_PORTS", (0,))
+    monkeypatch.setattr(paraview_session, "_stop_process", fail_stop)
+
+    with pytest.raises(RuntimeError, match="session failed"):
+        paraview_session.open_dataset_in_paraview(dataset)
+
+    assert "Failed to stop ParaView after session failure" in caplog.text
+    with socket.socket() as released:
+        released.bind(("127.0.0.1", port))
+
+
 def test_missing_dataset_is_rejected(tmp_path: Path) -> None:
     with pytest.raises(FileNotFoundError):
         paraview_session.open_dataset_in_paraview(tmp_path / "missing")
