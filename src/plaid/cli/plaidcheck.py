@@ -411,6 +411,7 @@ def _check_problem_definition_sample_features(
     converter: Any,
     features: list[str],
     report: CheckReport,
+    optional_features: set[str] | None = None,
 ) -> None:
     """Instantiate and validate one problem-definition sample view.
 
@@ -433,8 +434,12 @@ def _check_problem_definition_sample_features(
         converter: Storage converter exposing ``to_plaid``.
         features: Feature paths to request and validate.
         report: Report updated with detected errors/warnings.
+        optional_features: Feature paths that may be absent from the sample,
+            such as outputs hidden from a test split. Present values are still
+            validated normally.
     """
     location = f"problem_definitions/{pb_name}/{split_dict_name}/{split_name}[{idx}]"
+    optional = optional_features or set()
     try:
         sample = converter.to_plaid(dataset, idx, features=features)
     except Exception as exc:
@@ -456,6 +461,8 @@ def _check_problem_definition_sample_features(
                     sample.get_feature_by_path(feature, time=time) is None
                     for time in times
                 ):
+                    if feature in optional:
+                        continue
                     issue = "feature value is None"
         except Exception as exc:
             issue = str(exc)
@@ -479,9 +486,26 @@ def _check_problem_definition_first_sample_feature_keys(
     input_features: list[str],
     output_features: list[str],
     report: CheckReport,
+    optional_features: set[str] | None = None,
 ) -> None:
-    """Validate problem-definition feature keys on one representative sample."""
+    """Validate problem-definition feature keys on one representative sample.
+
+    Args:
+        pb_name: Problem-definition name.
+        split_dict_name: ``train_split`` or ``test_split``.
+        split_name: Dataset split name.
+        idx: Sample index.
+        dataset: Backend dataset object.
+        converter: Storage converter exposing ``to_plaid``.
+        input_features: Input feature paths.
+        output_features: Output feature paths.
+        report: Report updated with detected errors/warnings.
+        optional_features: Feature paths that may be absent from the sample,
+            such as outputs hidden from a test split. Present values are still
+            validated normally.
+    """
     location = f"problem_definitions/{pb_name}/{split_dict_name}/{split_name}[{idx}]"
+    optional = optional_features or set()
     try:
         sample = converter.to_plaid(dataset, idx)
     except Exception as exc:
@@ -516,7 +540,7 @@ def _check_problem_definition_first_sample_feature_keys(
                     str(exc),
                 )
                 continue
-            if not has_value:
+            if not has_value and feature not in optional:
                 report.add(
                     "error",
                     f"PB_DEF_{kind}_FEATURE_NOT_IN_SAMPLE",
@@ -1015,6 +1039,13 @@ def check_dataset(
                         )
                         continue
 
+                    # Outputs may be intentionally absent from samples declared
+                    # in test_split. They are still validated when present.
+                    optional_features = (
+                        set(pb_def.output_features)
+                        if split_dict_name == "test_split"
+                        else set()
+                    )
                     if ids_list:
                         _check_problem_definition_first_sample_feature_keys(
                             pb_name=pb_name,
@@ -1026,14 +1057,12 @@ def check_dataset(
                             input_features=list(pb_def.input_features),
                             output_features=list(pb_def.output_features),
                             report=report,
+                            optional_features=optional_features,
                         )
 
-                    if split_dict_name == "train_split":
-                        features = list(pb_def.input_features) + list(
-                            pb_def.output_features
-                        )
-                    else:
-                        features = list(pb_def.input_features)
+                    features = list(pb_def.input_features) + list(
+                        pb_def.output_features
+                    )
 
                     for idx in _progress(
                         ids_list,
@@ -1050,6 +1079,7 @@ def check_dataset(
                             converter=converterdict[split_name],
                             features=features,
                             report=report,
+                            optional_features=optional_features,
                         )
 
     return report

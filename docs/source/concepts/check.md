@@ -17,7 +17,10 @@ It checks:
 - globals whose number of dimensions changes between samples (their sizes may vary);
 - duplicated samples;
 - optional `problem_definitions/` feature names, splits and indices, and samples without
-  a feature of the problem.
+  a feature of the problem: input features must be present in `train_split` and
+  `test_split`, output features must be present in `train_split`, and output features
+  declared in `test_split` may be intentionally missing; outputs present in a test split
+  are still validated.
 
 ## Basic usage
 
@@ -65,6 +68,12 @@ strict mode.
     - For CGNS datasets, only `infos.yaml` and `data/` are required at the root.
     - For other backends, metadata files and `constants/` are checked as well.
     - Without `--problem-definition`, all discovered problem definitions are checked.
+    - Train and test roles come from each problem definition's `train_split` and
+      `test_split` declarations, not from split names. A split or sample may belong to
+      several problem definitions and is checked according to each declaration.
+    - Missing output features in samples declared in `test_split` are accepted, including
+      with `--strict`, so public benchmarks can hide their test outputs. Input features
+      and any output features present on a test split remain checked.
     - An invalid global or coordinate that keeps the same value over time is reported
       once, with all its times.
     - `TRANSPOSED_ZONE` only recognizes a transposed zone size. Fields or coordinates

@@ -419,6 +419,10 @@ class _FakeSampleWithFeatureFailure:
             raise RuntimeError(f"cannot read {path}")
         return self._values[path]
 
+    def get_all_time_values(self) -> list[float]:
+        """Return one time value."""
+        return [0.0]
+
 
 class _StrictFakeSampleForCheck(_FakeSampleForCheck):
     """Fake checker sample that raises for unknown problem-definition features."""
@@ -542,6 +546,60 @@ def test_check_problem_definition_first_sample_feature_keys_reports_errors() -> 
         msg.code == "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE"
         for msg in report_features.messages
     )
+
+    report_optional = CheckReport(messages=[])
+    _check_problem_definition_first_sample_feature_keys(
+        pb_name="pb",
+        split_dict_name="test_split",
+        split_name="test",
+        idx=0,
+        dataset=_FakeDataset(1),
+        converter=_FakeConverter(
+            [
+                _FakeSampleForCheck(
+                    features={"Input": np.array([1.0]), "MissingOutput": None}
+                )
+            ]
+        ),
+        input_features=["Input"],
+        output_features=["MissingOutput"],
+        report=report_optional,
+        optional_features={"MissingOutput"},
+    )
+    assert report_optional.messages == []
+
+
+def test_check_problem_definition_sample_accepts_absent_optional_features() -> None:
+    """Absent optional features are skipped while present ones are still read."""
+    report = CheckReport(messages=[])
+    sample = _FakeSampleWithFeatureFailure(
+        values={"Input": np.array([1.0]), "MissingOutput": None},
+        failing_features={"BrokenOutput"},
+    )
+    converter = _FakeConverter([sample])
+
+    _check_problem_definition_sample_features(
+        pb_name="pb",
+        split_dict_name="test_split",
+        split_name="test",
+        idx=0,
+        dataset=_FakeDataset(1),
+        converter=converter,
+        features=["Input", "MissingOutput", "BrokenOutput"],
+        report=report,
+        optional_features={"MissingOutput", "BrokenOutput"},
+    )
+
+    assert [
+        (msg.code, msg.location)
+        for msg in report.messages
+        if msg.code == "PB_DEF_FEATURE_READ_ERROR"
+    ] == [
+        (
+            "PB_DEF_FEATURE_READ_ERROR",
+            "problem_definitions/pb/test_split/test[0] BrokenOutput",
+        )
+    ]
 
 
 def test_is_branch_without_data_false_variants(monkeypatch) -> None:
@@ -1016,7 +1074,7 @@ def test_check_dataset_problem_definition_instantiates_filtered_features(
         request for request in train_extra_converter.feature_requests if request
     ] == [["Input", "Output"]]
     assert [request for request in test_converter.feature_requests if request] == [
-        ["Input"]
+        ["Input", "Output"]
     ]
     # The pb-def loop no longer re-checks numeric content; it only verifies that
     # the requested feature subset can be converted and read back.
@@ -1087,6 +1145,200 @@ def test_check_dataset_problem_definition_checks_first_sample_feature_keys(
         msg.code == "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE" for msg in report.messages
     )
     assert any("feature value is None" in msg.message for msg in report.messages)
+
+
+class _FakeProblemDefinition:
+    """Minimal problem definition driven by test cases."""
+
+    def __init__(self, train_split, test_split) -> None:
+        self.input_features = ["Input"]
+        self.output_features = ["Output"]
+        self.train_split = train_split
+        self.test_split = test_split
+
+
+def _fake_problem_check(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    splits: dict[str, Any],
+    splits_features: dict[str, dict[str, Any]],
+    pb_defs: dict[str, Any],
+) -> CheckReport:
+    """Run the checker on fake splits and problem definitions."""
+    dataset = _make_minimal_layout(tmp_path)
+    (dataset / "problem_definitions").mkdir()
+    monkeypatch.setattr(
+        plaidcheck, "load_infos_from_disk", lambda _: _infos(dict.fromkeys(splits, 1))
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_metadata_from_disk",
+        lambda _: (
+            {split: {} for split in splits},
+            {"Input": {}, "Output": {}},
+            {split: {} for split in splits},
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "init_from_disk",
+        lambda _: (
+            {split: _FakeDataset(1) for split in splits},
+            {
+                split: _FakeConverter(
+                    [_FakeSampleForCheck(features=features, checksum=split)]
+                )
+                for split, features in splits_features.items()
+            },
+        ),
+    )
+    monkeypatch.setattr(plaidcheck, "compute_checksum", lambda sample: sample._checksum)
+    monkeypatch.setattr(
+        plaidcheck, "load_problem_definitions_from_disk", lambda _: pb_defs
+    )
+    return check_dataset(dataset, show_progress=False)
+
+
+def test_check_dataset_split_roles_follow_declarations(tmp_path, monkeypatch) -> None:
+    """Declared train/test roles, not split names, decide if outputs are required."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"train": None, "test": None},
+        splits_features={
+            "train": {"Input": np.array([2.0]), "Output": None},
+            "test": {"Input": np.array([1.0]), "Output": None},
+        },
+        pb_defs={
+            "pb": _FakeProblemDefinition(
+                train_split={"test": "all"}, test_split={"train": "all"}
+            )
+        },
+    )
+
+    output_errors = [msg for msg in report.messages if "Output" in msg.location]
+    assert {msg.location for msg in output_errors} == {
+        "problem_definitions/pb/train_split/test[0] Output"
+    }
+    assert {msg.code for msg in output_errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+
+
+def test_check_dataset_requires_inputs_on_test_split(tmp_path, monkeypatch) -> None:
+    """Inputs stay mandatory for samples declared in test_split."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"holdout": None},
+        splits_features={
+            "holdout": {"Input": None, "Output": None},
+        },
+        pb_defs={
+            "pb": _FakeProblemDefinition(train_split={}, test_split={"holdout": "all"})
+        },
+    )
+
+    input_errors = [msg for msg in report.messages if "Input" in msg.location]
+    assert {msg.location for msg in input_errors} == {
+        "problem_definitions/pb/test_split/holdout[0] Input"
+    }
+    assert {msg.code for msg in input_errors} == {
+        "PB_DEF_INPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+    assert not any("Output" in msg.location for msg in report.messages)
+
+
+def test_check_dataset_test_outputs_validated_when_present(
+    tmp_path, monkeypatch
+) -> None:
+    """Present test outputs still report read errors."""
+
+    class _ReadFailSample(_FakeSampleForCheck):
+        def get_feature_by_path(
+            self,
+            path: str,
+            time: float | None = None,  # noqa: ARG002
+        ) -> Any:
+            if path == "Output":
+                raise RuntimeError("cannot read Output")
+            if path in self._features:
+                return self._features[path]
+            return self._global_value
+
+    dataset = _make_minimal_layout(tmp_path)
+    (dataset / "problem_definitions").mkdir()
+    sample = _ReadFailSample(
+        features={"Input": np.array([1.0]), "Output": np.array([2.0])}
+    )
+    monkeypatch.setattr(
+        plaidcheck, "load_infos_from_disk", lambda _: _infos({"holdout": 1})
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_metadata_from_disk",
+        lambda _: ({"holdout": {}}, {"Input": {}, "Output": {}}, {"holdout": {}}, None),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "init_from_disk",
+        lambda _: ({"holdout": _FakeDataset(1)}, {"holdout": _FakeConverter([sample])}),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_problem_definitions_from_disk",
+        lambda _: {
+            "pb": _FakeProblemDefinition(train_split={}, test_split={"holdout": "all"})
+        },
+    )
+    monkeypatch.setattr(plaidcheck, "compute_checksum", lambda _: "checksum")
+
+    report = check_dataset(dataset, show_progress=False)
+
+    output_errors = [msg for msg in report.messages if msg.code.startswith("PB_DEF_")]
+    assert {msg.code for msg in output_errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+    assert all(" Output" in msg.location for msg in output_errors)
+
+
+def test_check_dataset_sample_shared_by_problem_definitions(
+    tmp_path, monkeypatch
+) -> None:
+    """A sample tested by one definition is still trained by another."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"shared": None},
+        splits_features={"shared": {"Input": np.array([1.0]), "Output": None}},
+        pb_defs={
+            "pb_test": _FakeProblemDefinition(
+                train_split={}, test_split={"shared": "all"}
+            ),
+            "pb_train": _FakeProblemDefinition(
+                train_split={"shared": "all"}, test_split={}
+            ),
+        },
+    )
+
+    assert not any(
+        "problem_definitions/pb_test" in msg.location for msg in report.messages
+    )
+    errors = [
+        msg for msg in report.messages if "problem_definitions/pb_train" in msg.location
+    ]
+    assert {msg.location for msg in errors} == {
+        "problem_definitions/pb_train/train_split/shared[0] Output"
+    }
+    assert {msg.code for msg in errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
 
 
 def test_check_dataset_filters_problem_definitions(tmp_path: Path, monkeypatch) -> None:
@@ -1519,6 +1771,70 @@ def test_check_dataset_reports_problem_feature_absent_from_a_sample(
             f"problem_definitions/problem/train_split/train[2] Global/{name}",
         )
     ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_accepts_missing_test_outputs_in_strict_mode(
+    tmp_path, backend, capsys
+) -> None:
+    """Hidden test outputs pass --strict on every backend."""
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"fit": "all"},
+        test_split={"holdout": "all"},
+    )
+
+    def sample_constructor(identifier: tuple[str, int]) -> Sample:
+        split, index = identifier
+        sample = Sample()
+        sample.add_global("x", 1.0 + index)
+        if split == "fit":
+            sample.add_global("y", 2.0 + index)
+        return sample
+
+    path = tmp_path / "dataset"
+    save_to_disk(
+        path,
+        sample_constructor,
+        {
+            "fit": [("fit", i) for i in range(2)],
+            "holdout": [("holdout", i) for i in range(2)],
+        },
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    assert main([str(path), "--strict"]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_validates_present_test_outputs(tmp_path, backend) -> None:
+    """Present test outputs are still checked for invalid values."""
+    samples = _problem_samples(3)
+    samples[0].add_global("y", np.nan, time=0.0)
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"train": "all"},
+        test_split={"test": "all"},
+    )
+    path = tmp_path / "dataset"
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": [0, 1], "test": [0]},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    messages = check_dataset(path, show_progress=False).messages
+    assert any(
+        msg.code == "INVALID_DATA_VALUE A" and msg.location == "test[0][0.0] global/y"
+        for msg in messages
+    )
+    assert not any(msg.code.startswith("PB_DEF_") for msg in messages)
 
 
 @pytest.mark.parametrize("backend", _BACKENDS)

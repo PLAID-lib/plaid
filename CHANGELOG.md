@@ -70,6 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- (plaid-check) accept deliberately missing output features in samples declared in `test_split` (for example public benchmarks that hide their test outputs), including with `--strict`; input features remain required on both splits and output features present on a test split are still validated. Train/test roles follow the `train_split`/`test_split` declarations rather than split names.
 - (dataset-viewer) selecting a stream no longer consumes its first sample before "Next", and changing split or dataset with a base selected no longer reloads the samples twice.
 - (dataset-viewer) fix the extraction and CSV export of Globals with non-ASCII text.
 - (dataset-viewer) the camera is framed again when the dataset changes, and 3D meshes are no longer cut.
