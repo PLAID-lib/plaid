@@ -39,7 +39,7 @@ def scalar_value(value: object) -> float | None:
 def _text_value(array: np.ndarray) -> str | None:
     """Decode CGNS character arrays, or return ``None`` for other values."""
     if array.dtype.kind == "S" and array.dtype.itemsize == 1:
-        return array.tobytes().decode("ascii")
+        return array.tobytes().decode("utf-8", "replace")
     if array.dtype.kind == "U" and array.dtype.itemsize == np.dtype("U1").itemsize:
         return "".join(array.reshape(-1).tolist())
     return None
@@ -261,7 +261,9 @@ def prepare_globals(records: RawGlobals) -> PreparedGlobals:
             labels.update(expanded)
             present = ~np.isnan(matrix).all(axis=0)
             names.update(
-                component for component, keep in zip(expanded, present) if keep
+                component
+                for component, keep in zip(expanded, present, strict=True)
+                if keep
             )
         labels.update(columns.objects)
         texts.update(columns.objects)
@@ -330,7 +332,7 @@ def _arrow_block(
     Returns:
         A ``pyarrow.Table`` with ``split``, ``sample_id`` and ``columns``.
     """
-    import pyarrow as pa  # noqa: PLC0415
+    import pyarrow as pa
 
     split_columns = prepared.splits[split]
     rows = np.asarray(indices, dtype=np.int64)
@@ -380,10 +382,10 @@ def iter_globals_csv(
     Yields:
         CSV bytes: a UTF-8 BOM and header, then blocks of rows.
     """
-    import csv  # noqa: PLC0415
-    import io  # noqa: PLC0415
+    import csv
+    import io
 
-    import pyarrow.csv as pa_csv  # noqa: PLC0415
+    import pyarrow.csv as pa_csv
 
     prepared = _prepared(records)
     columns = prepared.label_names if columns is None else columns
@@ -418,7 +420,7 @@ def globals_dataframe(
     Returns:
         A pandas DataFrame with split, sample_id and expanded Global columns.
     """
-    import pandas as pd  # noqa: PLC0415
+    import pandas as pd
 
     prepared = _prepared(records)
     columns = prepared.label_names if columns is None else columns
@@ -478,7 +480,7 @@ def _parallel_values(
         Values normalized to 0–1, with ``None`` for unavailable axes.
     """
     scaled = []
-    for number, bounds in zip(numbers, ranges):
+    for number, bounds in zip(numbers, ranges, strict=True):
         if number is None or bounds is None:
             scaled.append(None)
         elif bounds[1] > bounds[0]:
@@ -589,7 +591,7 @@ def build_globals_figure(
                 "values": values[:, axis].tolist(),
                 "range": list(axis_range) if axis_range is not None else None,
             }
-            for axis, (field, axis_range) in enumerate(zip(fields, ranges))
+            for axis, (field, axis_range) in enumerate(zip(fields, ranges, strict=True))
         ]
         colors = [
             qualitative.Plotly[i % len(qualitative.Plotly)]

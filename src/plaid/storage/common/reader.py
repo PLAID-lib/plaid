@@ -6,10 +6,9 @@ and other auxiliary files from disk or downloading them from Hugging Face Hub.
 
 import json
 import logging
-import shutil
 import tempfile
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import numpy as np
 import yaml
@@ -17,6 +16,7 @@ from huggingface_hub import hf_hub_download, snapshot_download
 
 from ...infos import Infos
 from ...problem_definition import ProblemDefinition
+from .bridge import decode_strings
 
 logger = logging.getLogger(__name__)
 
@@ -41,7 +41,7 @@ def _materialize_memmaps(
 # ------------------------------------------------------
 
 
-def load_infos_from_disk(path: Union[str, Path]) -> Infos:
+def load_infos_from_disk(path: str | Path) -> Infos:
     """Load dataset information from a YAML file stored on disk.
 
     Args:
@@ -49,12 +49,24 @@ def load_infos_from_disk(path: Union[str, Path]) -> Infos:
 
     Returns:
         Infos: Validated dataset infos object.
+
+    Raises:
+        FileNotFoundError: If the directory or its ``infos.yaml`` is missing. This file is
+            written last, so this is the case of a dataset whose writing was interrupted.
     """
-    return Infos.from_path(Path(path) / "infos.yaml")
+    path = Path(path)
+    if not path.is_dir():
+        raise FileNotFoundError(f"No PLAID dataset in {path}: it is not a directory.")
+    if not (path / "infos.yaml").exists():
+        raise FileNotFoundError(
+            f"{path} has no infos.yaml: it is not a PLAID dataset, or it is incomplete "
+            "because its writing or download was interrupted and must be done again."
+        )
+    return Infos.from_path(path / "infos.yaml")
 
 
 def load_problem_definitions_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> dict[str, ProblemDefinition] | None:
     """Load ProblemDefinitions from a local dataset directory.
 
@@ -99,10 +111,11 @@ def load_problem_definitions_from_disk(
                     ) from exc
                 pb_defs[p.stem] = pb_def
         return pb_defs
+    return None
 
 
 def load_constants_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """Load constant features stored under a dataset's "constants" directory.
 
@@ -119,8 +132,8 @@ def load_constants_from_disk(
         tuple: A 2-tuple ``(flat_cst, constant_schema)`` where ``flat_cst`` and
             ``constant_schema`` are both ``dict[str, dict[str, Any]]``. Numeric
             constants are returned as ``np.memmap`` arrays backed by ``data.mmap``.
-            String constants are returned as one-element numpy arrays of Python
-            strings decoded using ASCII. If a layout entry is ``None``, the
+            String constants are returned as numpy arrays of Python strings
+            decoded using ASCII, one per distinct time block. If a layout entry is ``None``, the
             returned value is ``None``.
 
     Raises:
@@ -134,11 +147,11 @@ def load_constants_from_disk(
     flat_cst = {}
     constant_schema = {}
 
-    for folder, split in zip(folders, splits):
-        with open(folder / "layout.json", "r", encoding="utf-8") as f:
+    for folder, split in zip(folders, splits, strict=True):
+        with open(folder / "layout.json", encoding="utf-8") as f:
             layout = json.load(f)
 
-        with open(folder / "constant_schema.yaml", "r", encoding="utf-8") as f:
+        with open(folder / "constant_schema.yaml", encoding="utf-8") as f:
             constant_schema[split] = yaml.safe_load(f)
 
         flat_cst[split] = {}
@@ -163,11 +176,14 @@ def load_constants_from_disk(
                     f.seek(offset)
                     raw = f.read(nbytes)
 
-                flat_cst[split][key] = np.array([raw.decode("ascii", "strict")])
+                flat_cst[split][key] = decode_strings(raw)
 
             # -----------------
             # NUMERIC CASE
             # -----------------
+            elif 0 in shape:
+                # An empty array cannot be memory-mapped.
+                flat_cst[split][key] = np.empty(shape, dtype=dtype)
             else:
                 flat_cst[split][key] = np.memmap(
                     folder / "data.mmap",
@@ -182,7 +198,7 @@ def load_constants_from_disk(
 
 
 def load_metadata_from_disk(
-    path: Union[str, Path],
+    path: str | Path,
 ) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Load dataset metadata from disk.
 
@@ -201,10 +217,10 @@ def load_metadata_from_disk(
 
     flat_cst, constant_schema = load_constants_from_disk(path)
 
-    with open(path / "variable_schema.yaml", "r", encoding="utf-8") as f:
+    with open(path / "variable_schema.yaml", encoding="utf-8") as f:
         variable_schema = yaml.safe_load(f)
 
-    with open(path / "cgns_types.yaml", "r", encoding="utf-8") as f:
+    with open(path / "cgns_types.yaml", encoding="utf-8") as f:
         cgns_types = yaml.safe_load(f)
 
     return flat_cst, variable_schema, constant_schema, cgns_types
@@ -237,7 +253,7 @@ def load_infos_from_hub(
 
 def load_problem_definitions_from_hub(
     repo_id: str,
-) -> Optional[dict[str, ProblemDefinition]]:  # pragma: no cover
+) -> dict[str, ProblemDefinition] | None:  # pragma: no cover
     """Load ProblemDefinitions from Hugging Face Hub.
 
     Args:
@@ -253,8 +269,7 @@ def load_problem_definitions_from_hub(
             allow_patterns=["problem_definitions/"],
             local_dir=temp_folder,
         )
-        pb_defs = load_problem_definitions_from_disk(temp_folder)
-    return pb_defs
+        return load_problem_definitions_from_disk(temp_folder)
 
 
 def load_metadata_from_hub(
@@ -294,7 +309,7 @@ def load_metadata_from_hub(
         filename="variable_schema.yaml",
         repo_type="dataset",
     )
-    with open(yaml_path, "r", encoding="utf-8") as f:
+    with open(yaml_path, encoding="utf-8") as f:
         variable_schema = yaml.safe_load(f)
 
     # cgns_types
@@ -303,54 +318,7 @@ def load_metadata_from_hub(
         filename="cgns_types.yaml",
         repo_type="dataset",
     )
-    with open(yaml_path, "r", encoding="utf-8") as f:
+    with open(yaml_path, encoding="utf-8") as f:
         cgns_types = yaml.safe_load(f)
 
     return flat_cst, variable_schema, constant_schema, cgns_types
-
-
-def _prepare_local_folder_on_disk(
-    output_folder: Path,
-    *,
-    overwrite: bool,
-) -> None:  # pragma: no cover
-    if overwrite:
-        shutil.rmtree(output_folder)
-        logger.warning(
-            "Existing %s directory has been reset.",
-            output_folder,
-        )
-    elif any(output_folder.iterdir()):
-        raise ValueError(
-            f"directory {output_folder} already exists and is not empty. "
-            "Set `overwrite` to True if needed."
-        )
-
-
-def prepare_local_folder_for_download(
-    output_folder: Path | str,
-    *,
-    overwrite: bool,
-) -> Path:
-    """Prepare local folder for dataset download.
-
-    Checks if folder is not empty and overwrite is not set to true raises
-    ValueError.
-
-    Args:
-        output_folder (Path): Path to folder to prepare.
-        overwrite (bool): Whether to overwrite existing folder.
-
-    Returns:
-        Path: Path to output folder, with simlink resolved and user dir
-              expanded.
-    """
-    output_folder = Path(output_folder).expanduser()
-
-    if output_folder.is_dir():
-        _prepare_local_folder_on_disk(  # pragma: no cover
-            output_folder,
-            overwrite=overwrite,
-        )
-
-    return output_folder

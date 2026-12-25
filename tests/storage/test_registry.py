@@ -1,9 +1,12 @@
 """Tests for runtime-checked storage backend lookup."""
 
+import subprocess
+import sys
 from typing import get_type_hints
 
 import pytest
 
+import plaid.storage
 from plaid.storage.backend_api import BackendModule
 from plaid.storage.cgns import CgnsBackend
 from plaid.storage.hf_datasets import HFBackend
@@ -38,3 +41,26 @@ def test_get_backend_rejects_unknown_name():
 def test_available_backends_order():
     """Backend names must retain their public lookup order."""
     assert available_backends() == ["cgns", "hf_datasets", "zarr"]
+
+
+def test_backends_are_loaded_on_demand():
+    """Importing plaid must not load the backends, but must keep them reachable."""
+    script = """
+import sys
+import plaid
+assert not {"datasets", "zarr"} & set(sys.modules)
+assert plaid.storage.zarr.ZarrBackend is plaid.storage.get_backend("zarr")
+assert "datasets" in sys.modules
+assert not hasattr(plaid.storage, "missing")
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stderr
+
+
+def test_backend_packages_are_storage_attributes():
+    """The lazy lookup must return the backend package itself."""
+    package = plaid.storage.__getattr__("zarr")
+
+    assert package is sys.modules["plaid.storage.zarr"]

@@ -5,13 +5,12 @@ import re
 import subprocess
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Union
 
 # execptions: commited lines of code that contain any of the following words
 EXCEPTIONS = ["huggingface.co"]
 
 
-def main(argv: Union[Sequence[str], None] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Function to check for patterns in staged changes."""
     parser = argparse.ArgumentParser()
     parser.add_argument("filenames", nargs="*", help="Filenames to check")
@@ -32,7 +31,7 @@ def main(argv: Union[Sequence[str], None] = None) -> int:
 
     violations = []
     for filename in args.filenames:
-        with open(filename, "r", encoding="utf-8", errors="ignore") as f:
+        with open(filename, encoding="utf-8", errors="ignore") as f:
             for lineno, line in enumerate(f, 1):
                 if not any(w in line for w in EXCEPTIONS):
                     for pattern_str, pattern in COMPILED_PATTERN:
@@ -49,7 +48,7 @@ def main(argv: Union[Sequence[str], None] = None) -> int:
     }
 
     for label, value in metadata_fields.items():
-        for pattern_str, pattern in COMPILED_PATTERN:
+        for _, pattern in COMPILED_PATTERN:
             if pattern.search(value):
                 violations_commiter.append(f"[{label}] {value.strip()}")
                 break
@@ -67,8 +66,7 @@ def main(argv: Union[Sequence[str], None] = None) -> int:
         for v in violations_commiter:
             print(f"Match in commit metadata -> {v}")
         return 1
-    else:
-        return 0
+    return 0
 
 
 if __name__ == "__main__":

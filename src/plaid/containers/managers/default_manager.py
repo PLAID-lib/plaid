@@ -2,7 +2,7 @@
 
 import logging
 from dataclasses import dataclass, field
-from typing import Optional, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
@@ -20,25 +20,25 @@ class FeaturesBackend(Protocol):
         """Get all available time values in the mesh."""
         ...
 
-    def get_base_names(self, *, time: Optional[float] = None) -> list[str]:
+    def get_base_names(self, *, time: float | None = None) -> list[str]:
         """Get all available base names at a given time."""
         ...
 
     def get_zone_names(
-        self, base: Optional[str] = None, *, time: Optional[float] = None
+        self, base: str | None = None, *, time: float | None = None
     ) -> list[str]:
         """Get all available zone names within a base at a given time."""
         ...
 
-    def has_base(self, base: str, time: Optional[float] = None) -> bool:
+    def has_base(self, base: str, time: float | None = None) -> bool:
         """Check if a base exists at a given time."""
         ...
 
     def has_zone(
         self,
         zone: str,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
+        base: str | None = None,
+        time: float | None = None,
     ) -> bool:
         """Check if a zone exists within a base at a given time."""
         ...
@@ -56,9 +56,9 @@ class DefaultManager:
 
     _features: FeaturesBackend
 
-    _default_active_base: Optional[str] = None
-    _default_active_zone: Optional[str] = None
-    _default_active_time: Optional[float] = None
+    _default_active_base: str | None = None
+    _default_active_zone: str | None = None
+    _default_active_time: float | None = None
 
     _warned_resolved_times: set[float] = field(
         default_factory=set, init=False, repr=False
@@ -102,7 +102,7 @@ class DefaultManager:
             raise ValueError(f"time {time} does not exist in mesh times")
         self._default_active_time = time
 
-    def set_default_base(self, base: str, time: Optional[float] = None) -> None:
+    def set_default_base(self, base: str, time: float | None = None) -> None:
         """Set the default base for the specified time (that will also be set as default if provided).
 
         The default base is a reference point for various operations in the system.
@@ -142,15 +142,18 @@ class DefaultManager:
                 print(sample.get_physical_dim()) # Physical dim of the base "BaseB"
                 >>> 3
         """
+        previous_time = self._default_active_time
         if time is not None:
             self.set_default_time(time)
         if base in (self._default_active_base, None):
             return
         if not self._features.has_base(base, time):
+            self._default_active_time = previous_time
             raise ValueError(f"base {base} does not exist at time {time}")
         self._default_active_base = base
+        self._default_active_zone = None  # it belongs to the previous base
 
-    def get_default_base(self) -> Optional[str]:
+    def get_default_base(self) -> str | None:
         """Return the currently set default active base, if any.
 
         Returns:
@@ -160,7 +163,7 @@ class DefaultManager:
         return self._default_active_base
 
     def set_default_zone_base(
-        self, zone: str, base: str, time: Optional[float] = None
+        self, zone: str, base: str, time: float | None = None
     ) -> None:
         """Set the default base and active zone for the specified time (that will also be set as default if provided).
 
@@ -202,16 +205,22 @@ class DefaultManager:
                 print(sample.get_zone_type()) # type of the zone "ZoneY" of base "BaseB" at 0.5
                 >>> Unstructured
         """
+        previous_time = self._default_active_time
+        previous_base = self._default_active_base
+        previous_zone = self._default_active_zone
         self.set_default_base(base, time)
         if zone in (self._default_active_zone, None):
             return
         if not self._features.has_zone(zone, base, time):
+            self._default_active_time = previous_time
+            self._default_active_base = previous_base
+            self._default_active_zone = previous_zone
             raise ValueError(
                 f"zone {zone} does not exist for the base {base} at time {time}"
             )
         self._default_active_zone = zone
 
-    def resolve_time(self, time: Optional[float] = None) -> float:
+    def resolve_time(self, time: float | None = None) -> float:
         """Resolve which time to use for an operation.
 
         Resolution order:
@@ -246,8 +255,8 @@ class DefaultManager:
         return resolved_time
 
     def resolve_base(
-        self, base: Optional[str] = None, time: Optional[float] = None
-    ) -> Optional[str]:
+        self, base: str | None = None, time: float | None = None
+    ) -> str | None:
         """Resolve which base name to use for an operation.
 
         Args:
@@ -277,11 +286,13 @@ class DefaultManager:
 
     def resolve_zone(
         self,
-        zone: Optional[str] = None,
-        base: Optional[str] = None,
-        time: Optional[float] = None,
-    ) -> Optional[str]:
+        zone: str | None = None,
+        base: str | None = None,
+        time: float | None = None,
+    ) -> str | None:
         """Resolve which zone name to use for an operation.
+
+        The default zone is used only in the default base.
 
         Args:
             zone (str, optional): The zone name to resolve. Defaults to None.
@@ -294,7 +305,8 @@ class DefaultManager:
         Raises:
             KeyError: If multiple zones exist and no default is set.
         """
-        zone = zone or self._default_active_zone
+        if not zone and base in (None, self._default_active_base):
+            zone = self._default_active_zone
         if zone:
             return zone
 

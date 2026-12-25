@@ -8,6 +8,10 @@ on:
     branches:
       - '**'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build wheels
@@ -30,7 +34,7 @@ jobs:
         uses: astral-sh/setup-uv@v6
 
       - name: Install build dependencies
-        run: uv sync
+        run: uv sync --locked
 
       - name: Build wheels (and sdist)
         run: |

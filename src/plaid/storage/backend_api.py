@@ -1,23 +1,21 @@
 """Protocol definition for storage backend modules."""
 
-from collections.abc import Callable, Generator, Iterable, Mapping
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 from typing import (
     TYPE_CHECKING,
     Any,
-    Optional,
     Protocol,
-    Union,
     runtime_checkable,
 )
 
 import numpy as np
-from datasets import IterableDataset
 
 from .callbacks import SampleCallback
 
 if TYPE_CHECKING:
-    from ..containers.dataset import Dataset
+    from datasets import IterableDataset
+
     from ..containers.sample import Sample
     from ..infos import Infos
 
@@ -29,16 +27,16 @@ class BackendModule(Protocol):
     name: str
 
     @staticmethod
-    def init_from_disk(path: Union[str, Path]) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> dict[str, Any]:
         """Load a dataset dictionary from local storage."""
         ...
 
     @staticmethod
     def download_from_hub(
         repo_id: str,
-        local_dir: Union[str, Path],
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,  # noqa: ARG001
+        local_dir: str | Path,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
         overwrite: bool = False,
     ) -> Path:
         """Download a dataset dictionary from a remote hub into a local folder."""
@@ -47,22 +45,22 @@ class BackendModule(Protocol):
     @staticmethod
     def init_datasetdict_streaming_from_hub(
         repo_id: str,
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,  # noqa: ARG001
-    ) -> dict[str, IterableDataset]:
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
+    ) -> dict[str, "IterableDataset"]:
         """Initialize a streaming dataset dictionary from a remote hub."""
         ...
 
     @staticmethod
     def generate_to_disk(
-        output_folder: Union[str, Path],
+        output_folder: str | Path,
         generators: dict[str, Callable[..., Generator["Sample", None, None]]],
-        variable_schema: Optional[dict[str, dict]] = None,  # noqa: ARG001
-        gen_kwargs: Optional[dict[str, dict[str, Any]]] = None,
+        variable_schema: dict[str, dict] | None = None,
+        gen_kwargs: dict[str, dict[str, Any]] | None = None,
         num_proc: int = 1,
         verbose: bool = False,
-        sample_callback: Optional[SampleCallback] = None,
-        worker_initializer: Optional[Callable[[], None]] = None,
+        sample_callback: SampleCallback | None = None,
+        worker_initializer: Callable[[], None] | None = None,
     ) -> None:
         """Generate and save a dataset dictionary to local storage.
 
@@ -72,7 +70,7 @@ class BackendModule(Protocol):
 
     @staticmethod
     def push_local_to_hub(
-        repo_id: str, local_dir: Union[str, Path], num_workers: int = 1
+        repo_id: str, local_dir: str | Path, num_workers: int = 1
     ) -> None:
         """Push a local dataset dictionary to a remote hub repository."""
         ...
@@ -81,23 +79,23 @@ class BackendModule(Protocol):
     def configure_dataset_card(
         repo_id: str,
         infos: "Infos",
-        local_dir: Optional[Union[str, Path]] = None,
+        local_dir: str | Path | None = None,
         viewer: bool = False,
-        pretty_name: Optional[str] = None,
-        dataset_long_description: Optional[str] = None,
-        illustration_urls: Optional[list[str]] = None,
-        arxiv_paper_urls: Optional[list[str]] = None,
+        pretty_name: str | None = None,
+        dataset_long_description: str | None = None,
+        illustration_urls: list[str] | None = None,
+        arxiv_paper_urls: list[str] | None = None,
     ) -> None:  # pragma: no cover
         """Configure metadata for a dataset card associated with a repository."""
         ...
 
     @staticmethod
     def to_var_sample_dict(
-        dataset: "Dataset",
+        dataset: Any,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
-    ) -> dict[str, Optional[np.ndarray]]:
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
+    ) -> dict[str, np.ndarray | None]:
         """Convert a backend sample to PLAID variable-sample dictionary representation."""
         ...
 

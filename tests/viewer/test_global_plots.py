@@ -373,8 +373,8 @@ def test_parallel_plot_skips_samples_without_selected_values(records):
 
 
 def test_plotly_widget_updates_3d_figure_in_trame_state(records):
-    from trame.app import get_server  # noqa: PLC0415
-    from trame.ui.vuetify3 import SinglePageWithDrawerLayout  # noqa: PLC0415
+    from trame.app import get_server
+    from trame.ui.vuetify3 import SinglePageWithDrawerLayout
 
     server = get_server("globals_plotly_widget_test", client_type="vue3")
     with SinglePageWithDrawerLayout(server) as layout:
@@ -428,7 +428,7 @@ def test_globals_dataframe_exports_splits_and_expanded_columns(records):
         "Global/vector_1",
         "Global/vector_2",
     ]
-    assert list(zip(frame["split"], frame["sample_id"])) == [
+    assert list(zip(frame["split"], frame["sample_id"], strict=True)) == [
         ("train", "0"),
         ("train", "1"),
         ("test", "0"),

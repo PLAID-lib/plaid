@@ -34,13 +34,14 @@ def _preferences_path() -> Path:
 def load_preferences() -> dict[str, object]:
     """Return the persisted preferences dict, or an empty dict on failure."""
     path = _preferences_path()
-    if not path.is_file():
-        return {}
     try:
-        return json.loads(path.read_text())
-    except (OSError, json.JSONDecodeError) as exc:  # noqa: BLE001
+        if not path.is_file():
+            return {}
+        data = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:  # Invalid JSON or text encoding.
         logger.debug("Ignoring unreadable viewer preferences at %s: %s", path, exc)
         return {}
+    return data if isinstance(data, dict) else {}
 
 
 def save_preferences(data: dict[str, object]) -> None:
@@ -49,7 +50,7 @@ def save_preferences(data: dict[str, object]) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(data, indent=2, sort_keys=True))
-    except OSError as exc:  # noqa: BLE001
+    except OSError as exc:
         logger.debug("Failed to persist viewer preferences to %s: %s", path, exc)
 
 
@@ -75,8 +76,12 @@ def get_last_datasets_root() -> Path | None:
     value = load_preferences().get("datasets_root")
     if not isinstance(value, str) or not value:
         return None
-    candidate = Path(value).expanduser()
-    return candidate if candidate.is_dir() else None
+    try:
+        candidate = Path(value).expanduser()
+        return candidate if candidate.is_dir() else None
+    except (OSError, RuntimeError) as exc:  # Unreadable parent or unknown ``~user``.
+        logger.debug("Ignoring persisted datasets root %s: %s", value, exc)
+        return None
 
 
 def set_last_datasets_root(path: Path | str | None) -> None:

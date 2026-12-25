@@ -202,9 +202,14 @@ class Test_Container_Utils:
     def test_get_feature_details_from_path(self, url, expected):
         assert get_feature_details_from_path(url) == expected
 
-    def test_get_feature_details_from_path_rejects_unknown_base(self):
-        with pytest.raises(AssertionError, match="path not recognized"):
-            get_feature_details_from_path("NotABase/Zone/VertexFields/field")
+    def test_get_feature_details_from_path_accepts_any_base_name(self):
+        assert get_feature_details_from_path("Fluid/Zone/VertexFields/p") == {
+            "base": "Fluid",
+            "zone": "Zone",
+            "type": "field",
+            "location": "Vertex",
+            "name": "p",
+        }
 
     def test_validate_required_only(self):
         infos = {

@@ -1,6 +1,6 @@
 """Common types used across the PLAID library."""
 
-from typing import TYPE_CHECKING, Any, Union
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -8,7 +8,7 @@ if TYPE_CHECKING:
     from numpy.typing import NDArray
 
 # scalars
-ScalarDType = Union[np.integer, np.floating, int, float]
+ScalarDType = np.integer | np.floating | int | float
 
 # arrays
 if TYPE_CHECKING:
@@ -32,4 +32,4 @@ ScalarOrArray = ScalarDType | Array
 ScalarOrArrayOrStr = ScalarDType | Array | str | BytesS1Array | np.bytes_ | np.bool_
 
 # Types used in indexing operations
-IndexArrayType = Union[list[int], IArray]
+IndexArrayType = list[int] | IArray

@@ -83,6 +83,8 @@ def test_infos_print_available_fields(capsys):
         "  - data_description",
         "  - num_samples",
         "    note: automatically filled when calling save_to_disk",
+        "  - format_version",
+        "    note: automatically filled when calling save_to_disk",
         "  - storage_backend",
         "    note: automatically filled when calling save_to_disk",
     ]
@@ -337,13 +339,13 @@ def test_save_to_file_rejects_existing_directory(tmp_path):
         ).save_to_file(tmp_path)
 
 
-def test_save_to_file_replaces_non_yaml_suffix(tmp_path):
+def test_save_to_file_appends_yaml_to_other_suffixes(tmp_path):
     target = tmp_path / "weird.txt"
     Infos(owner="o", license="l", num_samples={}, storage_backend="zarr").save_to_file(
         target
     )
-    # ``.txt`` suffix is replaced by ``.yaml``.
-    assert (tmp_path / "weird.yaml").is_file()
+    # Only a final ``.yaml`` is a suffix, anything else belongs to the name.
+    assert (tmp_path / "weird.txt.yaml").is_file()
     assert not target.exists()
 
 
@@ -376,3 +378,29 @@ def test_save_to_file_preserves_unknown_future_keys(tmp_path, monkeypatch):
 def test_from_path_raises_file_not_found(tmp_path):
     with pytest.raises(FileNotFoundError):
         Infos.from_path(tmp_path / "missing.yaml")
+
+
+def test_save_and_load_keep_dotted_names(tmp_path):
+    names = ["infos_0.5", "infos_0.7", "infos_0.9.yaml"]
+    for name in names:
+        Infos(**_valid_infos(owner=name)).save_to_file(tmp_path / name)
+
+    assert {p.name for p in tmp_path.iterdir()} == {
+        "infos_0.5.yaml",
+        "infos_0.7.yaml",
+        "infos_0.9.yaml",
+    }
+    for name in names:
+        assert Infos.from_path(tmp_path / name).owner == name
+
+
+def test_from_path_does_not_load_another_dotted_name(tmp_path):
+    Infos(**_valid_infos()).save_to_file(tmp_path / "infos_0.yaml")
+    with pytest.raises(FileNotFoundError, match=r"infos_0\.5\.yaml"):
+        Infos.from_path(tmp_path / "infos_0.5")
+
+
+def test_from_path_reads_existing_yml_file(tmp_path):
+    Infos(**_valid_infos()).save_to_file(tmp_path / "infos.yaml")
+    (tmp_path / "infos.yaml").rename(tmp_path / "infos.yml")
+    assert Infos.from_path(tmp_path / "infos.yml").owner == "owner"

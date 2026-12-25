@@ -35,7 +35,7 @@ class SampleRef:
         return f"{self.dataset_id}:{split}:{self.sample_id}"
 
     @classmethod
-    def decode(cls, value: str) -> "SampleRef":
+    def decode(cls, value: str) -> SampleRef:
         """Parse a string produced by :meth:`encode`."""
         parts = value.split(":")
         if len(parts) != 3:
@@ -121,7 +121,7 @@ class SampleRefDTO(BaseModel):
     encoded: str
 
     @classmethod
-    def from_ref(cls, ref: SampleRef) -> "SampleRefDTO":
+    def from_ref(cls, ref: SampleRef) -> SampleRefDTO:
         """Build the DTO from a :class:`SampleRef`."""
         return cls(
             dataset_id=ref.dataset_id,
@@ -129,18 +129,6 @@ class SampleRefDTO(BaseModel):
             sample_id=ref.sample_id,
             encoded=ref.encode(),
         )
-
-
-class SampleSummary(BaseModel):
-    """Minimal metadata describing a PLAID sample."""
-
-    ref: SampleRefDTO
-    n_times: int
-    time_values: list[float]
-    bases: list[str]
-    zones_by_base: dict[str, list[str]] = Field(default_factory=dict)
-    globals: dict[str, str] = Field(default_factory=dict)
-    fields_by_base: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class ValidationResult(BaseModel):

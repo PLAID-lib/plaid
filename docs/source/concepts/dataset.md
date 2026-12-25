@@ -30,8 +30,16 @@ Datasets are written with `save_to_disk`.  The user
 provides:
 
 - `sample_constructor(id) -> Sample`, a callable returning one `Sample`;
-- `ids`, a dictionary mapping split names to sliceable sequences of identifiers;
+- `ids`, a dictionary mapping split names to sliceable sequences of identifiers. Split
+  names can only have letters, digits and underscores, or several such words separated by
+  single dots;
 - a persistent backend: `"hf_datasets"`, `"cgns"`, or `"zarr"`.
+
+Nothing is altered silently: writing raises an error that names the node when a backend
+cannot store it. All backends refuse names that are empty, `.` or `..`, start with a space,
+or contain a backslash or a control character. `zarr` and `hf_datasets` also refuse a node
+whose CGNS type differs between samples, splits or times, and a `<Base>/Time` node that
+differs from the one made by `Sample`.
 
 ```python
 from plaid import Sample
@@ -49,6 +57,43 @@ save_to_disk(
     backend="zarr",
 )
 ```
+
+### Write in parallel
+
+Set `num_proc`, and put the call under `if __name__ == "__main__":`. The same script works
+with every supported Python version, on Linux, macOS and Windows:
+
+```python
+from plaid import Sample
+from plaid.storage import save_to_disk
+
+def sample_constructor(sample_id):  # at the top level of the file
+    sample = Sample()
+    sample.add_global("x", float(sample_id))
+    return sample
+
+if __name__ == "__main__":
+    save_to_disk(
+        "my_plaid_dataset",
+        sample_constructor=sample_constructor,
+        ids={"train": range(100)},
+        backend="zarr",
+        num_proc=4,
+    )
+```
+
+!!! note "If a parallel write hangs on Linux"
+    This is rare, and does not concern Python 3.14. With `cgns` and `zarr`, add these
+    lines just before `save_to_disk`. They also remove the warning about `fork()` that
+    Python 3.12 and 3.13 show in some tools, such as pytest:
+
+    ```python
+    import multiprocessing
+    multiprocessing.set_start_method("forkserver")
+    ```
+
+On Windows, writing with the `cgns` backend occasionally crashes, see the
+[known issue](../quickstart.md#known-issue-on-windows).
 
 ## Load from disk
 

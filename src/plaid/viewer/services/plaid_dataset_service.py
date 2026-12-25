@@ -31,7 +31,6 @@ from plaid.viewer.models import (
     DatasetInfo,
     SampleRef,
     SampleRefDTO,
-    SampleSummary,
     ValidationResult,
 )
 
@@ -81,7 +80,7 @@ def _array_preview(value, *, max_items: int = 6) -> str | None:
     if value is None:
         return None
     try:
-        import numpy as np  # noqa: PLC0415
+        import numpy as np
     except ImportError:  # pragma: no cover - numpy is a transitive dep
         return None
     try:
@@ -108,7 +107,7 @@ def _collect_data_arrays(cgns_node) -> list[dict[str, object]]:
     string, and a short string preview of the values.
     """
     try:
-        from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
+        from CGNS.PAT import cgnskeywords as CK
     except ImportError:  # pragma: no cover
         return []
 
@@ -138,7 +137,7 @@ def _collect_data_arrays(cgns_node) -> list[dict[str, object]]:
 
 def _time_spec(times: Any) -> Any:
     """Return stored ``[time, start, end]`` triplets as an ``(n, 3)`` array."""
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     return np.asarray(times, dtype=np.float64).reshape((-1, 3))
 
@@ -148,14 +147,15 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
 
     Args:
         value: Concatenated values of all time steps of one Global.
-        spec: ``(n, 3)`` triplets of time, start and end (``-1`` for the end).
+        spec: ``(n, 3)`` triplets of time, start and end (``-1`` for the end, and
+            for both if the Global has no value at that time).
         time: Selected sample time.
 
     Returns:
         The Global at ``time`` (a scalar when it has one element, CGNS
         character arrays for text), or ``None`` if absent at that time.
     """
-    import numpy as np  # noqa: PLC0415
+    import numpy as np
 
     if not isinstance(value, np.ndarray):
         value = np.asarray(value)
@@ -170,13 +170,12 @@ def _global_at_time(value: Any, spec: Any, time: float) -> Any:
         # The last block wins, as when the flat dict is rebuilt into a Sample.
         row = spec[rows[-1]]
     start, end = int(row[1]), int(row[2])
+    if start == -1:  # The node exists at this time, but without value.
+        return None
     stop = None if end == -1 else end
-    if value.ndim > 1:
-        selected = value[:, start:stop]
-    else:
-        selected = value[start:stop]
-        if selected.size and isinstance(selected[0], str):
-            selected = np.frombuffer(selected[0].encode("ascii", "strict"), "|S1")
+    selected = value[..., start:stop]
+    if selected.ndim == 1 and selected.size and isinstance(selected[0], str):
+        selected = np.frombuffer(selected[0].encode("utf-8"), "|S1")
     return selected[0] if getattr(selected, "size", None) == 1 else selected
 
 
@@ -237,12 +236,10 @@ class PlaidDatasetService:
         self._features: dict[str, list[str] | None] = {}
         # Memoised ``(constant_feature_keys, variable_feature_keys)`` per
         # dataset, retrieved through ``load_metadata_from_disk`` or
-        # ``load_metadata_from_hub``. Used to (a) populate the UI
-        # checkbox list through :meth:`list_available_features` and (b)
-        # expand user-selected feature paths with
-        # :func:`plaid.utils.cgns_helper.update_features_for_CGNS_compatibility`
-        # before handing them to ``init_streaming_from_hub`` (which, unlike
-        # :meth:`Converter.to_plaid`, does not expand features by itself).
+        # ``load_metadata_from_hub``. Used to populate the UI checkbox list
+        # through :meth:`list_available_features`. The nodes needed by the
+        # selected features are added by :meth:`Converter.to_plaid` and
+        # ``init_streaming_from_hub``.
         self._feature_metadata: dict[str, tuple[list[str], list[str]]] = {}
         # Memoised per-split feature catalogue for a dataset. Unlike
         # ``_feature_metadata`` (which aggregates constants across
@@ -273,6 +270,8 @@ class PlaidDatasetService:
             tuple[str, str, str, tuple[str, ...] | None], Any
         ] = OrderedDict()
         self._sample_cache_capacity: int = 2
+        # Only dataset served once ``pin_dataset`` has been called.
+        self._pinned_dataset_id: str | None = None
 
     # ----------------------------------------------------------- Discovery
 
@@ -285,6 +284,45 @@ class PlaidDatasetService:
     def browse_roots(self) -> tuple[Path, ...]:
         """Return the sandbox directories for interactive path selection."""
         return self._browse_roots
+
+    @property
+    def pinned_dataset_id(self) -> str | None:
+        """Return the only dataset that may be read, or ``None`` if not pinned."""
+        return self._pinned_dataset_id
+
+    def pin_dataset(self, dataset_id: str) -> None:
+        """Refuse to read any dataset other than ``dataset_id``.
+
+        Args:
+            dataset_id: The dataset to keep available. An empty string refuses
+                every dataset.
+        """
+        self._pinned_dataset_id = dataset_id
+
+    def check_dataset_access(self, dataset_id: str) -> None:
+        """Raise if another dataset is pinned.
+
+        Args:
+            dataset_id: Identifier of the requested dataset.
+
+        Raises:
+            PermissionError: If ``dataset_id`` is not the pinned dataset.
+        """
+        if self._pinned_dataset_id not in (None, dataset_id):
+            raise PermissionError("The dataset selection is locked.")
+
+    def _clear_dataset_caches(self) -> None:
+        """Forget everything read from the previous datasets root.
+
+        The store cache is replaced, not emptied: a background extraction that
+        is still opening a dataset then writes to the discarded one.
+        """
+        self._store_cache = {}
+        self._cursors.clear()
+        self._features.clear()
+        self._feature_metadata.clear()
+        self._split_feature_metadata.clear()
+        self._sample_cache.clear()
 
     def set_datasets_root(self, path: Path | str | None) -> Path | None:
         """Change the active datasets root at runtime.
@@ -306,14 +344,13 @@ class PlaidDatasetService:
         # Deferred import so the service module stays importable without
         # write access to the user config directory (e.g. in read-only
         # CI sandboxes that don't touch ``set_datasets_root`` anyway).
-        from plaid.viewer.preferences import (  # noqa: PLC0415
+        from plaid.viewer.preferences import (
             set_last_datasets_root,
         )
 
         if path is None:
             self._datasets_root = None
-            self._store_cache.clear()
-            self._sample_cache.clear()
+            self._clear_dataset_caches()
             set_last_datasets_root(None)
             return None
         resolved = Path(path).expanduser().resolve()
@@ -321,8 +358,7 @@ class PlaidDatasetService:
             raise ValueError(f"Not a directory: {resolved}")
         self._ensure_within_browse_roots(resolved)
         self._datasets_root = resolved
-        self._store_cache.clear()
-        self._sample_cache.clear()
+        self._clear_dataset_caches()
         # Persist the new root so the next launch of the viewer picks it
         # up automatically when ``--datasets-root`` is not provided.
         set_last_datasets_root(resolved)
@@ -356,7 +392,7 @@ class PlaidDatasetService:
         if not target.is_dir():
             raise ValueError(f"Not a directory: {target}")
         self._ensure_within_browse_roots(target)
-        entries: list[dict[str, object]] = []
+        entries: list[dict[str, Any]] = []
         for entry in sorted(target.iterdir()):
             if not entry.is_dir():
                 continue
@@ -374,9 +410,7 @@ class PlaidDatasetService:
         parent: str | None = None
         if any(
             target != root and root in target.parents for root in self._browse_roots
-        ):
-            parent = str(target.parent)
-        elif (
+        ) or (
             target.parent != target
             and any(  # pragma: no cover - alternate browse-root ancestry guard
                 target.parent == root or root in target.parent.parents
@@ -427,16 +461,16 @@ class PlaidDatasetService:
                         ).is_dir(),
                     )
                 )
-        for repo_id in self._hub_repos:
-            infos.append(
-                DatasetInfo(
-                    dataset_id=repo_id,
-                    is_streaming=True,
-                    path=f"hf://{repo_id}",
-                    has_infos=False,
-                    has_problem_definitions=False,
-                )
+        infos.extend(
+            DatasetInfo(
+                dataset_id=repo_id,
+                is_streaming=True,
+                path=f"hf://{repo_id}",
+                has_infos=False,
+                has_problem_definitions=False,
             )
+            for repo_id in self._hub_repos
+        )
 
         return infos
 
@@ -459,9 +493,11 @@ class PlaidDatasetService:
             The normalised ``repo_id``.
 
         Raises:
-            ValueError: If ``repo_id`` is empty or does not look like a
+            ValueError: If ``repo_id`` is empty or is not a valid
                 ``namespace/name`` pair.
         """
+        from huggingface_hub.utils import validate_repo_id
+
         normalised = (repo_id or "").strip()
         if not normalised:
             raise ValueError("repo_id must be a non-empty string.")
@@ -469,6 +505,7 @@ class PlaidDatasetService:
             raise ValueError(
                 f"repo_id {normalised!r} must be of the form 'namespace/name'."
             )
+        validate_repo_id(normalised)
         if normalised in self._hub_repos:
             return normalised
         self._hub_repos.append(normalised)
@@ -481,6 +518,7 @@ class PlaidDatasetService:
             self._store_cache.pop(repo_id, None)
             self._features.pop(repo_id, None)
             self._feature_metadata.pop(repo_id, None)
+            self._split_feature_metadata.pop(repo_id, None)
             # Drop any streaming cursors owned by the removed dataset.
             self._cursors = {
                 key: cur for key, cur in self._cursors.items() if key[0] != repo_id
@@ -500,10 +538,11 @@ class PlaidDatasetService:
         Constant features are aggregated across splits (constant schemas
         in PLAID are split-specific), variable features are global.
         """
+        self.check_dataset_access(dataset_id)
         if dataset_id in self._feature_metadata:
             return self._feature_metadata[dataset_id]
         # Deferred imports so the module stays importable without PLAID.
-        from plaid.storage.common.reader import (  # noqa: PLC0415
+        from plaid.storage.common.reader import (
             load_infos_from_disk,
             load_infos_from_hub,
             load_metadata_from_disk,
@@ -520,8 +559,8 @@ class PlaidDatasetService:
                 infos = load_infos_from_hub(dataset_id)
             else:
                 infos = load_infos_from_disk(str(self._dataset_dir(dataset_id)))
-        except Exception:  # pragma: no cover - defensive
-            pass
+        except Exception as exc:  # noqa: BLE001 # pragma: no cover - defensive
+            logger.warning("Cannot read the infos of %s: %s", dataset_id, exc)
         if infos is not None and infos.storage_backend == "cgns":
             # CGNS samples are self-contained and the backend deliberately
             # does not write the derived feature metadata used by the other
@@ -567,9 +606,10 @@ class PlaidDatasetService:
         dataset metadata. The resulting paths intentionally use the same
         catalogue shape as metadata-backed datasets; this keeps the existing
         base/path helpers unchanged for callers.
-        """
-        from plaid.utils.cgns_helper import flatten_cgns_tree  # noqa: PLC0415
 
+        Reading every sample would be slow: :meth:`discover_sample_features` adds
+        the paths of the other samples when they are displayed.
+        """
         datasetdict, converterdict = self._open(dataset_id)
         per_split: dict[str, set[str]] = {}
         all_paths: set[str] = set()
@@ -579,25 +619,58 @@ class PlaidDatasetService:
                     per_split[split] = set()
                     continue
                 sample = converterdict[split].to_plaid(dataset, 0)
-                bases = set(sample.get_base_names())
-                paths: set[str] = set()
-                flat_tree, _ = flatten_cgns_tree(sample.get_tree())
-                for path in flat_tree:
-                    head = path.split("/", 1)[0]
-                    if (
-                        head in bases
-                        and head != "Global"
-                        and not head.endswith("_times")
-                    ):
-                        paths.add(path)
+                paths = self._cgns_sample_paths(sample)
                 per_split[split] = paths
                 all_paths.update(paths)
-            except Exception:  # noqa: BLE001 - discovery must not break dataset listing
+            except Exception:
                 logger.exception(
                     "Failed to discover CGNS paths for %s/%s", dataset_id, split
                 )
                 per_split[split] = set()
         return (sorted(all_paths), []), per_split
+
+    @staticmethod
+    def _cgns_sample_paths(sample: Any) -> set[str]:
+        """Return the paths of every base of a sample, at any time."""
+        from plaid.utils.cgns_helper import flatten_cgns_tree
+
+        paths: set[str] = set()
+        for tree in sample.data.values():
+            flat_tree, cgns_types = flatten_cgns_tree(tree)
+            paths.update(
+                path
+                for path in flat_tree
+                if cgns_types[path.split("/", 1)[0]] == "CGNSBase_t"
+            )
+        return paths
+
+    def discover_sample_features(self, ref: SampleRef) -> None:
+        """Add the paths that only this sample has to the feature catalogue.
+
+        Only for local ``cgns`` datasets: the metadata of the other backends
+        already describes every sample.
+
+        Args:
+            ref: The sample about to be displayed.
+        """
+        # The catalogue is built from the first sample of every split.
+        if ref.sample_id == "0" or self._is_hub_dataset(ref.dataset_id):
+            return
+        _, converters = self._open(ref.dataset_id)
+        split = ref.split if ref.split is not None else "__default__"
+        if split not in converters and len(converters) == 1:
+            split = next(iter(converters))
+        if getattr(converters.get(split), "backend", None) != "cgns":
+            return
+        constant_keys, variable_keys = self._load_feature_metadata(ref.dataset_id)
+        paths = self._cgns_sample_paths(self.load_sample(ref))
+        self._split_feature_metadata[ref.dataset_id].setdefault(split, set()).update(
+            paths
+        )
+        self._feature_metadata[ref.dataset_id] = (
+            sorted(paths.union(constant_keys)),
+            variable_keys,
+        )
 
     def _split_feature_keys(self, dataset_id: str, split_key: str) -> set[str]:
         """Return the feature catalogue of a single split.
@@ -633,7 +706,7 @@ class PlaidDatasetService:
         toggle.
         """
         # Deferred import - the helper lives in PLAID's containers module.
-        from plaid.containers.utils import (  # noqa: PLC0415
+        from plaid.containers.utils import (
             get_feature_details_from_path,
         )
 
@@ -673,7 +746,7 @@ class PlaidDatasetService:
         return self._features.get(dataset_id)
 
     def list_available_bases(self, dataset_id: str) -> list[str]:
-        """Return the unique CGNS base prefixes (e.g. ``Base_2_2``).
+        """Return the names of the CGNS bases that contain a zone.
 
         Derived from the constant/variable feature catalogues, so the
         list is available *before* any sample has been loaded - which
@@ -686,18 +759,16 @@ class PlaidDatasetService:
         constant_keys, variable_keys = self._load_feature_metadata(dataset_id)
         bases: set[str] = set()
         for path in set(constant_keys) | set(variable_keys):
-            if not path:
-                continue
-            head = path.split("/", 1)[0]
+            # Every CGNS zone has a ``ZoneType``. The ``X_times`` companion that
+            # the storage adds to a base ``X`` has none, but a base that the
+            # user named ``X_times`` does.
+            head, *tail = path.split("/")
             # Skip the synthetic PLAID ``Global`` / ``Global_times`` base
             # (sample-level scalars / tensors); they are surfaced through
             # the dedicated "Globals" toggle in the side drawer.
             if head in {"Global", "Global_times"}:
                 continue
-            # Skip ``Base_X_Y_times`` bookkeeping bases - they are
-            # PLAID time-series duplicates of their companion
-            # ``Base_X_Y`` and are not separately renderable.
-            if head.startswith("Base_") and not head.endswith("_times"):
+            if len(tail) == 2 and tail[1] == "ZoneType":
                 bases.add(head)
         return sorted(bases)
 
@@ -721,7 +792,7 @@ class PlaidDatasetService:
         return sorted(
             p
             for p in set(constant_keys) | set(variable_keys)
-            if p.startswith(prefix) or p.startswith(prefix_times)
+            if p.startswith((prefix, prefix_times))
         )
 
     def list_globals_paths(self, dataset_id: str) -> list[str]:
@@ -737,7 +808,7 @@ class PlaidDatasetService:
         return sorted(
             p
             for p in set(constant_keys) | set(variable_keys)
-            if p.startswith("Global/") or p.startswith("Global_times/")
+            if p.startswith(("Global/", "Global_times/"))
         )
 
     def set_features(
@@ -895,14 +966,10 @@ class PlaidDatasetService:
                     )
                 )
                 continue
-            for index in range(len(ds)):
-                refs.append(
-                    SampleRef(
-                        dataset_id=dataset_id,
-                        split=split_key,
-                        sample_id=str(index),
-                    )
-                )
+            refs.extend(
+                SampleRef(dataset_id=dataset_id, split=split_key, sample_id=str(index))
+                for index in range(len(ds))
+            )
         return [SampleRefDTO.from_ref(ref) for ref in refs]
 
     def extract_globals(
@@ -1098,6 +1165,7 @@ class PlaidDatasetService:
             cursor = self._build_cursor(dataset_id, split)
             self._cursors[key] = cursor
         try:
+            assert cursor.iterator is not None  # set by _build_cursor
             record = next(cursor.iterator)
         except StopIteration:
             cursor.exhausted = True
@@ -1286,8 +1354,7 @@ class PlaidDatasetService:
             for p in split_keys
             if p == "Global"
             or p == "Global_times"
-            or p.startswith("Global/")
-            or p.startswith("Global_times/")
+            or p.startswith(("Global/", "Global_times/"))
         }
         always_keep = split_keys - user_visible_linked - globals_paths
         augmented = sorted(selected_linked | always_keep)
@@ -1307,24 +1374,6 @@ class PlaidDatasetService:
             # should not be user-facing: degrade gracefully to an
             # unfiltered load.
             return converter.to_plaid(dataset, index)
-
-    def get_sample_summary(self, ref: SampleRef) -> SampleSummary:
-        """Return a minimal summary of the PLAID sample."""
-        sample = self.load_sample(ref)
-        times = self._time_keys(sample)
-        bases, zones_by_base, fields_by_base = self._describe_tree(sample, times)
-        globals_dict = {
-            name: str(sample.get_scalar(name)) for name in sample.get_scalar_names()
-        }
-        return SampleSummary(
-            ref=SampleRefDTO.from_ref(ref),
-            n_times=len(times),
-            time_values=list(times),
-            bases=bases,
-            zones_by_base=zones_by_base,
-            fields_by_base=fields_by_base,
-            globals=globals_dict,
-        )
 
     def list_time_values(self, ref: SampleRef) -> list[float]:
         """Return the sorted list of time values available for a sample.
@@ -1463,8 +1512,8 @@ class PlaidDatasetService:
         if not times:
             return {}
         try:
-            from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
-            from CGNS.PAT import cgnsutils as CU  # noqa: PLC0415
+            from CGNS.PAT import cgnskeywords as CK
+            from CGNS.PAT import cgnsutils as CU
         except ImportError:  # pragma: no cover - defensive
             return {}
         tree = sample.data[times[0]]
@@ -1474,7 +1523,7 @@ class PlaidDatasetService:
         ):  # pragma: no cover - CGNS tree introspection
             if CU.hasChildType(base_node, CK.Zone_ts):
                 continue
-            summary[base_node[0]] = _collect_data_arrays(base_node)
+            summary[str(base_node[0])] = _collect_data_arrays(base_node)
         return summary
 
     def get_sample_validation(self, ref: SampleRef) -> ValidationResult:
@@ -1483,7 +1532,7 @@ class PlaidDatasetService:
         errors: list[str] = []
         try:
             sample = self.load_sample(ref)
-        except Exception as exc:  # noqa: BLE001 - surface error to API caller
+        except Exception as exc:
             # Always log the full traceback: ``str(exc)`` can be empty
             # for some C-extension exceptions (VTK / CGNS / HDF5), in
             # which case the API response would otherwise reduce to a
@@ -1497,7 +1546,7 @@ class PlaidDatasetService:
             )
         try:
             report = sample.check_completeness()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.exception("Completeness check failed for sample %s", ref.encode())
             message = str(exc) or exc.__class__.__name__
             return ValidationResult(
@@ -1524,6 +1573,10 @@ class PlaidDatasetService:
             raise FileNotFoundError(
                 "No datasets root selected; call set_datasets_root first."
             )
+        # Ids may come from the browser: only direct children of the root are
+        # datasets. Links are followed, since only the root owner can add them.
+        if dataset_id in ("", "..") or Path(dataset_id).name != dataset_id:
+            raise ValueError(f"Invalid dataset id: {dataset_id!r}")
         base = self._datasets_root / dataset_id
         if not base.is_dir():
             raise FileNotFoundError(f"Dataset not found: {dataset_id}")
@@ -1540,67 +1593,43 @@ class PlaidDatasetService:
         datasets and :func:`plaid.storage.init_streaming_from_hub` for
         registered Hugging Face Hub repositories.
         """
-        if dataset_id in self._store_cache:
-            return self._store_cache[dataset_id]
+        self.check_dataset_access(dataset_id)
+        store_cache = self._store_cache
+        if dataset_id in store_cache:
+            return store_cache[dataset_id]
         if self._is_hub_dataset(dataset_id):
             # Deferred import so the module can be loaded without PLAID present.
-            from plaid.storage import init_streaming_from_hub  # noqa: PLC0415
-            from plaid.utils.cgns_helper import (  # noqa: PLC0415
-                update_features_for_CGNS_compatibility,
-            )
+            from plaid.storage import init_streaming_from_hub
 
             features = self._features.get(dataset_id)
             # ``features is None`` means "no filter active" - let PLAID
             # materialise every feature, as before. An *empty* list is
             # a deliberate user choice ("show me only the geometry"):
-            # we hand PLAID the union of every constant feature path
-            # (so ``init_streaming_from_hub`` keeps the mesh and zone
-            # metadata) and nothing else. Passing ``features=[]``
-            # directly is not an option because PLAID's ``if features``
-            # gate treats empty lists as "unfiltered".
+            # we hand PLAID every path that is neither a field nor a global,
+            # as :meth:`_decode_sample` does. Passing ``features=[]`` would
+            # give empty samples.
             if features is None:
                 datasetdict, converterdict = init_streaming_from_hub(dataset_id)
             else:
-                constant_keys, variable_keys = self._load_feature_metadata(dataset_id)
-                # When the user explicitly cleared the filter (empty
-                # ``features`` list) we still need a valid set of paths
-                # to keep the mesh/zones around. We use every constant
-                # path EXCEPT the ``Global`` ones: those are gated by
-                # the dedicated "Globals" toggle, so an empty selection
-                # must not silently re-load them on streaming datasets.
-                if features:
-                    base_features = list(features)
-                else:
+                base_features = list(features)
+                if not base_features:
+                    constant_keys, variable_keys = self._load_feature_metadata(
+                        dataset_id
+                    )
+                    fields = set(self.list_available_features(dataset_id))
+                    # The "Globals" toggle controls the ``Global`` paths.
                     base_features = [
                         p
-                        for p in constant_keys
-                        if p != "Global"
-                        and p != "Global_times"
-                        and not p.startswith("Global/")
-                        and not p.startswith("Global_times/")
+                        for p in [*constant_keys, *variable_keys]
+                        if p.removesuffix("_times") not in fields
+                        and p.split("/", 1)[0] not in {"Global", "Global_times"}
                     ]
-                expanded_features = update_features_for_CGNS_compatibility(
-                    base_features, constant_keys, variable_keys
-                )
-                # The HF streaming reader passes these paths as Parquet
-                # ``columns``. Constants are loaded separately from the
-                # dataset metadata; they are not Parquet columns. Requesting
-                # them here fails only when the first row is fetched.
-                from plaid.storage.common.reader import (  # noqa: PLC0415
-                    load_infos_from_hub,
-                )
-
-                infos = load_infos_from_hub(dataset_id)
-                if infos is not None and infos.storage_backend == "hf_datasets":
-                    expanded_features = sorted(
-                        set(expanded_features) & set(variable_keys)
-                    )
                 try:
                     datasetdict, converterdict = init_streaming_from_hub(
-                        dataset_id, features=expanded_features
+                        dataset_id, features=base_features
                     )
                 except KeyError:
-                    # ``expanded_features`` is derived from the
+                    # ``base_features`` is derived from the
                     # dataset-wide metadata union and can therefore name
                     # paths that are not materialised as columns in a
                     # given split's HF table. The HF bridge then raises
@@ -1611,14 +1640,14 @@ class PlaidDatasetService:
                     datasetdict, converterdict = init_streaming_from_hub(dataset_id)
         else:
             # Deferred import so the module can be loaded without PLAID present.
-            from plaid.storage import init_from_disk  # noqa: PLC0415
+            from plaid.storage import init_from_disk
 
             base = self._dataset_dir(dataset_id)
             datasetdict, converterdict = init_from_disk(str(base))
         # Normalise split-less case to a stable "__default__" key.
         if not datasetdict:
             raise RuntimeError(f"Dataset {dataset_id!r} is empty.")
-        self._store_cache[dataset_id] = (datasetdict, converterdict)
+        store_cache[dataset_id] = (datasetdict, converterdict)
         return datasetdict, converterdict
 
     def _splits_with_counts(self, dataset_id: str) -> dict[str, int | None]:
@@ -1647,7 +1676,7 @@ class PlaidDatasetService:
                 except json.JSONDecodeError:
                     return None
             try:
-                import yaml  # type: ignore  # noqa: PLC0415
+                import yaml  # type: ignore
             except ImportError:  # pragma: no cover - pyyaml is transitive
                 return None
             try:
@@ -1661,35 +1690,7 @@ class PlaidDatasetService:
         data = getattr(sample, "data", None)
         if not data:
             return []
-        return sorted(float(t) for t in data.keys())
-
-    @staticmethod
-    def _describe_tree(sample, times: list[float]):
-        """Walk the CGNS tree of the first timestep and return bases, zones, fields."""
-        bases: list[str] = []
-        zones_by_base: dict[str, list[str]] = {}
-        fields_by_base: dict[str, list[str]] = {}
-        if not times:
-            return bases, zones_by_base, fields_by_base
-        tree = sample.data[times[0]]
-        # Deferred import - CGNS helpers live inside pyCGNS.
-        try:
-            from CGNS.PAT import cgnskeywords as CK  # noqa: PLC0415
-            from CGNS.PAT import cgnsutils as CU  # noqa: PLC0415
-        except ImportError:  # pragma: no cover - defensive
-            return bases, zones_by_base, fields_by_base
-        for base_node in CU.hasChildType(tree, CK.CGNSBase_ts) or []:
-            base_name = base_node[0]
-            bases.append(base_name)
-            zones_by_base[base_name] = []
-            field_names: set[str] = set()
-            for zone_node in CU.hasChildType(base_node, CK.Zone_ts) or []:
-                zones_by_base[base_name].append(zone_node[0])
-                for sol_node in CU.hasChildType(zone_node, CK.FlowSolution_ts) or []:
-                    for da in CU.hasChildType(sol_node, CK.DataArray_ts) or []:
-                        field_names.add(da[0])
-            fields_by_base[base_name] = sorted(field_names)
-        return bases, zones_by_base, fields_by_base
+        return sorted(float(t) for t in data)
 
 
 @lru_cache(maxsize=8)

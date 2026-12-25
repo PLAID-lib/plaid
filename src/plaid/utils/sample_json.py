@@ -83,7 +83,7 @@ def sample_from_json_payload(payload: dict[str, Any]) -> Sample:
     return sample
 
 
-def sample_to_json(sample: "Sample", **json_kwargs: Any) -> str:
+def sample_to_json(sample: Sample, **json_kwargs: Any) -> str:
     """Convert a full Sample to a JSON string.
 
     Args:

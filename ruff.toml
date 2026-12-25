@@ -6,6 +6,14 @@ exclude = [
   "benchmarks",
 ]
 
+# These files also run in the Python of ParaView 5.11, see
+# `get_ParaView_plugin_path_one_file`.
+[per-file-target-version]
+"src/plaid/cli/paraview_plugin/PlaidParaViewPlugin.py" = "py39"
+"src/plaid/utils/cgns_json.py" = "py39"
+"src/plaid/utils/cgns_vtk.py" = "py39"
+"src/plaid/utils/json_codec.py" = "py39"
+
 [lint]
 select = [
   "D",
@@ -13,10 +21,24 @@ select = [
   "F",
   "ARG",
   "I",
+  "B",
+  "UP",
+  "SIM",
+  "BLE", # `except Exception` hides errors: justify each one
+  "C4",
+  "PERF",
+  "PIE",
+  "RET",
+  "RUF100", # useless `noqa`
 ]
 ignore = [
   "E501",
-  "D107" # missing docstring in __init__
+  "D107", # missing docstring in __init__
+  # Pure style: nested `with` blocks mirror the viewer layout, and the others are
+  # not clearer than the code they replace.
+  "SIM105",
+  "SIM108",
+  "SIM117",
 ]
 
 [lint.pydocstyle]
@@ -25,3 +47,5 @@ convention = "google"
 [lint.per-file-ignores]
 "*tests/*" = ["D", "S101"]
 "__init__.py" = ["F401"]
+# Each error becomes a line of the report.
+"src/plaid/cli/plaidcheck.py" = ["BLE001"]

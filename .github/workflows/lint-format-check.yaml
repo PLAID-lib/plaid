@@ -7,6 +7,10 @@ on:
   pull_request:
     branches: [main]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   lint-typecheck:
     name: Ruff format && check
@@ -19,13 +23,25 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          # The types of the installed packages depend on the Python version.
+          python-version: "3.12"
 
       - name: Install uv
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v6
 
+      # Keep the Ruff version equal to the one in uv.lock.
       - name: Ruff lint
-        run: uvx ruff check .
+        run: uvx ruff@0.17.8 check .
 
       - name: Ruff format check
-        run: uvx ruff format --check .
+        run: uvx ruff@0.17.8 format --check .
+
+      # The same hook as at each commit, on all the Python files of the repository.
+      - name: Check the forbidden patterns
+        run: uvx pre-commit@4.7.0 run check-patterns --all-files
+
+      # Keep the pyright version equal to the one in docs/source/contributing.md.
+      - name: Type check
+        run: |
+          uv sync --locked --extra viewer
+          uvx pyright@1.1.414 --pythonpath .venv/bin/python --level error

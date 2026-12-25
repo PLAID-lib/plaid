@@ -7,11 +7,12 @@ import errno
 import logging
 import threading
 from pathlib import Path
-from subprocess import Popen
-from typing import Any
 
-from plaid.cli.paraview_plugin import run_paraview_with_plugin_client_server
-from plaid.cli.serve import ServeContext, _ServeHTTPServer
+from plaid.cli.paraview_plugin import (
+    ParaViewProcess,
+    run_paraview_with_plugin_client_server,
+)
+from plaid.cli.serve import ServeContext, _ServeHTTPServer, _stop_process
 
 logger = logging.getLogger(__name__)
 _PARAVIEW_PORTS = range(8081, 8091)
@@ -24,7 +25,7 @@ class ParaViewSession:
     def __init__(
         self,
         server: _ServeHTTPServer,
-        process: Popen[Any],
+        process: ParaViewProcess,
         server_thread: threading.Thread,
     ) -> None:
         """Store the running HTTP server and ParaView process.
@@ -48,8 +49,10 @@ class ParaViewSession:
     def _wait_for_paraview(self) -> None:
         """Release the HTTP server when the associated ParaView exits."""
         try:
-            self.process.wait()
-        except Exception:  # noqa: BLE001
+            return_code = self.process.wait()
+            if return_code:
+                logger.error("ParaView exited with code %s", return_code)
+        except Exception:
             logger.exception("Failed to wait for ParaView")
         finally:
             self.close()
@@ -69,10 +72,14 @@ _sessions: set[ParaViewSession] = set()
 
 
 def _close_sessions() -> None:
-    """Close all data API servers when the viewer exits."""
+    """Stop every ParaView and its data API server when the viewer exits."""
     with _sessions_lock:
         sessions = list(_sessions)
     for session in sessions:
+        try:
+            _stop_process(session.process)
+        except Exception:  # the other sessions must be closed too
+            logger.exception("Failed to stop ParaView")
         session.close()
 
 
@@ -121,15 +128,23 @@ def open_dataset_in_paraview(dataset_path: Path) -> ParaViewSession:
         raise FileNotFoundError(f"Dataset is not a directory: {path}")
     server = _create_server(ServeContext(default_dataset_uri=str(path)))
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    process: ParaViewProcess | None = None
     try:
         # Bind and serve before launching: the plugin can connect immediately.
         server_thread.start()
         process = run_paraview_with_plugin_client_server(
-            port=server.server_port, options={"tree_name": path.name}
+            port=server.server_port,
+            options={"tree_name": path.name},
+            process_group=0,  # to also stop a ParaView started by a script
         )
         session = ParaViewSession(server, process, server_thread)
         session.start()
     except BaseException:
+        if process is not None:
+            try:
+                _stop_process(process)
+            except Exception:  # the server must be closed even if stopping fails
+                logger.exception("Failed to stop ParaView after session failure")
         if server_thread.is_alive():
             server.shutdown()
         server.server_close()

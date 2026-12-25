@@ -1,6 +1,6 @@
 """Package for CGNS storage."""
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any, Optional, Union
 
@@ -24,15 +24,15 @@ class CgnsBackend:
     name = "cgns"
 
     @staticmethod
-    def init_from_disk(path: Union[str, Path]) -> Mapping[str, Any]:
+    def init_from_disk(path: str | Path) -> dict[str, Any]:
         return init_datasetdict_from_disk(path=path)
 
     @staticmethod
     def download_from_hub(
         repo_id: str,
-        local_dir: Union[str, Path],
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,
+        local_dir: str | Path,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
         overwrite: bool = False,
     ) -> Path:
         return download_datasetdict_from_hub(
@@ -46,8 +46,8 @@ class CgnsBackend:
     @staticmethod
     def init_datasetdict_streaming_from_hub(
         repo_id: str,
-        split_ids: Optional[dict[str, Iterable[int]]] = None,
-        features: Optional[list[str]] = None,
+        split_ids: dict[str, Iterable[int]] | None = None,
+        features: list[str] | None = None,
     ) -> dict[str, IterableDataset]:
         return init_datasetdict_streaming_from_hub(
             repo_id=repo_id, split_ids=split_ids, features=features
@@ -55,31 +55,31 @@ class CgnsBackend:
 
     @staticmethod
     def generate_to_disk(
-        output_folder: Union[str, Path],
+        output_folder: str | Path,
         generators: dict,
-        variable_schema: Optional[dict[str, dict]] = None,
-        gen_kwargs: Optional[dict[str, dict[str, list]]] = None,
+        variable_schema: dict[str, dict] | None = None,
+        gen_kwargs: dict[str, dict[str, list]] | None = None,
         num_proc: int = 1,
         verbose: bool = False,
-        sample_callback: Optional[SampleCallback] = None,
-        worker_initializer: Optional[Callable[[], None]] = None,
+        sample_callback: SampleCallback | None = None,
+        worker_initializer: Callable[[], None] | None = None,
     ) -> None:
-        kwargs = dict(
-            output_folder=output_folder,
-            generators=generators,
-            variable_schema=variable_schema,
-            gen_kwargs=gen_kwargs,
-            num_proc=num_proc,
-            verbose=verbose,
-            sample_callback=sample_callback,
-        )
+        kwargs: dict[str, Any] = {
+            "output_folder": output_folder,
+            "generators": generators,
+            "variable_schema": variable_schema,
+            "gen_kwargs": gen_kwargs,
+            "num_proc": num_proc,
+            "verbose": verbose,
+            "sample_callback": sample_callback,
+        }
         if worker_initializer is not None:  # pragma: no cover
             kwargs["worker_initializer"] = worker_initializer
         return generate_datasetdict_to_disk(**kwargs)
 
     @staticmethod
     def push_local_to_hub(
-        repo_id: str, local_dir: Union[str, Path], num_workers: int = 1
+        repo_id: str, local_dir: str | Path, num_workers: int = 1
     ) -> None:
         return push_local_datasetdict_to_hub(
             repo_id=repo_id, local_dir=local_dir, num_workers=num_workers
@@ -89,12 +89,12 @@ class CgnsBackend:
     def configure_dataset_card(
         repo_id: str,
         infos: Infos,
-        local_dir: Optional[Union[str, Path]] = None,
+        local_dir: str | Path | None = None,
         viewer: bool = False,
-        pretty_name: Optional[str] = None,
-        dataset_long_description: Optional[str] = None,
-        illustration_urls: Optional[list[str]] = None,
-        arxiv_paper_urls: Optional[list[str]] = None,
+        pretty_name: str | None = None,
+        dataset_long_description: str | None = None,
+        illustration_urls: list[str] | None = None,
+        arxiv_paper_urls: list[str] | None = None,
     ) -> None:
         if local_dir is None:
             raise ValueError("local_dir must be provided for cgns backend")
@@ -113,8 +113,8 @@ class CgnsBackend:
     def to_var_sample_dict(
         dataset: object,
         idx: int,
-        features: Optional[list[str]] = None,
-        indexers: Optional[dict[str, Any]] = None,
+        features: list[str] | None = None,
+        indexers: dict[str, Any] | None = None,
     ) -> dict:
         _ = dataset, idx, features, indexers
         raise ValueError("to_dict not available for 'cgns' backend")

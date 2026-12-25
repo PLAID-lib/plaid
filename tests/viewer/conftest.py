@@ -26,3 +26,14 @@ def _isolated_viewer_preferences(
     prefs_file = tmp_path_factory.mktemp("viewer_prefs") / "viewer.json"
     monkeypatch.setenv("PLAID_VIEWER_CONFIG_FILE", str(prefs_file))
     return prefs_file
+
+
+@pytest.fixture(autouse=True)
+def _restore_vtk_warning_display():
+    """Undo the process-wide settings of the viewer, which hide VTK errors."""
+    vtk = pytest.importorskip("vtk")
+    enabled = vtk.vtkObject.GetGlobalWarningDisplay()
+    verbosity = vtk.vtkLogger.GetCurrentVerbosityCutoff()
+    yield
+    vtk.vtkObject.SetGlobalWarningDisplay(enabled)
+    vtk.vtkLogger.SetStderrVerbosity(verbosity)

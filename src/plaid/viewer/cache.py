@@ -25,21 +25,23 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
-# Ephemeral tempdir naming: ``plaid-viewer-{pid}-{uuid4.hex}``.
+# Ephemeral tempdir naming: ``plaid-viewer-{pid}-{uuid4.hex}``. The files given to
+# ParaView have the same prefix, followed by a token of ``tempfile``.
 _EPHEMERAL_PREFIX = "plaid-viewer-"
-_EPHEMERAL_PATTERN = re.compile(r"^plaid-viewer-(?P<pid>\d+)-(?P<token>[0-9a-f]+)$")
+_EPHEMERAL_PATTERN = re.compile(r"^plaid-viewer-(?P<pid>\d+)-(?P<token>[0-9a-z_]+)$")
 
 
 def _windows_process_is_alive(pid: int) -> bool:  # pragma: no cover
     """Return process liveness on Windows without sending a signal."""
-    import ctypes  # noqa: PLC0415
+    import ctypes
 
     error_access_denied = 5
     process_query_limited_information = 0x1000
     still_active = 259
 
-    windll = getattr(ctypes, "WinDLL")
-    get_last_error = getattr(ctypes, "get_last_error")
+    # Both only exist on Windows: ``getattr`` hides them from type checkers.
+    windll = getattr(ctypes, "WinDLL")  # noqa: B009
+    get_last_error = getattr(ctypes, "get_last_error")  # noqa: B009
     kernel32 = windll("kernel32", use_last_error=True)
     handle = kernel32.OpenProcess(process_query_limited_information, False, pid)
     if not handle:
@@ -114,8 +116,9 @@ class CacheRoot:
     """Context-manager-friendly ephemeral artifact cache directory.
 
     Creates a new tempdir named ``plaid-viewer-{pid}-{token}`` under the OS
-    temp root. The directory is removed at process exit (``atexit``), on
-    ``SIGINT`` / ``SIGTERM``, and when the context manager is closed.
+    temp root, accessible to its owner only. The directory is removed at
+    process exit (``atexit``), on ``SIGINT`` / ``SIGTERM``, and when the
+    context manager is closed.
     """
 
     def __init__(
@@ -129,7 +132,9 @@ class CacheRoot:
         token = uuid.uuid4().hex[:12]
         base = Path(tempfile.gettempdir())
         self._path = base / f"{_EPHEMERAL_PREFIX}{os.getpid()}-{token}"
-        self._path.mkdir(parents=True, exist_ok=False)
+        self._path.mkdir(mode=0o700, parents=True, exist_ok=False)
+        # The umask can also remove the owner's rights from the mkdir mode.
+        self._path.chmod(0o700)
         atexit.register(self._safe_cleanup)
         if install_signal_handlers:
             self._install_signal_handlers()
@@ -149,7 +154,7 @@ class CacheRoot:
         self._closed = True
         self._safe_cleanup()
 
-    def __enter__(self) -> "CacheRoot":  # noqa: D105
+    def __enter__(self) -> CacheRoot:  # noqa: D105
         return self
 
     def __exit__(self, exc_type, exc, tb) -> None:  # noqa: D105
@@ -160,7 +165,7 @@ class CacheRoot:
     def _safe_cleanup(self) -> None:
         try:
             shutil.rmtree(self._path, ignore_errors=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - must not prevent the exit
             logger.warning("Failed to clean viewer cache %s: %s", self._path, exc)
 
     def _install_signal_handlers(self) -> None:

@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Any, Union
+from typing import Any
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, model_validator
 
 logger = logging.getLogger(__name__)
+
+# Version of the storage format, written only by datasets that plaid 1.1.0 misreads, see
+# ``uses_new_format``. That version refuses the unknown field instead of misreading them.
+FORMAT_VERSION = 2
 
 
 class DataProduction(
@@ -37,6 +41,8 @@ _KEY_ORDER = (
     "data_production",
     "data_description",
     "num_samples",
+    "format_version",
+    # Last, since it is required: a truncated file is then always refused.
     "storage_backend",
 )
 
@@ -71,7 +77,21 @@ class Infos(
     data_production: DataProduction | None = None
     data_description: str | None = None
     num_samples: dict[str, int] = Field(default_factory=dict)
+    format_version: int | None = None
     storage_backend: str | None = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _check_format_version(cls, data: Any) -> Any:
+        """Refuse a newer format before its other unknown fields are reported."""
+        version = data.get("format_version") if isinstance(data, dict) else None
+        if isinstance(version, int) and version > FORMAT_VERSION:
+            raise ValueError(
+                f"This dataset uses version {version} of the PLAID storage format, but "
+                f"this version of plaid only reads up to version {FORMAT_VERSION}: "
+                "please upgrade plaid"
+            )
+        return data
 
     @classmethod
     def print_available_fields(cls) -> None:
@@ -79,14 +99,14 @@ class Infos(
         print("Infos fields:")
         for field_name in cls.model_fields:
             print(f"  - {field_name}")
-            if field_name in {"num_samples", "storage_backend"}:
+            if field_name in {"num_samples", "format_version", "storage_backend"}:
                 print("    note: automatically filled when calling save_to_disk")
             if field_name == "data_production":
                 print("    subfields:")
                 for subfield_name in DataProduction.model_fields:
                     print(f"      - {subfield_name}")
 
-    def require_persisted(self) -> "Infos":
+    def require_persisted(self) -> Infos:
         """Validate fields that must exist in persisted dataset infos.
 
         ``num_samples`` and ``storage_backend`` are derived by storage writers
@@ -103,7 +123,7 @@ class Infos(
         return self
 
     @classmethod
-    def validate_authorized_only(cls, infos: dict[str, Any]) -> "Infos":
+    def validate_authorized_only(cls, infos: dict[str, Any]) -> Infos:
         """Validate schema/authorized keys without enforcing required sections."""
         normalized = dict(infos)
         had_owner = "owner" in normalized
@@ -146,7 +166,7 @@ class Infos(
         cls.model_validate(infos).require_persisted()
 
     @classmethod
-    def validate_persisted(cls, infos: dict[str, Any]) -> "Infos":
+    def validate_persisted(cls, infos: dict[str, Any]) -> Infos:
         """Validate and return complete infos loaded from persisted storage."""
         return cls.model_validate(infos).require_persisted()
 
@@ -161,14 +181,13 @@ class Infos(
     # ------------------------------------------------------------------
 
     @classmethod
-    def from_path(
-        cls, path: Union[str, Path], require_persisted: bool = True
-    ) -> "Infos":
+    def from_path(cls, path: str | Path, require_persisted: bool = True) -> Infos:
         """Load and validate an :class:`Infos` from a YAML file.
 
         Args:
-            path: Path to the YAML file (typically ``infos.yaml``). If no
-                suffix is provided, ``.yaml`` is appended.
+            path: Path to the YAML file (typically ``infos.yaml``). ``.yaml``
+                is appended if the name does not end with it, unless only the
+                path as given exists.
             require_persisted: When True, require storage-derived metadata
                 fields expected in a complete on-disk dataset.
 
@@ -185,7 +204,10 @@ class Infos(
                 f'Expected a YAML file path, got directory "{path}"'
             )
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            yaml_path = path.with_name(f"{path.name}.yaml")
+            # An existing file with another suffix, such as ``.yml``, is read as is.
+            if yaml_path.exists() or not path.exists():
+                path = yaml_path
         if not path.exists():
             raise FileNotFoundError(f'File "{path}" does not exist. Abort')
 
@@ -197,12 +219,12 @@ class Infos(
             infos.require_persisted()
         return infos
 
-    def save_to_file(self, path: Union[str, Path]) -> None:
+    def save_to_file(self, path: str | Path) -> None:
         """Save infos to ``path`` as a YAML file.
 
         Args:
-            path: File path where the YAML will be written. If no suffix is
-                provided, ``.yaml`` is appended.
+            path: File path where the YAML will be written. ``.yaml`` is
+                appended if the name does not end with it.
 
         Raises:
             IsADirectoryError: If ``path`` points to a directory.
@@ -216,7 +238,7 @@ class Infos(
             )
 
         if path.suffix != ".yaml":
-            path = path.with_suffix(".yaml")
+            path = path.with_name(f"{path.name}.yaml")
 
         path.parent.mkdir(parents=True, exist_ok=True)
 

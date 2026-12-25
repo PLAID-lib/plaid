@@ -46,6 +46,39 @@ To use the library, the simplest way is to install it from the packages availabl
     - Conda-forge packages for Linux, macOS, and Windows, as well as the Linux PyPI package, include a bundled pyCGNS dependency. Non-Linux PyPI installations require a separate pyCGNS installation and are untested.
     - A Spack package recipe is available for Linux, macOS, and Windows, but has only been tested on Linux.
     - On Apple Silicon, users can force an `osx-64` conda environment with `CONDA_SUBDIR=osx-64` to install the existing macOS-64 builds under Rosetta.
+    - On Windows, writing CGNS files occasionally crashes Python, see [below](#known-issue-on-windows).
+
+### Known issue on Windows
+
+Writing CGNS files occasionally stops the Python process with
+`Windows fatal exception: access violation` (exit code `0xC0000005`), without a
+Python exception. We have seen it with pyCGNS 6.3.5, inside `CGNS.MAP.save`. The
+likely cause is a bug in that function, which reads memory it has already freed,
+but the link is not proven. The same code usually works when run again.
+
+It can happen in `Sample.save_to_dir`, and so in `save_to_disk` with the `cgns`
+backend. The `zarr` and `hf_datasets` backends do not write CGNS files.
+
+After such a crash:
+
+- **Dataset:** run `save_to_disk` again with `overwrite=True`. An incomplete new
+  dataset has no `infos.yaml`, so `init_from_disk` refuses it. A dataset that was
+  being overwritten is still intact.
+- **Dataset written with `num_proc > 1`:** only a worker process crashes, and
+  `save_to_disk` raises a `RuntimeError`. An incomplete new dataset is removed. Run it
+  again as above.
+- **Sample:** call `save_to_dir` again with `overwrite=True`. Do not use what a new
+  sample directory contains: it may load without error but miss time steps. A
+  sample that was being overwritten is still intact.
+- **Leftovers:** a crash while overwriting leaves the partial copy in a hidden
+  directory next to the target, named `.<name>-...` for a dataset and `.<name>_...`
+  for a sample. Delete that directory once the target is written again.
+
+To get a Python exception instead of a crash when saving a sample, use
+[`memory_safe=True`](concepts/sample.md#saving-in-a-subprocess).
+
+PLAID's CI runs on Windows too. It runs a test that crashes this way again, at most
+twice, so a green CI does not mean that the crash is gone.
 
 
 

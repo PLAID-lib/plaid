@@ -5,6 +5,7 @@ from pathlib import Path
 import pytest
 
 from plaid.problem_definition import ProblemDefinition
+from plaid.storage import save_to_disk
 from plaid.storage.common.writer import save_problem_definitions_to_disk
 
 
@@ -63,3 +64,18 @@ def test_save_problem_definitions_to_disk_writes_each_definition(
     # ProblemDefinition.save_to_file serialises each definition as a YAML file.
     assert (target_dir / "pb_a.yaml").is_file()
     assert (target_dir / "pb_b.yaml").is_file()
+
+
+@pytest.mark.parametrize(
+    "name", ["../../evil", "..", ".", "a/b", "/evil", "a\\b", "C:evil"]
+)
+def test_problem_definition_identifiers_cannot_be_paths(tmp_path, name):
+    pb_defs = {"valid": _make_pb_def(), name: _make_pb_def()}
+    folder = tmp_path / "parent" / "ds"
+    with pytest.raises(ValueError, match="Invalid problem definition identifier"):
+        save_problem_definitions_to_disk(folder, pb_defs)
+    called = []
+    with pytest.raises(ValueError, match="Invalid problem definition identifier"):
+        save_to_disk(folder, called.append, {"train": [0]}, pb_defs=pb_defs)
+    assert not called
+    assert not list(tmp_path.iterdir())

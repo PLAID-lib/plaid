@@ -2,9 +2,11 @@
 
 import copy
 
+import CGNS.PAT.cgnsutils as CGU
 import numpy as np
 import pytest
 
+from plaid.containers.sample import Sample
 from plaid.utils import cgns_helper
 
 
@@ -40,14 +42,47 @@ class Test_cgns_helper:
         print(base_names_unique)
         assert base_names_unique == ["Base_2_2"]
 
+    def test_get_names_ignore_nodes_without_type(self):
+        base = ["Base", None, [["Section", None, [], ""]], "CGNSBase_t"]
+        tree = ["CGNSTree", None, [base, ["Other", None, [], ""]], "CGNSTree_t"]
+        assert cgns_helper.get_base_names(tree) == ["Base"]
+        assert cgns_helper.get_element_names(tree) == []
+
+    def test_unflatten_empty_tree(self):
+        tree = ["CGNSTree", None, [], "CGNSTree_t"]
+        flat, cgns_types = cgns_helper.flatten_cgns_tree(tree)
+        assert cgns_helper.unflatten_cgns_tree(flat, cgns_types) == tree
+
     def test_get_time_values(self, samples):
         tree = samples[0].get_tree()
         time_value = cgns_helper.get_time_values(tree)
         assert time_value == 0.0
 
-        empty_tree = []
-        with pytest.raises(IndexError):
-            cgns_helper.get_time_values(empty_tree)
+    @pytest.mark.parametrize("tree", [[], ["CGNSTree", None, [], "CGNSTree_t"]])
+    def test_get_time_values_without_base(self, tree):
+        with pytest.raises(ValueError, match="no base"):
+            cgns_helper.get_time_values(tree)
+
+    @pytest.mark.parametrize("missing", ["Time", "TimeValues", "value"])
+    def test_get_time_values_without_time(self, missing):
+        sample = Sample()
+        sample.init_base(2, 2, "A", time=0.0)
+        base = sample.init_base(2, 2, "B", time=0.0)
+        if missing == "value":
+            CGU.getNodeByPath(base, "Time/TimeValues")[1] = None
+        else:
+            path = "Time" if missing == "Time" else "Time/TimeValues"
+            CGU.nodeDelete(base, CGU.getNodeByPath(base, path))
+        with pytest.raises(ValueError, match=r"\['B'\].*Time/TimeValues"):
+            cgns_helper.get_time_values(sample.get_tree(time=0.0))
+
+    def test_get_time_values_inconsistent(self):
+        sample = Sample()
+        sample.init_base(2, 2, "A", time=0.0)
+        base = sample.init_base(2, 2, "B", time=0.0)
+        CGU.getNodeByPath(base, "Time/TimeValues")[1] = np.array([1.0])
+        with pytest.raises(ValueError, match="not consistent"):
+            cgns_helper.get_time_values(sample.get_tree(time=0.0))
 
     def test_show_cgns_tree(self, tree):
         cgns_helper.show_cgns_tree(tree)
@@ -93,6 +128,45 @@ class Test_cgns_helper:
         tree[3] = tree2[3]
         tree[2][0][3] = "A_t"
         assert not cgns_helper.compare_cgns_trees(tree, tree2)
+
+    @pytest.mark.parametrize(
+        ("value1", "value2"),
+        [
+            (1.0, 2.0),
+            (1, 1.0),
+            ("a", "b"),
+            (None, 1.0),
+            (np.array(1.0), np.array(2.0)),
+            (np.zeros(1), np.zeros(3)),
+            (np.zeros((0, 2)), np.zeros((0, 3))),
+        ],
+    )
+    def test_compare_cgns_trees_detects_value_and_shape_differences(
+        self, value1, value2
+    ):
+        node1 = ["Data", value1, [], "DataArray_t"]
+        node2 = ["Data", value2, [], "DataArray_t"]
+        assert cgns_helper.compare_cgns_trees(node1, copy.deepcopy(node1))
+        assert not cgns_helper.compare_cgns_trees(node1, node2)
+        assert not cgns_helper.compare_cgns_trees(node2, node1)
+
+    @pytest.mark.parametrize(
+        ("value1", "value2"),
+        [
+            (1.0, 2.0),
+            (None, 1.0),
+            (None, np.zeros(2)),
+            (0.0, np.zeros(1)),
+            (0.0, np.zeros(2)),
+            (np.zeros(1), np.zeros(3)),
+            (np.zeros((1, 3)), np.zeros((2, 3))),
+            (np.zeros(2), np.zeros(3)),
+        ],
+    )
+    def test_compare_leaves_detects_value_and_shape_differences(self, value1, value2):
+        assert cgns_helper.compare_leaves(value1, copy.deepcopy(value1))
+        assert not cgns_helper.compare_leaves(value1, value2)
+        assert not cgns_helper.compare_leaves(value2, value1)
 
     def test_compare_cgns_trees_no_types(self, tree, samples):
         assert cgns_helper.compare_cgns_trees_no_types(tree, tree)

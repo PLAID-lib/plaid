@@ -26,6 +26,11 @@ def test_load_preferences_handles_missing_invalid_and_valid_files(
     assert prefs.load_preferences() == {}
     path.write_text("not json")
     assert prefs.load_preferences() == {}
+    path.write_text("[]")
+    assert prefs.load_preferences() == {}
+    path.write_bytes(b'{"datasets_root": "\xff"}')
+    assert prefs.load_preferences() == {}
+    assert prefs.get_last_datasets_root() is None
     path.write_text(json.dumps({"datasets_root": str(tmp_path)}))
     assert prefs.load_preferences() == {"datasets_root": str(tmp_path)}
 
@@ -55,6 +60,8 @@ def test_get_last_datasets_root_rejects_bad_values(
     path.write_text(json.dumps({"datasets_root": ""}))
     assert prefs.get_last_datasets_root() is None
     path.write_text(json.dumps({"datasets_root": str(tmp_path / "missing")}))
+    assert prefs.get_last_datasets_root() is None
+    path.write_text(json.dumps({"datasets_root": "~no-such-user-plaid/data"}))
     assert prefs.get_last_datasets_root() is None
 
 

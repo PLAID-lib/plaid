@@ -100,6 +100,7 @@ To use the library, the simplest way is to install it from the packages availabl
 - Conda-forge packages for Linux, macOS, and Windows, as well as the Linux PyPI package, include a bundled pyCGNS dependency. Non-Linux PyPI installations require a separate pyCGNS installation and are untested.
 - A Spack package recipe is available for Linux, macOS, and Windows, but has only been tested on Linux.
 - On Apple Silicon, users can force an `osx-64` conda environment with `CONDA_SUBDIR=osx-64` to install the existing macOS-64 builds under Rosetta.
+- On Windows, writing CGNS files occasionally crashes Python. See [what to do](https://plaid-lib.readthedocs.io/en/latest/quickstart.html#known-issue-on-windows).
 
 ### Run the dataset viewer with Docker
 
@@ -132,7 +133,8 @@ To configure an environment:
 
 - using conda (Windows, macOS and Linux):
   ```bash
-  conda env create -n plaid-dev python=3.12 -f environment.yml
+  conda env create -n plaid-dev -f environment.yml
+  conda activate plaid-dev
   pip install -e . --no-deps
   ```
 
@@ -188,7 +190,7 @@ Pre-commit is configured to run the following hooks:
 
 * Ruff check
 * Ruff format
-* Pytest
+* Pytest, when you push only
 
 The selected hooks are defined in the `.pre-commit-config.yaml` file.
 
@@ -196,6 +198,7 @@ To run all hooks manually on the full codebase:
 
 ```bash
 uv run pre-commit run --all-files
+uv run pre-commit run --all-files --hook-stage pre-push
 ```
 
 You can also run (once):
@@ -204,7 +207,7 @@ You can also run (once):
 uv run pre-commit install
 ```
 
-This ensures that every time you commit, all the hooks are executed automatically on the staged files.
+This ensures that the hooks are executed automatically: Pytest every time you push, and the others every time you commit.
 
 ## 3. Call for Contributions
 

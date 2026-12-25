@@ -2,28 +2,56 @@
 
 import argparse
 import math
+import signal
+import sys
 import tempfile
 import warnings
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Sequence
 
 import numpy as np
+import yaml
 
 from plaid.containers.sample import Sample
 from plaid.infos import Infos
 from plaid.storage import init_from_disk, save_to_disk
+from plaid.storage.common.writer import check_split_name
 from plaid.storage.registry import available_backends
 
 SampleId = tuple[int, str, int]
 
 
-def _load(sources: Sequence[str | Path]) -> list[tuple[dict, dict, Infos]]:
-    """Load source collections, converters, and infos for the given paths."""
+def _check_output(sources: Sequence[str | Path], output: str | Path) -> None:
+    """Refuse an output that would be written inside a source."""
+    for source in sources:
+        if Path(source).expanduser().resolve() in (
+            Path(output).expanduser().resolve().parents
+        ):
+            raise ValueError(f"Output {output} is inside the source {source}")
+
+
+def _load(
+    sources: Sequence[str | Path], select: Sequence[str] | None = None
+) -> list[tuple[dict, dict, Infos]]:
+    """Load source collections, converters, and infos for the given paths.
+
+    The splits to read, all of them unless selected, must be complete.
+    """
     loaded = []
     for source in sources:
         source = Path(source).expanduser().resolve()
         datasets, converters = init_from_disk(source)
-        loaded.append((datasets, converters, Infos.from_path(source / "infos.yaml")))
+        infos = Infos.from_path(source / "infos.yaml")
+        splits = None if select is None else {s.partition(":")[0] for s in select}
+        for split, expected in infos.num_samples.items():
+            actual = len(datasets.get(split, ()))
+            if (splits is None or split in splits) and actual != expected:
+                raise ValueError(
+                    f"{source}: split {split!r} has {actual} samples but infos.yaml "
+                    f"declares {expected}. Copy or download the dataset again or, if "
+                    "it is a partial copy on purpose, correct num_samples in infos.yaml"
+                )
+        loaded.append((datasets, converters, infos))
         definitions = source / "problem_definitions"
         if definitions.is_dir() and any(definitions.iterdir()):
             warnings.warn(
@@ -33,13 +61,6 @@ def _load(sources: Sequence[str | Path]) -> list[tuple[dict, dict, Infos]]:
                 stacklevel=2,
             )
     return loaded
-
-
-def _split_name(name: str) -> str:
-    """Validate and return a split name safe for all storage backends."""
-    if not name or name in {".", ".."} or any(c in name for c in "/\\:"):
-        raise ValueError(f"Invalid split name: {name!r}")
-    return name
 
 
 def _indices(expression: str, size: int) -> list[int]:
@@ -69,7 +90,6 @@ def _selection(datasets: dict, select: Sequence[str] | None) -> dict[str, list[i
     result: dict[str, list[int]] = {}
     for selector in select if select is not None else list(datasets):
         split, separator, expression = selector.partition(":")
-        _split_name(split)
         if split not in datasets:
             raise ValueError(f"Unknown split {split!r}; available: {list(datasets)}")
         indices = (
@@ -96,7 +116,7 @@ def _write(
     if not ids or any(not values for values in ids.values()):
         raise ValueError("The output must contain nonempty splits")
     for split in ids:
-        _split_name(split)
+        check_split_name(split)
     backend = backend if backend is not None else loaded[0][2].storage_backend
     if backend not in available_backends():
         raise ValueError(f"Unknown backend {backend!r}: {available_backends()}")
@@ -108,7 +128,13 @@ def _write(
         """Return the source sample identified by dataset, split, and index."""
         source, split, index = identifier
         datasets, converters, _ = loaded[source]
-        return converters[split].to_plaid(datasets[split], index)
+        try:
+            return converters[split].to_plaid(datasets[split], index)
+        except Exception as exc:
+            raise ValueError(
+                f"Cannot read sample {index} of split {split!r} of source "
+                f"{source + 1}: {exc}"
+            ) from exc
 
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".plaid-tools-", dir=output.parent) as tmp:
@@ -144,7 +170,8 @@ def subset(
     Returns:
         None. Problem definitions are omitted with a warning.
     """
-    loaded = _load([source])
+    _check_output([source], output)
+    loaded = _load([source], select)
     selection = _selection(loaded[0][0], select)
     ids = {
         split: [(0, split, i) for i in indices] for split, indices in selection.items()
@@ -175,9 +202,10 @@ def merge(
         raise ValueError("Merge requires at least two source datasets")
     if metadata not in {"strict", "first"}:
         raise ValueError("metadata must be 'strict' or 'first'")
+    _check_output(sources, output)
     loaded = _load(sources)
     descriptive = [
-        infos.model_dump(exclude={"num_samples", "storage_backend"})
+        infos.model_dump(exclude={"num_samples", "format_version", "storage_backend"})
         for _, _, infos in loaded
     ]
     if metadata == "strict" and any(info != descriptive[0] for info in descriptive[1:]):
@@ -198,7 +226,7 @@ def _sizes(specification: Sequence[str], total: int, ratios: bool) -> dict[str, 
     values = {}
     for entry in specification:
         name, separator, value = entry.partition("=")
-        _split_name(name)
+        check_split_name(name)
         if not separator or name in values:
             raise ValueError(f"Expected unique NAME=VALUE entries, got {entry!r}")
         number = float(value) if ratios else int(value)
@@ -259,12 +287,13 @@ def partition(
         raise ValueError("Specify exactly one of ratios or counts")
     if seed < 0:
         raise ValueError("seed must be nonnegative")
-    loaded = _load([source])
+    _check_output([source], output)
+    loaded = _load([source], select)
     selection = _selection(loaded[0][0], select)
     pool = [(0, split, i) for split, indices in selection.items() for i in indices]
-    sizes = _sizes(
-        ratios if ratios is not None else counts, len(pool), ratios is not None
-    )
+    specification = ratios if ratios is not None else counts
+    assert specification is not None  # checked above
+    sizes = _sizes(specification, len(pool), ratios is not None)
     if shuffle:
         order = np.random.default_rng(seed).permutation(len(pool))
         pool = [pool[int(i)] for i in order]
@@ -320,10 +349,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     operation = {"subset": subset, "merge": merge, "partition": partition}[
         options.pop("command")
     ]
+    # Exit normally on SIGTERM, to remove the temporary directory.
+    previous = signal.signal(signal.SIGTERM, lambda signum, _: sys.exit(128 + signum))
     try:
         operation(**options)
-    except (ValueError, OSError) as exc:
+    except (ValueError, OSError, KeyError, yaml.YAMLError) as exc:
         parser.error(str(exc))
+    finally:
+        signal.signal(signal.SIGTERM, previous)
     print(f"Saved dataset to {options['output']}")
     return 0
 

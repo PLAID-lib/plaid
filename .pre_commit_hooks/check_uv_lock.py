@@ -8,7 +8,6 @@ file cannot be used by the CI runners, so it must not be committed.
 import argparse
 import re
 from collections.abc import Sequence
-from typing import Union
 
 # Hosts that uv.lock is allowed to reference.
 ALLOWED_HOSTS = {"pypi.org", "files.pythonhosted.org"}
@@ -18,7 +17,7 @@ URL_PATTERN = re.compile(r"https?://([^/\"'\s:]+)")
 FIX_COMMAND = "uv lock --no-config --default-index https://pypi.org/simple"
 
 
-def main(argv: Union[Sequence[str], None] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     """Function to check the hosts referenced in uv.lock files."""
     parser = argparse.ArgumentParser()
     parser.add_argument("filenames", nargs="*", help="Filenames to check")
@@ -26,11 +25,13 @@ def main(argv: Union[Sequence[str], None] = None) -> int:
 
     violations = []
     for filename in args.filenames:
-        with open(filename, "r", encoding="utf-8", errors="ignore") as f:
+        with open(filename, encoding="utf-8", errors="ignore") as f:
             for lineno, line in enumerate(f, 1):
-                for host in URL_PATTERN.findall(line):
-                    if host.lower() not in ALLOWED_HOSTS:
-                        violations.append((filename, lineno, host))
+                violations.extend(
+                    (filename, lineno, host)
+                    for host in URL_PATTERN.findall(line)
+                    if host.lower() not in ALLOWED_HOSTS
+                )
 
     if violations:
         hosts = sorted({host for _, _, host in violations})

@@ -1,7 +1,5 @@
 """PLAID package public API."""
 
-import logging
-
 from beartype import BeartypeConf
 from beartype.claw import beartype_this_package  # <-- boilerplate for victory
 
@@ -42,9 +40,3 @@ __all__ = [
     "push_local_problem_definitions_to_hub",
     "save_problem_definitions_to_disk",
 ]
-
-
-logging.basicConfig(
-    format="[%(asctime)s:%(levelname)s:%(filename)s:%(funcName)s(%(lineno)d)]:%(message)s",
-    level=logging.INFO,
-)

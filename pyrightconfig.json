@@ -9,6 +9,8 @@
       "examples",
       ".pre_commit_hooks"
     ],
+    "pythonVersion": "3.12",
+    "pythonPlatform": "Linux",
     "typeCheckingMode": "standard",
     "reportUnusedVariable": "warning",
     "reportMissingImports": "error",

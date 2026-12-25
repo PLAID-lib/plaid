@@ -5,6 +5,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+import CGNS.PAT.cgnslib as CGL
 import numpy as np
 import pytest
 
@@ -15,11 +16,13 @@ from plaid.cli.plaidcheck import (
     _check_problem_definition_first_sample_feature_keys,
     _check_problem_definition_sample_features,
     _is_branch_without_data,
-    _is_branch_without_data_in_mapping,
     check_dataset,
     main,
 )
+from plaid.containers.sample import Sample
 from plaid.infos import Infos
+from plaid.problem_definition import ProblemDefinition
+from plaid.storage import init_from_disk, save_to_disk
 
 _REFERENCE_DATASETS = ("dataset_cgns", "dataset_hf")
 
@@ -69,6 +72,19 @@ def test_check_dataset_missing_infos(tmp_path: Path, dataset_name: str) -> None:
 
     assert report.has_errors()
     assert any(msg.code == "MISSING_PATH" for msg in report.messages)
+
+
+def test_check_dataset_problem_definitions_is_a_file(tmp_path: Path) -> None:
+    """A file named ``problem_definitions`` should be reported as an error."""
+    dataset_path = _copy_reference_dataset(tmp_path)
+    shutil.rmtree(dataset_path / "problem_definitions")
+    (dataset_path / "problem_definitions").write_text("not a directory")
+
+    report = check_dataset(dataset_path)
+
+    assert [msg.code for msg in report.messages if msg.severity == "error"] == [
+        "PB_DEF_READ_ERROR"
+    ]
 
 
 @pytest.mark.parametrize("dataset_name", _REFERENCE_DATASETS)
@@ -178,7 +194,7 @@ def test_main_strict_fails_on_warning(tmp_path: Path, dataset_name: str) -> None
 class _FakeSample:
     """Minimal sample-like object exposing `get_tree` for helper tests."""
 
-    def get_tree(self) -> dict[str, str]:
+    def get_tree(self, time: float | None = None) -> dict[str, str]:  # noqa: ARG002
         """Return a sentinel tree object used by monkeypatched CGU access."""
         return {"tree": "sentinel"}
 
@@ -213,27 +229,6 @@ def test_is_branch_without_data_false_for_none_leaf(monkeypatch) -> None:
 
     assert not _is_branch_without_data(_FakeSample(), "Global/Leaf")
     assert _check_numeric_content(None) == "value is None"
-
-
-def test_is_branch_without_data_in_mapping_true_for_branch_entry() -> None:
-    """Dict-based branch entry with None data should be skipped in B-path checks."""
-    feat_map = {
-        "Global": None,
-        "Global/ParamA": 1.0,
-        "Global/ParamB": 2.0,
-    }
-
-    assert _is_branch_without_data_in_mapping("Global", None, feat_map)
-
-
-def test_is_branch_without_data_in_mapping_false_for_leaf_none() -> None:
-    """Dict-based leaf None entry should still be checked and reported."""
-    feat_map = {
-        "Global/Leaf": None,
-        "Global/Other": 1.0,
-    }
-
-    assert not _is_branch_without_data_in_mapping("Global/Leaf", None, feat_map)
 
 
 def _make_minimal_layout(root: Path) -> Path:
@@ -286,11 +281,15 @@ class _FakeSampleForCheck:
         """
         return ["ZoneA"]
 
-    def get_global_names(self) -> list[str]:
+    def get_zone(self, zone: str, base: str, time: float) -> list:  # noqa: ARG002
+        """Return an unstructured zone node."""
+        return [zone, np.array([[3, 1, 0]]), [], "Zone_t"]
+
+    def get_global_names(self, time: float | None = None) -> list[str]:  # noqa: ARG002
         """Return configured global names."""
         return self._global_names
 
-    def get_feature_by_path(self, path: str) -> Any:  # noqa: ARG002
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return configured global value.
 
         Args:
@@ -303,7 +302,7 @@ class _FakeSampleForCheck:
             return self._features[path]
         return self._global_value
 
-    def get_tree(self):
+    def get_tree(self, time: float | None = None):  # noqa: ARG002
         """Return no CGNS tree to disable branch skipping."""
         return self._tree
 
@@ -352,7 +351,7 @@ class _FakeSampleForCheck:
 
 
 class _FakeDataset:
-    """Dataset-like object exposing only `__len__`."""
+    """Dataset-like object of samples without stored array."""
 
     def __init__(self, n: int) -> None:
         self._n = n
@@ -360,6 +359,10 @@ class _FakeDataset:
     def __len__(self) -> int:
         """Return dataset size."""
         return self._n
+
+    def __getitem__(self, idx: int) -> dict[str, Any]:
+        """Return no array."""
+        return {}
 
 
 class _FakeConverter:
@@ -400,7 +403,7 @@ class _FakeSampleWithFeatureFailure:
         self._values = values
         self._failing_features = failing_features
 
-    def get_feature_by_path(self, path: str) -> Any:
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return configured values or raise for configured paths.
 
         Args:
@@ -416,11 +419,15 @@ class _FakeSampleWithFeatureFailure:
             raise RuntimeError(f"cannot read {path}")
         return self._values[path]
 
+    def get_all_time_values(self) -> list[float]:
+        """Return one time value."""
+        return [0.0]
+
 
 class _StrictFakeSampleForCheck(_FakeSampleForCheck):
     """Fake checker sample that raises for unknown problem-definition features."""
 
-    def get_feature_by_path(self, path: str) -> Any:
+    def get_feature_by_path(self, path: str, time: float | None = None) -> Any:  # noqa: ARG002
         """Return only configured features, plus normal checker globals."""
         if path in self._features:
             return self._features[path]
@@ -540,16 +547,70 @@ def test_check_problem_definition_first_sample_feature_keys_reports_errors() -> 
         for msg in report_features.messages
     )
 
+    report_optional = CheckReport(messages=[])
+    _check_problem_definition_first_sample_feature_keys(
+        pb_name="pb",
+        split_dict_name="test_split",
+        split_name="test",
+        idx=0,
+        dataset=_FakeDataset(1),
+        converter=_FakeConverter(
+            [
+                _FakeSampleForCheck(
+                    features={"Input": np.array([1.0]), "MissingOutput": None}
+                )
+            ]
+        ),
+        input_features=["Input"],
+        output_features=["MissingOutput"],
+        report=report_optional,
+        optional_features={"MissingOutput"},
+    )
+    assert report_optional.messages == []
+
+
+def test_check_problem_definition_sample_accepts_absent_optional_features() -> None:
+    """Absent optional features are skipped while present ones are still read."""
+    report = CheckReport(messages=[])
+    sample = _FakeSampleWithFeatureFailure(
+        values={"Input": np.array([1.0]), "MissingOutput": None},
+        failing_features={"BrokenOutput"},
+    )
+    converter = _FakeConverter([sample])
+
+    _check_problem_definition_sample_features(
+        pb_name="pb",
+        split_dict_name="test_split",
+        split_name="test",
+        idx=0,
+        dataset=_FakeDataset(1),
+        converter=converter,
+        features=["Input", "MissingOutput", "BrokenOutput"],
+        report=report,
+        optional_features={"MissingOutput", "BrokenOutput"},
+    )
+
+    assert [
+        (msg.code, msg.location)
+        for msg in report.messages
+        if msg.code == "PB_DEF_FEATURE_READ_ERROR"
+    ] == [
+        (
+            "PB_DEF_FEATURE_READ_ERROR",
+            "problem_definitions/pb/test_split/test[0] BrokenOutput",
+        )
+    ]
+
 
 def test_is_branch_without_data_false_variants(monkeypatch) -> None:
     """Branch helper should return False for missing tree/node/children layout."""
 
     class _SampleNoTree:
-        def get_tree(self):
+        def get_tree(self, time: float | None = None):  # noqa: ARG002
             return None
 
     class _SampleWithTree:
-        def get_tree(self):
+        def get_tree(self, time: float | None = None):  # noqa: ARG002
             return {"tree": 1}
 
     assert not _is_branch_without_data(_SampleNoTree(), "any")
@@ -561,11 +622,6 @@ def test_is_branch_without_data_false_variants(monkeypatch) -> None:
         plaidcheck.CGU, "getNodeByPath", lambda _tree, _path: ["X", None]
     )
     assert not _is_branch_without_data(_SampleWithTree(), "any")
-
-
-def test_is_branch_without_data_in_mapping_false_when_value_present() -> None:
-    """Mapping helper should immediately reject non-None entries."""
-    assert not _is_branch_without_data_in_mapping("Global", 1.0, {"Global/Child": 2.0})
 
 
 def test_check_dataset_loader_failures_and_header_validations(
@@ -684,7 +740,70 @@ def test_check_dataset_split_and_data_warnings_and_duplicates(
     assert any(msg.code == "MISSING_CONSTANT_SCHEMA" for msg in report.messages)
     assert any(msg.code == "MISSING_CONSTANT_VALUES" for msg in report.messages)
     assert any(msg.code == "INVALID_DATA_VALUE A" for msg in report.messages)
-    assert any(msg.code == "DUPLICATED_DATA" for msg in report.messages)
+    assert [m.location for m in report.messages if m.code == "DUPLICATED_DATA"] == [
+        "train[0], train[2]"
+    ]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_main_missing_split(tmp_path: Path, capsys, backend: str) -> None:
+    """A declared non-empty split absent from disk should fail the check."""
+    source = _copy_reference_dataset(tmp_path)
+    datasets, converters = init_from_disk(source)
+    dataset = tmp_path / backend
+    save_to_disk(
+        dataset,
+        lambda idx: converters["train"].to_plaid(datasets["train"], idx),
+        ids={"train": [0], "test": [1]},
+        infos=Infos(owner="owner", license="license"),
+        backend=backend,
+    )
+    assert main([str(dataset)]) == 0
+    shutil.rmtree(dataset / "data" / "test")
+    capsys.readouterr()
+
+    assert main([str(dataset), "--json"]) == 1
+    messages = json.loads(capsys.readouterr().out)["messages"]
+    assert [(m["code"], m["location"]) for m in messages] == [("MISSING_SPLIT", "test")]
+
+    # Only the selected splits are checked.
+    assert main([str(dataset), "--split", "train"]) == 0
+    assert main([str(dataset), "--split", "test"]) == 1
+
+    # A split declared with 0 samples needs no directory.
+    infos_path = dataset / "infos.yaml"
+    infos_path.write_text(infos_path.read_text().replace("test: 1", "test: 0"))
+    assert main([str(dataset)]) == 0
+    assert main([str(dataset), "--split", "test"]) == 0
+
+
+def test_check_dataset_without_num_samples_has_no_missing_split(tmp_path: Path) -> None:
+    """Infos without num_samples should only report the undeclared disk splits."""
+    dataset = _copy_reference_dataset(tmp_path)
+    infos_path = dataset / "infos.yaml"
+    infos_path.write_text(
+        infos_path.read_text().replace("num_samples:\n  test: 10\n  train: 10\n", "")
+    )
+
+    report = check_dataset(dataset, show_progress=False)
+
+    assert {m.code for m in report.messages} == {"NUM_SAMPLES_MISSING_SPLIT"}
+
+
+def test_check_dataset_names_duplicated_samples(tmp_path: Path) -> None:
+    """Duplicate warnings should name every identical sample, across splits."""
+    dataset = _copy_reference_dataset(tmp_path)
+    for copied in ("train/sample_000000005", "test/sample_000000002"):
+        shutil.rmtree(dataset / "data" / copied)
+        shutil.copytree(
+            dataset / "data" / "train" / "sample_000000003", dataset / "data" / copied
+        )
+
+    report = check_dataset(dataset, show_progress=False)
+
+    assert [m.location for m in report.messages if m.code == "DUPLICATED_DATA"] == [
+        "test[2], train[3], train[5]"
+    ]
 
 
 def test_check_dataset_reports_global_shape_mismatch(
@@ -955,7 +1074,7 @@ def test_check_dataset_problem_definition_instantiates_filtered_features(
         request for request in train_extra_converter.feature_requests if request
     ] == [["Input", "Output"]]
     assert [request for request in test_converter.feature_requests if request] == [
-        ["Input"]
+        ["Input", "Output"]
     ]
     # The pb-def loop no longer re-checks numeric content; it only verifies that
     # the requested feature subset can be converted and read back.
@@ -973,7 +1092,7 @@ def test_check_dataset_problem_definition_checks_first_sample_feature_keys(
 
     monkeypatch.setattr(
         plaidcheck, "load_infos_from_disk", lambda _: _infos({"train": 2})
-    )  # noqa: ARG005
+    )
     monkeypatch.setattr(
         plaidcheck,
         "load_metadata_from_disk",
@@ -1026,6 +1145,200 @@ def test_check_dataset_problem_definition_checks_first_sample_feature_keys(
         msg.code == "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE" for msg in report.messages
     )
     assert any("feature value is None" in msg.message for msg in report.messages)
+
+
+class _FakeProblemDefinition:
+    """Minimal problem definition driven by test cases."""
+
+    def __init__(self, train_split, test_split) -> None:
+        self.input_features = ["Input"]
+        self.output_features = ["Output"]
+        self.train_split = train_split
+        self.test_split = test_split
+
+
+def _fake_problem_check(
+    monkeypatch,
+    tmp_path: Path,
+    *,
+    splits: dict[str, Any],
+    splits_features: dict[str, dict[str, Any]],
+    pb_defs: dict[str, Any],
+) -> CheckReport:
+    """Run the checker on fake splits and problem definitions."""
+    dataset = _make_minimal_layout(tmp_path)
+    (dataset / "problem_definitions").mkdir()
+    monkeypatch.setattr(
+        plaidcheck, "load_infos_from_disk", lambda _: _infos(dict.fromkeys(splits, 1))
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_metadata_from_disk",
+        lambda _: (
+            {split: {} for split in splits},
+            {"Input": {}, "Output": {}},
+            {split: {} for split in splits},
+            None,
+        ),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "init_from_disk",
+        lambda _: (
+            {split: _FakeDataset(1) for split in splits},
+            {
+                split: _FakeConverter(
+                    [_FakeSampleForCheck(features=features, checksum=split)]
+                )
+                for split, features in splits_features.items()
+            },
+        ),
+    )
+    monkeypatch.setattr(plaidcheck, "compute_checksum", lambda sample: sample._checksum)
+    monkeypatch.setattr(
+        plaidcheck, "load_problem_definitions_from_disk", lambda _: pb_defs
+    )
+    return check_dataset(dataset, show_progress=False)
+
+
+def test_check_dataset_split_roles_follow_declarations(tmp_path, monkeypatch) -> None:
+    """Declared train/test roles, not split names, decide if outputs are required."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"train": None, "test": None},
+        splits_features={
+            "train": {"Input": np.array([2.0]), "Output": None},
+            "test": {"Input": np.array([1.0]), "Output": None},
+        },
+        pb_defs={
+            "pb": _FakeProblemDefinition(
+                train_split={"test": "all"}, test_split={"train": "all"}
+            )
+        },
+    )
+
+    output_errors = [msg for msg in report.messages if "Output" in msg.location]
+    assert {msg.location for msg in output_errors} == {
+        "problem_definitions/pb/train_split/test[0] Output"
+    }
+    assert {msg.code for msg in output_errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+
+
+def test_check_dataset_requires_inputs_on_test_split(tmp_path, monkeypatch) -> None:
+    """Inputs stay mandatory for samples declared in test_split."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"holdout": None},
+        splits_features={
+            "holdout": {"Input": None, "Output": None},
+        },
+        pb_defs={
+            "pb": _FakeProblemDefinition(train_split={}, test_split={"holdout": "all"})
+        },
+    )
+
+    input_errors = [msg for msg in report.messages if "Input" in msg.location]
+    assert {msg.location for msg in input_errors} == {
+        "problem_definitions/pb/test_split/holdout[0] Input"
+    }
+    assert {msg.code for msg in input_errors} == {
+        "PB_DEF_INPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+    assert not any("Output" in msg.location for msg in report.messages)
+
+
+def test_check_dataset_test_outputs_validated_when_present(
+    tmp_path, monkeypatch
+) -> None:
+    """Present test outputs still report read errors."""
+
+    class _ReadFailSample(_FakeSampleForCheck):
+        def get_feature_by_path(
+            self,
+            path: str,
+            time: float | None = None,  # noqa: ARG002
+        ) -> Any:
+            if path == "Output":
+                raise RuntimeError("cannot read Output")
+            if path in self._features:
+                return self._features[path]
+            return self._global_value
+
+    dataset = _make_minimal_layout(tmp_path)
+    (dataset / "problem_definitions").mkdir()
+    sample = _ReadFailSample(
+        features={"Input": np.array([1.0]), "Output": np.array([2.0])}
+    )
+    monkeypatch.setattr(
+        plaidcheck, "load_infos_from_disk", lambda _: _infos({"holdout": 1})
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_metadata_from_disk",
+        lambda _: ({"holdout": {}}, {"Input": {}, "Output": {}}, {"holdout": {}}, None),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "init_from_disk",
+        lambda _: ({"holdout": _FakeDataset(1)}, {"holdout": _FakeConverter([sample])}),
+    )
+    monkeypatch.setattr(
+        plaidcheck,
+        "load_problem_definitions_from_disk",
+        lambda _: {
+            "pb": _FakeProblemDefinition(train_split={}, test_split={"holdout": "all"})
+        },
+    )
+    monkeypatch.setattr(plaidcheck, "compute_checksum", lambda _: "checksum")
+
+    report = check_dataset(dataset, show_progress=False)
+
+    output_errors = [msg for msg in report.messages if msg.code.startswith("PB_DEF_")]
+    assert {msg.code for msg in output_errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
+    assert all(" Output" in msg.location for msg in output_errors)
+
+
+def test_check_dataset_sample_shared_by_problem_definitions(
+    tmp_path, monkeypatch
+) -> None:
+    """A sample tested by one definition is still trained by another."""
+    report = _fake_problem_check(
+        monkeypatch,
+        tmp_path,
+        splits={"shared": None},
+        splits_features={"shared": {"Input": np.array([1.0]), "Output": None}},
+        pb_defs={
+            "pb_test": _FakeProblemDefinition(
+                train_split={}, test_split={"shared": "all"}
+            ),
+            "pb_train": _FakeProblemDefinition(
+                train_split={"shared": "all"}, test_split={}
+            ),
+        },
+    )
+
+    assert not any(
+        "problem_definitions/pb_test" in msg.location for msg in report.messages
+    )
+    errors = [
+        msg for msg in report.messages if "problem_definitions/pb_train" in msg.location
+    ]
+    assert {msg.location for msg in errors} == {
+        "problem_definitions/pb_train/train_split/shared[0] Output"
+    }
+    assert {msg.code for msg in errors} == {
+        "PB_DEF_OUTPUT_FEATURE_NOT_IN_SAMPLE",
+        "PB_DEF_FEATURE_READ_ERROR",
+    }
 
 
 def test_check_dataset_filters_problem_definitions(tmp_path: Path, monkeypatch) -> None:
@@ -1203,3 +1516,432 @@ def test_main_json_disables_progress(monkeypatch, tmp_path: Path, capsys) -> Non
     assert payload["counts"] == {"error": 0, "warning": 0, "info": 0}
     assert seen["show_progress"] is False
     assert seen["problem_definitions"] == ["pb"]
+
+
+def _write_dataset(path: Path, samples: list[Sample], backend: str) -> Path:
+    save_to_disk(
+        path, samples.__getitem__, {"train": range(len(samples))}, backend=backend
+    )
+    return path
+
+
+def _zone_samples(zone_shape: Any) -> list[Sample]:
+    samples = []
+    for index in range(2):
+        sample = Sample()
+        sample.init_base(3, 3, "Base", time=0.0)
+        zone = np.array(zone_shape, order="F")
+        sample.init_zone(zone, zone="Zone", base="Base", time=0.0)
+        sample.add_global("TimeStep", 1.0 + index, time=0.0)
+        samples.append(sample)
+    return samples
+
+
+def _codes(path: Path) -> list[str]:
+    return [m.code for m in check_dataset(path, show_progress=False).messages]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+@pytest.mark.parametrize(
+    "zone_shape",
+    [
+        [[6, 2, 0]],
+        [[3, 2, 0], [4, 3, 0]],
+        [[3, 2, 0], [4, 3, 0], [5, 4, 0]],
+        [[1, 0, 0], [1, 0, 0], [1, 0, 0]],
+        # Unstructured sizes padded with zeros
+        [[6, 2, 0], [0, 0, 0], [0, 0, 0]],
+    ],
+)
+def test_check_dataset_accepts_valid_zones(tmp_path, backend, zone_shape) -> None:
+    path = _write_dataset(tmp_path / "dataset", _zone_samples(zone_shape), backend)
+
+    assert _codes(path) == []
+
+
+@pytest.mark.parametrize("ndim", [2, 3])
+def test_check_dataset_reports_transposed_zone(tmp_path, ndim) -> None:
+    transposed = np.array([[3, 2, 0], [4, 3, 0], [5, 4, 0]])[:ndim].T
+    path = _write_dataset(tmp_path / "dataset", _zone_samples(transposed), "cgns")
+
+    assert _codes(path) == ["TRANSPOSED_ZONE"] * 2
+
+
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+def test_check_dataset_reports_dropped_features(tmp_path, backend) -> None:
+    """Old versions kept only the type of the names starting with ``Time``."""
+    samples = _zone_samples([[6, 2, 0]])
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+    assert _codes(path) == []
+
+    types_path = path / "cgns_types.yaml"
+    with types_path.open("a", encoding="utf-8") as f:
+        f.write("Base/Zone/Time_avg: DataArray_t\n")
+    messages = check_dataset(path, show_progress=False).messages
+
+    assert [(m.severity, m.code) for m in messages] == [("warning", "DROPPED_FEATURES")]
+    assert "['Base/Zone/Time_avg']" in messages[0].message
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_check_dataset_reports_duplicated_field(tmp_path, backend) -> None:
+    samples = _zone_samples([[3, 1, 0]])
+    for sample in samples:
+        zone = sample.get_zone("Zone", "Base")
+        for name in ("SolutionA", "SolutionB"):
+            solution = CGL.newFlowSolution(zone, name, gridlocation="Vertex")
+            CGL.newDataArray(solution, "f", np.arange(3.0))
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert _codes(path) == ["DUPLICATED_FIELD"] * 2
+
+
+def test_check_dataset_reports_duplicated_time(tmp_path) -> None:
+    samples = _zone_samples([[6, 2, 0]])
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
+    meshes = path / "data" / "train" / "sample_000000001" / "meshes"
+    shutil.copy(meshes / "mesh_000000000.cgns", meshes / "mesh_000000001.cgns")
+
+    messages = check_dataset(path, show_progress=False).messages
+
+    assert [(m.code, m.location) for m in messages] == [("DUPLICATED_TIME", "train[1]")]
+
+
+def _messages(path: Path) -> list[tuple[str, str, str]]:
+    messages = check_dataset(path, show_progress=False).messages
+    return [(m.code, m.location, m.message) for m in messages]
+
+
+def _transient_samples() -> list[Sample]:
+    """Two valid samples with a moving node and the same globals at times 0, 1 and 2."""
+    samples = []
+    for index in range(2):
+        sample = Sample()
+        for time in (0.0, 1.0, 2.0):
+            sample.init_base(2, 2, "Base", time=time)
+            sample.init_zone(np.array([[3, 1, 0]]), zone="Zone", base="Base", time=time)
+            nodes = np.array([[0.0, 0.0], [1.0, 0.0], [0.0, 1.0 + index + time]])
+            sample.set_nodes(nodes, zone="Zone", base="Base", time=time)
+            sample.add_global("varying", 1.0 + index + time, time=time)
+            sample.add_global("constant", np.array([2.0, 3.0 + index]), time=time)
+        samples.append(sample)
+    return samples
+
+
+_BACKENDS = ["cgns", "hf_datasets", "zarr"]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_nan_in_globals_at_each_time(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    samples[1].add_global("varying", np.nan, time=1.0)
+    samples[1].add_global("partial", np.array([0.0, np.nan]), time=1.0)
+    samples[1].add_global("partial", np.array([1.0, np.nan]), time=2.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert sorted(_messages(path)) == [
+        ("INVALID_DATA_VALUE A", "train[1][1.0] global/partial", "contains NaN"),
+        ("INVALID_DATA_VALUE A", "train[1][1.0] global/varying", "contains NaN"),
+        ("INVALID_DATA_VALUE A", "train[1][2.0] global/partial", "contains NaN"),
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_nan_in_coordinates(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    nodes = np.array([[0.0, 0.0], [np.nan, 0.0], [0.0, 5.0]])
+    samples[1].set_nodes(nodes, zone="Zone", base="Base", time=1.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    location = "train[1][1.0] Base/Zone/GridCoordinates/CoordinateX"
+    assert _messages(path) == [("INVALID_DATA_VALUE A", location, "contains NaN")]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_reports_value_kept_over_time_once(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    for time in (0.0, 1.0, 2.0):
+        samples[1].add_global("constant", np.array([2.0, np.nan]), time=time)
+        nodes = np.array([[0.0, 0.0], [np.inf, 0.0], [0.0, 5.0 + time]])
+        samples[1].set_nodes(nodes, zone="Zone", base="Base", time=time)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    kept = "(same value at times [0.0, 1.0, 2.0])"
+    coordinate = "train[1][0.0] Base/Zone/GridCoordinates/CoordinateX"
+    assert sorted(_messages(path)) == [
+        ("INVALID_DATA_VALUE A", coordinate, f"contains Inf {kept}"),
+        (
+            "INVALID_DATA_VALUE A",
+            "train[1][0.0] global/constant",
+            f"contains NaN {kept}",
+        ),
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_accepts_global_absent_at_some_times(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    for index, sample in enumerate(samples):
+        sample.add_global("late", 7.0 + index, time=1.0)
+    path = tmp_path / "dataset"
+    problem = ProblemDefinition(
+        input_features=["Global/late"],
+        output_features=["Global/varying"],
+        train_split={"train": "all"},
+        test_split={},
+    )
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": range(2)},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    assert _messages(path) == []
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_accepts_globals_of_variable_size(tmp_path, backend) -> None:
+    samples = _transient_samples()
+    for index, sample in enumerate(samples):
+        sample.add_global("late", np.arange(2.0 + index), time=1.0)
+        sample.add_global("text", "a" * (index + 1), time=0.0)
+        sample.add_global("matrix", np.ones((2, 2 + index)), time=0.0)
+    path = _write_dataset(tmp_path / "dataset", samples, backend)
+
+    assert _messages(path) == []
+
+
+def test_check_dataset_compares_dimensions_of_late_globals(tmp_path) -> None:
+    """The other backends refuse to write them."""
+    samples = _transient_samples()
+    samples[0].add_global("late", np.arange(4.0), time=1.0)
+    samples[1].add_global("late", np.ones((2, 2)), time=1.0)
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
+
+    assert [m[:2] for m in _messages(path)] == [
+        ("GLOBAL_SHAPE_MISMATCH", "global/late")
+    ]
+
+
+def _problem_dataset(path: Path, samples: list[Sample], backend: str) -> Path:
+    """Write samples with a problem definition named ``problem``."""
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"train": "all"},
+        test_split={"test": "all"},
+    )
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": range(len(samples)), "test": [0]},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+    return path
+
+
+def _problem_samples(n: int) -> list[Sample]:
+    samples = [Sample() for _ in range(n)]
+    for index, sample in enumerate(samples):
+        sample.add_global("x", 1.0 + index)
+        sample.add_global("y", 2.0 + index)
+    return samples
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("name", ["x", "y"])
+def test_check_dataset_reports_problem_feature_absent_from_a_sample(
+    tmp_path, backend, name
+) -> None:
+    samples = _problem_samples(3)
+    samples[2].del_global(name)
+    path = _problem_dataset(tmp_path / "dataset", samples, backend)
+
+    errors = [
+        (m.code, m.location)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.severity == "error"
+    ]
+    assert errors == [
+        (
+            "PB_DEF_FEATURE_READ_ERROR",
+            f"problem_definitions/problem/train_split/train[2] Global/{name}",
+        )
+    ]
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_accepts_missing_test_outputs_in_strict_mode(
+    tmp_path, backend, capsys
+) -> None:
+    """Hidden test outputs pass --strict on every backend."""
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"fit": "all"},
+        test_split={"holdout": "all"},
+    )
+
+    def sample_constructor(identifier: tuple[str, int]) -> Sample:
+        split, index = identifier
+        sample = Sample()
+        sample.add_global("x", 1.0 + index)
+        if split == "fit":
+            sample.add_global("y", 2.0 + index)
+        return sample
+
+    path = tmp_path / "dataset"
+    save_to_disk(
+        path,
+        sample_constructor,
+        {
+            "fit": [("fit", i) for i in range(2)],
+            "holdout": [("holdout", i) for i in range(2)],
+        },
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    assert main([str(path), "--strict"]) == 0
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+def test_check_dataset_validates_present_test_outputs(tmp_path, backend) -> None:
+    """Present test outputs are still checked for invalid values."""
+    samples = _problem_samples(3)
+    samples[0].add_global("y", np.nan, time=0.0)
+    problem = ProblemDefinition(
+        input_features=["Global/x"],
+        output_features=["Global/y"],
+        train_split={"train": "all"},
+        test_split={"test": "all"},
+    )
+    path = tmp_path / "dataset"
+    save_to_disk(
+        path,
+        samples.__getitem__,
+        {"train": [0, 1], "test": [0]},
+        backend=backend,
+        pb_defs={"problem": problem},
+    )
+
+    messages = check_dataset(path, show_progress=False).messages
+    assert any(
+        msg.code == "INVALID_DATA_VALUE A" and msg.location == "test[0][0.0] global/y"
+        for msg in messages
+    )
+    assert not any(msg.code.startswith("PB_DEF_") for msg in messages)
+
+
+@pytest.mark.parametrize("backend", _BACKENDS)
+@pytest.mark.parametrize("empty", [0, 1])
+def test_check_dataset_accepts_empty_sample(tmp_path, backend, empty) -> None:
+    samples = _problem_samples(3)
+    samples[empty] = Sample()
+    path = _problem_dataset(tmp_path / "dataset", samples, backend)
+
+    assert not check_dataset(path, show_progress=False).has_errors()
+
+
+def test_check_dataset_reports_cgns_sample_without_mesh(tmp_path) -> None:
+    samples = [*_transient_samples(), Sample()]
+    path = _write_dataset(tmp_path / "dataset", samples, "cgns")
+    # Nothing tells an empty sample from one that lost its directory of meshes
+    empty = ("MISSING_MESH", "train[2]")
+    assert [m[:2] for m in _messages(path)] == [empty]
+    assert not check_dataset(path, show_progress=False).has_errors()
+
+    for mesh in (path / "data/train/sample_000000001/meshes").iterdir():
+        mesh.unlink()
+    assert [
+        (m.severity, m.code, m.location)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.code != "DUPLICATED_DATA"
+    ] == [("error", "MISSING_MESH", "train[1]"), ("warning", *empty)]
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr"])
+def test_check_dataset_reports_missing_last_sample(tmp_path, backend) -> None:
+    path = _write_dataset(tmp_path / "dataset", _transient_samples(), backend)
+    shutil.rmtree(path / "data/train/sample_000000001")
+
+    assert [m[:2] for m in _messages(path)] == [("SPLIT_COUNT_MISMATCH", "train")]
+
+
+def test_main_unknown_problem_definition_without_any(tmp_path, capsys) -> None:
+    path = _write_dataset(tmp_path / "dataset", _transient_samples(), "cgns")
+
+    assert main([str(path), "--problem-definition", "ghost"]) == 1
+    assert "PB_DEF_UNKNOWN problem_definitions/ghost" in capsys.readouterr().out
+
+
+def _samples_with_zeros() -> list[Sample]:
+    """Samples with zero, empty, scalar and text features, stored by sample."""
+    samples = _transient_samples()
+    for index, sample in enumerate(samples):
+        for time in (0.0, 1.0, 2.0):
+            zeros = np.zeros(3) if index == 0 else np.array([0.0, 0.0, time])
+            sample.add_field("zeros", zeros, zone="Zone", base="Base", time=time)
+            sample.add_global("scalar", float(index), time=time)
+            sample.add_global("text", f"text {index}", time=time)
+    return samples
+
+
+def test_check_dataset_accepts_zero_chunks(tmp_path) -> None:
+    path = _write_dataset(tmp_path / "dataset", _samples_with_zeros(), "zarr")
+
+    zeros = path / "data/train/sample_000000000/Base__Zone__VertexFields__zeros"
+    assert (zeros / "c" / "0").is_file()
+    assert _messages(path) == []
+
+
+@pytest.mark.parametrize("num_proc", [1, 2])
+def test_check_dataset_reports_missing_chunk(tmp_path, num_proc) -> None:
+    samples = _samples_with_zeros()
+    path = tmp_path / "dataset"
+    ids = {"train": [0, 1], "test": [1, 0]}
+    save_to_disk(path, samples.__getitem__, ids, backend="zarr", num_proc=num_proc)
+    (path / "data/test/sample_000000001/Global__varying/c/0").unlink()
+
+    errors = [
+        (m.code, m.location, m.message)
+        for m in check_dataset(path, show_progress=False).messages
+        if m.severity == "error"
+    ]
+
+    assert errors == [
+        (
+            "MISSING_CHUNK",
+            "test[1] Global/varying",
+            "1 of 1 zarr chunks are missing, please copy or download the dataset again",
+        )
+    ]
+    assert main([str(path), "--split", "test"]) == 1
+    assert main([str(path), "--split", "train"]) == 0
+
+
+def test_check_dataset_accepts_empty_zarr_array(tmp_path) -> None:
+    """An array without element has no chunk."""
+    samples = _transient_samples()
+    samples[0].add_global("empty", np.zeros(0), time=0.0)
+    samples[1].add_global("empty", np.ones(2), time=0.0)
+    path = _write_dataset(tmp_path / "dataset", samples, "zarr")
+
+    assert "MISSING_CHUNK" not in _codes(path)
+
+
+def test_check_dataset_accepts_zero_chunks_missing_from_old_datasets(tmp_path) -> None:
+    """Before the ``plaid_all_chunks`` attribute, zero chunks were not written."""
+    path = _write_dataset(tmp_path / "dataset", _samples_with_zeros(), "zarr")
+    for metadata_path in path.glob("data/*/*/*/zarr.json"):
+        metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+        del metadata["attributes"]["plaid_all_chunks"]
+        metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    zeros = path / "data/train/sample_000000000/Base__Zone__VertexFields__zeros"
+    (zeros / "c" / "0").unlink()
+
+    assert _messages(path) == []

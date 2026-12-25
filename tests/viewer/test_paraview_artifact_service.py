@@ -65,6 +65,49 @@ def test_ensure_artifact_single_timestep_creates_single_cgns(
     assert artifact.cgns_path.exists()
 
 
+def test_ensure_artifact_does_not_precreate_root_or_its_meshes(
+    tmp_path: Path, ref: SampleRef
+) -> None:
+    """The artifact root is created by ``save_to_dir``, not before it.
+
+    Pre-creating it would take ``Sample.save_to_dir``'s overwrite path and log
+    an "Existing ... directory has been reset." warning on every export.
+    """
+    states: list[tuple[bool, bool]] = []
+
+    class RecordingSample(_FakeSample):
+        def save_to_dir(
+            self,
+            path: Path,
+            overwrite: bool = False,
+            memory_safe: bool = False,
+        ) -> None:
+            target = Path(path)
+            states.append((target.exists(), target.parent.is_dir()))
+            super().save_to_dir(target, overwrite=overwrite, memory_safe=memory_safe)
+
+    class RecordingService:
+        def __init__(self) -> None:
+            self.sample = RecordingSample(Path("."), 1)
+
+        def load_sample(self, _ref: SampleRef) -> RecordingSample:
+            return self.sample
+
+    service = ParaviewArtifactService(RecordingService(), tmp_path)  # type: ignore[arg-type]
+    artifact = service.ensure_artifact(ref)
+    assert states == [(False, True)]
+
+    # A stale partial root left by an interrupted export is removed before the
+    # next save, so it is not reported as an overwritten directory either.
+    artifact_root = artifact.cgns_path.parent
+    (artifact_root / "metadata.json").unlink()
+    stray = artifact_root / "stale"
+    stray.write_text("partial")
+    service.ensure_artifact(ref)
+    assert states == [(False, True), (False, True)]
+    assert not stray.exists()
+
+
 def test_ensure_artifact_time_series_writes_series_sidecar(
     tmp_path: Path, ref: SampleRef
 ) -> None:
@@ -197,3 +240,32 @@ def test_plaid_version_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
     # ``plaid.version`` falls back to "None" when ``_version.py`` is missing.
     monkeypatch.setattr(plaid.version, "__version__", "None")
     assert _plaid_version() == "unknown"
+
+
+@pytest.mark.parametrize("part", ["dataset_id", "split", "sample_id"])
+@pytest.mark.parametrize("absolute", [False, True])
+def test_artifacts_never_leave_the_cache(
+    tmp_path: Path, part: str, absolute: bool
+) -> None:
+    """Reference parts are identifiers, never filesystem locations."""
+    cache = tmp_path / "cache"
+    outside = tmp_path / "outside"
+    value = str(outside) if absolute else "../../../../outside"
+    ref = SampleRef(**{"dataset_id": "ds", "split": "s", "sample_id": "0", part: value})
+    artifact = ParaviewArtifactService(_FakeDatasetService(), cache).ensure_artifact(
+        ref
+    )
+    assert artifact.cgns_path.resolve().is_relative_to(cache.resolve())
+    assert [path.name for path in tmp_path.iterdir()] == ["cache"]
+
+
+def test_artifact_depends_on_datasets_root(tmp_path: Path, ref: SampleRef) -> None:
+    """Datasets with the same name under two roots get distinct artifacts."""
+    dataset_service = _FakeDatasetService()
+    dataset_service.datasets_root = tmp_path / "a"
+    service = ParaviewArtifactService(dataset_service, tmp_path / "cache")
+    first = service.ensure_artifact(ref)
+    dataset_service.datasets_root = tmp_path / "b"
+    second = service.ensure_artifact(ref)
+    assert second.created is True
+    assert second.artifact_id != first.artifact_id

@@ -2,12 +2,12 @@
 
 from collections import defaultdict
 from collections.abc import Iterable
-from typing import Any, Optional
+from typing import Any
 
 import CGNS.PAT.cgnsutils as CGU
 import numpy as np
 
-from plaid.containers.utils import get_feature_details_from_path
+from plaid.containers.utils import _get_node, get_feature_details_from_path
 from plaid.types import CGNSTree
 
 
@@ -26,7 +26,7 @@ def get_base_names(
     """
     base_paths = []
     if tree is not None:
-        b_paths = CGU.getPathsByTypeSet(tree, "CGNSBase_t")
+        b_paths = CGU.getPathsByTypeSet(tree, ["CGNSBase_t"])
         for pth in b_paths:
             s_pth = pth.split("/")
             assert len(s_pth) == 2
@@ -38,8 +38,7 @@ def get_base_names(
 
     if unique:
         return list(set(base_paths))
-    else:
-        return base_paths
+    return base_paths
 
 
 def get_element_names(tree: CGNSTree, full_path: bool = False) -> list[str]:
@@ -54,7 +53,7 @@ def get_element_names(tree: CGNSTree, full_path: bool = False) -> list[str]:
     """
     element_paths = []
     if tree is not None:
-        e_paths = CGU.getPathsByTypeSet(tree, "Elements_t")
+        e_paths = CGU.getPathsByTypeSet(tree, ["Elements_t"])
         for pth in e_paths:
             if full_path:
                 element_paths.append(pth)
@@ -75,19 +74,28 @@ def get_time_values(tree: CGNSTree) -> float:
         np.ndarray: An array of consistent time values.
 
     Raises:
-        AssertionError: If the time values across bases are not consistent.
+        ValueError: If the tree has no base, if a base has no time value, or if the
+            time values across bases are not consistent.
     """
-    base_paths = get_base_names(tree, unique=True)  # TODO full_path=True ??
+    # TODO full_path=True ??
+    base_paths = get_base_names(tree, unique=True) if tree else []
+    if not base_paths:
+        raise ValueError("the CGNS tree has no base (CGNSBase_t), hence no time value")
     time_values = []
     for bp in base_paths:
-        base_node = CGU.getNodeByPath(tree, bp)
+        base_node = _get_node(tree, bp)
         timedata = CGU.getValueByPath(base_node, "Time/TimeValues")
+        if timedata is None or len(timedata) == 0:
+            raise ValueError(
+                f"base {[bp]} of the CGNS tree has no time value: its node Time/TimeValues is missing or empty"
+            )
         if len(timedata) > 1:  # pragma: no cover
             raise RuntimeError("more than one time in this CGNSTree")
         time_values.append(timedata[0])
-    assert time_values.count(time_values[0]) == len(time_values), (
-        "times values are not consistent in bases"
-    )
+    if time_values.count(time_values[0]) != len(time_values):
+        raise ValueError(
+            f"times values are not consistent in tree bases: {time_values}"
+        )
     return float(time_values[0])
 
 
@@ -101,16 +109,14 @@ def show_cgns_tree(pyTree: Any, pre: str = "") -> Any:
     if not (isinstance(pyTree, list)):
         if pyTree is None:  # pragma: no cover
             return True
-        else:
-            raise TypeError(f"{type(pyTree)=}, but should be a list or None")
+        raise TypeError(f"{type(pyTree)=}, but should be a list or None")
 
     np.set_printoptions(threshold=5, edgeitems=1)
 
     def printValue(node):
         if node[1].dtype == "|S1":
             return CGU.getValueAsString(node)
-        else:
-            return f"{node[1]}".replace("\n", "")
+        return f"{node[1]}".replace("\n", "")
 
     for child in pyTree[2]:
         try:
@@ -129,6 +135,7 @@ def show_cgns_tree(pyTree: Any, pre: str = "") -> Any:
         if child[2]:
             show_cgns_tree(child, " " * len(pre) + "|_ ")
     np.set_printoptions(edgeitems=3, threshold=1000)
+    return None
 
 
 def fix_cgns_tree_types(tree: CGNSTree) -> CGNSTree:
@@ -159,17 +166,13 @@ def fix_cgns_tree_types(tree: CGNSTree) -> CGNSTree:
     if data is not None:
         if cgns_type == "IndexArray_t":
             data = CGU.setIntegerAsArray(*data)
-            data = np.stack(data)
         elif cgns_type == "Zone_t":
             data = np.stack(data)
         elif cgns_type in ["Elements_t", "CGNSBase_t", "BaseIterativeData_t"]:
             data = CGU.setIntegerAsArray(*data)
 
     # Recursively fix children
-    new_children = []
-    if children:
-        for child in children:
-            new_children.append(fix_cgns_tree_types(child))
+    new_children = [fix_cgns_tree_types(child) for child in children or []]
 
     return [name, data, new_children, cgns_type]
 
@@ -223,14 +226,15 @@ def compare_cgns_trees(
                 f"Dtype mismatch at {path}/{tree1[0]}: {data1.dtype} != {data2.dtype}"
             )
             return False
-        if len(data1) == 0 and len(data2) == 0:
-            pass
-        elif not np.array_equal(data1, data2):
+        if not np.array_equal(data1, data2):
             print(f"Data mismatch at {path}/{tree1[0]}")
             return False
     else:
         if isinstance(data1, np.ndarray) or isinstance(data2, np.ndarray):
             print(f"Data type mismatch at {path}/{tree1[0]}")
+            return False
+        if type(data1) is not type(data2) or data1 != data2:
+            print(f"Data mismatch at {path}/{tree1[0]}")
             return False
 
     # Compare extra (CGNS type)
@@ -293,12 +297,17 @@ def compare_leaves(d1: Any, d2: Any) -> bool:
     if isinstance(d2, np.ndarray) and d2.dtype.kind == "S":
         d2 = d2.astype(str)
 
+    if d1 is None or d2 is None:
+        return d1 is d2
+    # NumPy comparisons would broadcast different shapes
+    if np.shape(d1) != np.shape(d2):
+        return False
+
     # Both arrays
     if isinstance(d1, np.ndarray) and isinstance(d2, np.ndarray):
         if np.issubdtype(d1.dtype, np.floating) or np.issubdtype(d2.dtype, np.floating):
             return bool(np.allclose(d1, d2, rtol=1e-7, atol=0))
-        else:
-            return bool(np.array_equal(d1, d2))
+        return bool(np.array_equal(d1, d2))
 
     # Scalars (int/float/str/None)
     if isinstance(d1, float) or isinstance(d2, float):
@@ -390,7 +399,7 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
           ...
     """
     summary = []
-    base_paths = CGU.getPathsByTypeSet(pyTree, "CGNSBase_t")
+    base_paths = CGU.getPathsByTypeSet(pyTree, ["CGNSBase_t"])
     nb_base = len(base_paths)
     nb_zones = 0
     nb_nodes = 0
@@ -400,29 +409,31 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
 
     # Bases
     for base_path in base_paths:
-        base_node = CGU.getNodeByPath(pyTree, base_path)
+        base_node = _get_node(pyTree, base_path)
         base_name = base_node[0]
 
-        zone_paths = CGU.getPathsByTypeSet(base_node, "Zone_t")
+        zone_paths = CGU.getPathsByTypeSet(base_node, ["Zone_t"])
         nb_zones += len(zone_paths)
 
         # Zones
         for zone_path in zone_paths:
-            zone_node = CGU.getNodeByPath(base_node, zone_path)
+            zone_node = _get_node(base_node, zone_path)
             zone_name = zone_node[0]
             # Read number of nodes and elements from the Zone node
-            nb_nodes += zone_node[1][0][0]
-            nb_elements += zone_node[1][0][1]
+            # (one row per index of a structured zone)
+            zone_sizes = np.atleast_2d(zone_node[1])
+            nb_nodes += np.prod(zone_sizes[:, 0])
+            nb_elements += np.prod(zone_sizes[:, 1])
 
             # Flow Solutions (Fields)
-            sol_paths = CGU.getPathsByTypeSet(zone_node, "FlowSolution_t")
+            sol_paths = CGU.getPathsByTypeSet(zone_node, ["FlowSolution_t"])
             if sol_paths:
                 for sol_path in sol_paths:
-                    sol_node = CGU.getNodeByPath(zone_node, sol_path)
+                    sol_node = _get_node(zone_node, sol_path)
                     sol_name = sol_node[0]
                     field_names = [n[0] for n in sol_node[2]]
                     nb_fields += len(field_names)
-                    fields.append(((field_names, sol_name, zone_name, base_name)))
+                    fields.append((field_names, sol_name, zone_name, base_name))
 
     summary.append(f"Number of Bases: {nb_base}")
     summary.append(f"Number of Zones: {nb_zones}")
@@ -434,11 +445,12 @@ def summarize_cgns_tree(pyTree: CGNSTree, verbose=True) -> None:
     if verbose:
         summary.append("Fields :")
         for field_names, sol_name, zone_name, base_name in fields:
-            for field_name in field_names:
-                summary.append(f"  {base_name}/{zone_name}/{sol_name}/{field_name}")
+            summary.extend(
+                f"  {base_name}/{zone_name}/{sol_name}/{field_name}"
+                for field_name in field_names
+            )
 
     print("\n".join(summary))
-    return None
 
 
 def flatten_cgns_tree(
@@ -476,7 +488,7 @@ def flatten_cgns_tree(
     return flat, cgns_types
 
 
-def nodes_to_tree(nodes: dict[str, CGNSTree]) -> Optional[CGNSTree]:
+def nodes_to_tree(nodes: dict[str, CGNSTree]) -> CGNSTree | None:
     """Reconstruct a CGNS tree from a dictionary of nodes keyed by their paths.
 
     Each node is assumed to follow the CGNSTree format:
@@ -555,8 +567,7 @@ def unflatten_cgns_tree(
         nodes[path] = [path.split("/")[-1], value, [], cgns_type]
 
     # Re-link nodes into tree structure
-    tree = nodes_to_tree(nodes)
-    return tree
+    return nodes_to_tree(nodes) or ["CGNSTree", None, [], "CGNSTree_t"]
 
 
 def update_features_for_CGNS_compatibility(
@@ -602,8 +613,8 @@ def update_features_for_CGNS_compatibility(
 
     Note:
         - The function creates a copy of the input features list to avoid modifying the original.
-        - Features with type 'field' automatically include their parent FlowSolution node
-          and GridLocation metadata.
+        - Features of a FlowSolution node, whatever its name, automatically include this
+          node and its GridLocation metadata.
         - Global features trigger inclusion of 'Global' and 'Global_times' nodes.
         - Spatial features (coordinates, elements, boundary conditions) include full zone
           hierarchy (Base, Zone, ZoneType, FamilyName) and related structural information.
@@ -620,24 +631,29 @@ def update_features_for_CGNS_compatibility(
     bases = set()
     spatial_features_b_z = set()
 
-    feat_to_append_from_fields = []
+    parents = set()
     for feat in features:
         details = get_feature_details_from_path(feat)
+        parts = feat.split("/")
         if "base" in details:
             bases.add(details["base"])
         if details["type"] == "global":
             bases.add("Global")
-        if details["type"] in ["elements", "coordinate", "boundary_condition", "field"]:
+        # Solutions can have any name: their content has the type "other".
+        in_solution = details["type"] == "field" or (
+            details["type"] == "other" and len(parts) > 3
+        )
+        if in_solution or details["type"] in [
+            "elements",
+            "coordinate",
+            "boundary_condition",
+        ]:
             spatial_features_b_z.add((details["base"], details["zone"]))
-        if details["type"] == "field":
-            parts = feat.split("/")
-            root = "/".join(parts[:-1])
-            if root not in features:
-                feat_to_append_from_fields.append(root)
-
-    for feat in feat_to_append_from_fields:
-        features.append(feat)
-        features.append(feat + "/GridLocation")
+        if in_solution:
+            parents.add("/".join(parts[:3]) + "/GridLocation")
+        if details["type"] in ["zone", "field", "other"]:
+            parents.update("/".join(parts[:n]) for n in range(1, len(parts)))
+    features += parents - set(features)
 
     if "Global" in bases:
         features.append("Global")
@@ -700,14 +716,5 @@ def update_features_for_CGNS_compatibility(
             features.append(f"{b}/{child}")
             features.append(f"{b}/{child}_times")
 
-    feat_times_to_append = []
-    for feat in features:
-        if not feat.endswith("_times"):
-            feat_times_to_append.append(feat)
-
-    for feat in feat_times_to_append:
-        features.append(feat + "_times")
-
-    features = list(set(features))
-
-    return features
+    times = {f"{feat}_times" for feat in features if not feat.endswith("_times")}
+    return list(times.union(features))

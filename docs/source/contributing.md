@@ -57,7 +57,8 @@ For feature requests:
     - Using conda (Windows, macOS and Linux):
 
       ```bash
-      conda env create -n plaid-dev python=3.12 -f environment.yml
+      conda env create -n plaid-dev -f environment.yml
+      conda activate plaid-dev
       pip install -e . --no-deps
       ```
 
@@ -72,7 +73,9 @@ For feature requests:
 To check the installation, you can run the unit test suite:
 
 ```bash
-uv run pytest tests
+uv run pytest tests             # one process per core
+uv run pytest tests --cov=src   # same, with the coverage
+uv run pytest tests -n 0        # one process, for a debugger or a single test
 ```
 
 To test further and learn about simple use cases, you can run and explore the examples:
@@ -81,6 +84,15 @@ To test further and learn about simple use cases, you can run and explore the ex
 cd examples
 uv run bash run_examples.sh           # [unix]
 uv run cmd /c .\run_examples.bat      # [win]
+```
+
+The CI runs them on Linux and Windows for each pull request. macOS is only tested every
+night on `main`, because GitHub often has no macOS runner available. If your change may
+behave differently on macOS, or before a release, start the "Tests and Examples" workflow
+by hand on your branch: it also tests macOS.
+
+```bash
+gh workflow run testing.yml --ref my-branch
 ```
 
 ## 5. Documentation
@@ -111,7 +123,7 @@ re-runs the script and fails if the working tree is not clean, so both the
 stubs and the navigation stay in sync with the source layout. The script is
 also invoked automatically at the start of ``uv run bash docs/generate_doc.sh``.
 
-## 6. Formatting and linting with Ruff
+## 6. Formatting, linting and type checking
 
 We use [**Ruff**](https://docs.astral.sh/ruff/) for linting and formatting.
 
@@ -124,13 +136,21 @@ uv run ruff --config ruff.toml check . --fix      # auto-fix linting issues
 uv run ruff --config ruff.toml format .           # auto-format code
 ```
 
+The same workflow runs [**Pyright**](https://microsoft.github.io/pyright/) at a
+pinned version, and fails on any error. Use Python 3.12, as the CI does:
+
+```bash
+uv sync --extra viewer
+uvx pyright@1.1.414 --pythonpath .venv/bin/python --level error
+```
+
 ## 7. Setting up pre-commit
 
 Pre-commit is configured to run the following hooks:
 
 - Ruff check
 - Ruff format
-- Pytest
+- Pytest, when you push only
 
 The selected hooks are defined in the `.pre-commit-config.yaml` file.
 
@@ -138,6 +158,7 @@ To run all hooks manually on the full codebase:
 
 ```bash
 uv run pre-commit run --all-files
+uv run pre-commit run --all-files --hook-stage pre-push
 ```
 
 You can also run (once):

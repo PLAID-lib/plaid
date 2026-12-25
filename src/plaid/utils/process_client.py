@@ -1,12 +1,17 @@
 """Class to use the /process capability of a server."""
 
 import json
+from contextlib import suppress
+from io import BytesIO
 from typing import Any
-from urllib import request
+from urllib import error, request
 
 from plaid.containers.sample import Sample
 from plaid.utils.json_codec import encode_json_value
 from plaid.utils.sample_json import sample_from_json_payload, sample_to_json_payload
+
+# Largest request accepted by ``plaid-serve``, see ``plaid.cli.serve.MAX_SAMPLE_IDS``.
+_SAMPLES_PER_REQUEST = 100
 
 
 class PlaidClient:
@@ -44,6 +49,10 @@ class PlaidClient:
         Returns:
             Decoded JSON response payload.
 
+        Raises:
+            urllib.error.HTTPError: If the server refuses the request. The text of the
+                error is the message of the server, when it sends one.
+
         """
         req = request.Request(
             url=f"{self.protocol}://{self.host}:{self.port}{self.endpoints[endpoint]}",
@@ -51,8 +60,22 @@ class PlaidClient:
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with request.urlopen(req, timeout=self.timeout) as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with request.urlopen(req, timeout=self.timeout) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except error.HTTPError as exc:
+            body, reason = b"", exc.reason
+            try:
+                # The body can be anything, or be cut: then, keep the standard reason.
+                with suppress(Exception):
+                    body = exc.read()
+                    message = json.loads(body)["error"]
+                    reason = message if isinstance(message, str) else reason
+            finally:
+                exc.close()
+            raise error.HTTPError(
+                exc.url, exc.code, reason, exc.headers, BytesIO(body)
+            ) from None
 
     def check_connection(self) -> bool:
         """Check if the server is healthy by querying the health endpoint."""
@@ -63,7 +86,7 @@ class PlaidClient:
                 print(f"Received data: {data}")
                 return False
             return True
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - any failure means no usable server
             print(f"Connection check failed: {e}")
             return False
 
@@ -118,6 +141,8 @@ class PlaidClient:
     def samples(self, sample_ids: list[int], split: str) -> list[Sample]:
         """Request samples from the server by sample IDs and split.
 
+        Several requests are sent when there are more IDs than the server accepts in one.
+
         Args:
             sample_ids: A list of integers representing the IDs of the samples to request.
             split: A string indicating the data split (e.g., "training", "validation", "test") from which to request the samples.
@@ -125,9 +150,13 @@ class PlaidClient:
         Returns:
             A list of Sample objects corresponding to the requested sample IDs and split.
         """
-        payload: dict[str, Any] = {"sample_ids": sample_ids, "split": split}
-        response = self._request_json("samples", payload)
-        return [
-            sample_from_json_payload(sample_payload)
-            for sample_payload in response["samples"]
-        ]
+        # The server refuses duplicates.
+        unique_ids = list(dict.fromkeys(sample_ids))
+        payloads: dict[int, Any] = {}
+        for start in range(0, len(unique_ids) or 1, _SAMPLES_PER_REQUEST):
+            batch = unique_ids[start : start + _SAMPLES_PER_REQUEST]
+            response = self._request_json(
+                "samples", {"sample_ids": batch, "split": split}
+            )
+            payloads.update(zip(batch, response["samples"], strict=True))
+        return [sample_from_json_payload(payloads[id_]) for id_ in sample_ids]

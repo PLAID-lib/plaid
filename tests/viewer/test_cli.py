@@ -2,12 +2,24 @@
 
 from __future__ import annotations
 
+import logging
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from plaid.viewer import cli as cli_mod
 from plaid.viewer.cli import _build_parser
+
+
+@pytest.fixture(autouse=True)
+def restore_log_level():
+    """Undo the log level that ``main`` sets, which other tests would inherit."""
+    logger = logging.getLogger("plaid")
+    level = logger.level
+    yield
+    logger.setLevel(level)
 
 
 def test_build_parser_defaults() -> None:
@@ -20,6 +32,7 @@ def test_build_parser_defaults() -> None:
     assert args.disable_dataset_change is False
     assert args.host == "127.0.0.1"
     assert args.port == 8080
+    assert args.allowed_host == []
     assert args.hub_repo is None
 
 
@@ -83,6 +96,7 @@ def test_main_wires_services_without_starting_real_runtime(
             calls.append(("allow-root-change", config.allow_root_change))
             calls.append(("initial-dataset-id", config.initial_dataset_id))
             calls.append(("allow-dataset-change", config.allow_dataset_change))
+            calls.append(("hosts", (config.host, config.allowed_hosts)))
 
         def add_hub_dataset(self, repo_id: str) -> str:
             calls.append(("hub", repo_id))
@@ -95,10 +109,12 @@ def test_main_wires_services_without_starting_real_runtime(
             calls.append(("artifact-cache", cache_path))
 
     class FakeServer:
-        def start(self, *, host: str, port: int, open_browser: bool) -> None:
-            calls.append(("start", (host, port, open_browser)))
+        def start(
+            self, *, host: str, port: int, open_browser: bool, timeout: int
+        ) -> None:
+            calls.append(("start", (host, port, open_browser, timeout)))
 
-    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002, ANN001, ANN002
+    def fake_import(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "plaid.viewer.trame_app.server" and "_reroute_c_stderr" in fromlist:
             return type(
                 "ServerModule",
@@ -127,6 +143,10 @@ def test_main_wires_services_without_starting_real_runtime(
                 "0.0.0.0",
                 "--port",
                 "9001",
+                "--allowed-host",
+                "node1",
+                "--allowed-host",
+                "node1.lan",
                 "--disable-root-change",
                 "--dataset-id",
                 "dataset-b",
@@ -145,7 +165,57 @@ def test_main_wires_services_without_starting_real_runtime(
     assert ("allow-root-change", False) in calls
     assert ("initial-dataset-id", "dataset-b") in calls
     assert ("allow-dataset-change", False) in calls
+    assert ("hosts", ("0.0.0.0", ("node1", "node1.lan"))) in calls
     assert ("hub", "org/repo") in calls
     assert ("hub", "bad/repo") in calls
     assert ("artifact-cache", tmp_path / "cache-root") in calls
-    assert ("start", ("0.0.0.0", 9001, False)) in calls
+    assert ("start", ("0.0.0.0", 9001, False, 0)) in calls
+
+
+def test_main_keeps_the_log_when_c_libraries_are_silenced(tmp_path: Path) -> None:
+    """Errors of the handlers reach the console, messages of HDF5 do not."""
+    code = (
+        "import logging, os, types\n"
+        "from plaid.viewer import cli\n"
+        "from plaid.viewer.trame_app import server\n"
+        "def start(**_kwargs):\n"
+        "    logging.getLogger('plaid').error('handler failed')\n"
+        "    logging.getLogger('plaid').info('handler ran')\n"
+        "    logging.getLogger('trame_server').info('trame detail')\n"
+        "    os.write(2, b'from C')\n"
+        "server.build_server = lambda *_args: types.SimpleNamespace(start=start)\n"
+        f"cli.main(['--datasets-root', {str(tmp_path)!r}])\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert process.returncode == 0, process.stderr
+    assert "handler failed" in process.stderr
+    assert "handler ran" in process.stderr
+    assert "trame detail" not in process.stderr
+    assert "from C" not in process.stderr
+
+
+@pytest.mark.parametrize("missing", ["trame", "trame_plotly", "trame_vtk", "vtk"])
+def test_main_tells_how_to_install_the_extra(missing: str) -> None:
+    """Without the ``viewer`` extra, the command gives no traceback."""
+    code = (
+        "import sys\n"
+        f"sys.modules[{missing!r}] = None\n"
+        "from plaid.viewer.cli import main\n"
+        "main([])\n"
+    )
+    process = subprocess.run(
+        [sys.executable, "-c", code], capture_output=True, text=True, timeout=120
+    )
+    assert process.returncode == 1
+    assert 'pip install "plaid[viewer]"' in process.stderr
+    assert "Traceback" not in process.stderr
+
+
+def test_main_without_the_extra_exits_with_a_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(sys.modules, "vtk", None)
+    with pytest.raises(SystemExit, match=r'pip install "plaid\[viewer\]"'):
+        cli_mod.main([])

@@ -192,4 +192,4 @@ def _normalize_cgns_string_value(value: Any, label: str) -> Any:
     """
     if not isinstance(value, str) or label not in _CHARACTER_VALUE_LABELS:
         return value
-    return np.frombuffer(value.encode("ascii"), dtype="|S1").copy()
+    return np.frombuffer(value.encode("utf-8"), dtype="|S1").copy()

@@ -8,11 +8,14 @@ function to return small in-memory stand-ins for ``dataset_dict`` and
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from plaid.containers.sample import Sample
+from plaid.storage import save_to_disk
 from plaid.viewer.config import ViewerConfig
 from plaid.viewer.models import SampleRef
 from plaid.viewer.services import PlaidDatasetService
@@ -64,9 +67,9 @@ class _FlatGlobalsConverter(_FakeConverter):
         variable_features: set[str],
         constant_features: set[str] | None = None,
     ) -> None:
-        from types import SimpleNamespace  # noqa: PLC0415
+        from types import SimpleNamespace
 
-        from plaid.storage.common.preprocessor import (  # noqa: PLC0415
+        from plaid.storage.common.preprocessor import (
             build_sample_dict,
         )
 
@@ -161,7 +164,7 @@ def _install_fake_init_from_disk(
         base_name = Path(path).name
         return payload[base_name]
 
-    import plaid.storage as storage  # noqa: PLC0415
+    import plaid.storage as storage
 
     monkeypatch.setattr(storage, "init_from_disk", _fake)
 
@@ -508,6 +511,15 @@ def test_extract_globals_reports_progress_for_each_split(
     ]
 
 
+def test_global_at_time_without_value() -> None:
+    """A Global that exists without value at one time does not borrow another one."""
+    import numpy as np
+
+    spec = np.array([[0.0, 0, -1], [1.0, -1, -1]])
+    assert _global_at_time([4.0], spec, 0.0) == 4.0
+    assert _global_at_time([4.0], spec, 1.0) is None
+
+
 def test_global_at_time_handles_missing_steps_and_matrix_values() -> None:
     """Flat Globals select matching time blocks and keep matrix row layout."""
     import numpy as np
@@ -624,7 +636,7 @@ def test_set_datasets_root_rejects_outside_sandbox(tmp_path: Path) -> None:
     service = PlaidDatasetService(
         ViewerConfig(datasets_root=sandbox, browse_roots=(sandbox,))
     )
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="outside the allowed browse roots"):
         service.set_datasets_root(outside)
 
 
@@ -649,6 +661,30 @@ def test_set_datasets_root_clear_and_rejects_non_directory(tmp_path: Path) -> No
     assert service.datasets_root is None
     with pytest.raises(ValueError):
         service.set_datasets_root(tmp_path / "missing")
+
+
+def test_set_datasets_root_forgets_datasets_of_the_same_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from plaid.storage.common import reader as reader_mod
+
+    for name in ("a", "b"):
+        _make_dataset_dir(tmp_path / name, "ds")
+    monkeypatch.setattr(reader_mod, "load_infos_from_disk", lambda _path: None)
+    monkeypatch.setattr(
+        reader_mod,
+        "load_metadata_from_disk",
+        lambda path: ({}, {f"Global/{Path(path).parent.name}": None}, {"s": {}}, {}),
+    )
+    service = PlaidDatasetService(
+        ViewerConfig(datasets_root=tmp_path / "a", browse_roots=(tmp_path,))
+    )
+    assert service.list_globals_paths("ds") == ["Global/a"]
+    service.set_features("ds", ["Global/a"])
+    service.set_datasets_root(tmp_path / "b")
+    assert service.list_globals_paths("ds") == ["Global/b"]
+    assert service._split_feature_keys("ds", "s") == {"Global/b"}
+    assert service.get_features("ds") is None
 
 
 def test_list_subdirs_returns_entries(tmp_path: Path) -> None:
@@ -705,7 +741,7 @@ def test_list_subdirs_rejects_outside_sandbox(tmp_path: Path) -> None:
     service = PlaidDatasetService(
         ViewerConfig(datasets_root=sandbox, browse_roots=(sandbox,))
     )
-    with pytest.raises(Exception):
+    with pytest.raises(ValueError, match="outside the allowed browse roots"):
         service.list_subdirs(outside)
 
 
@@ -723,7 +759,7 @@ def _install_fake_init_streaming_from_hub(
     def _fake(repo_id: str):
         return payload[repo_id]
 
-    import plaid.storage as storage  # noqa: PLC0415
+    import plaid.storage as storage
 
     monkeypatch.setattr(storage, "init_streaming_from_hub", _fake, raising=False)
 
@@ -734,6 +770,10 @@ def test_add_hub_dataset_rejects_invalid_repo_id(tmp_path: Path) -> None:
         service.add_hub_dataset("")
     with pytest.raises(ValueError):
         service.add_hub_dataset("missing-slash")
+    for repo_id in ("/abs/path", "../up", "org/..", "./here", "a/b/c"):
+        with pytest.raises(ValueError):
+            service.add_hub_dataset(repo_id)
+    assert service.hub_repos == ()
 
 
 def test_add_hub_dataset_is_listed_alongside_local(tmp_path: Path) -> None:
@@ -786,9 +826,11 @@ def test_remove_hub_dataset_clears_cache(
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     service.add_hub_dataset(repo_id)
     service.list_samples(repo_id)  # populates cache
-    assert repo_id in service._store_cache  # noqa: SLF001
+    assert repo_id in service._store_cache
+    service._split_feature_metadata[repo_id] = {"train": {"old"}}
     service.remove_hub_dataset(repo_id)
-    assert repo_id not in service._store_cache  # noqa: SLF001
+    assert repo_id not in service._store_cache
+    assert repo_id not in service._split_feature_metadata
     assert repo_id not in [d.dataset_id for d in service.list_datasets()]
 
 
@@ -949,15 +991,15 @@ def test_build_cursor_split_alias_and_missing_split(
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     service.add_hub_dataset(repo_id)
 
-    cursor = service._build_cursor(repo_id, None)  # noqa: SLF001
+    cursor = service._build_cursor(repo_id, None)
     assert next(cursor.iterator) is records[0]
 
-    service._store_cache[repo_id] = (  # noqa: SLF001
+    service._store_cache[repo_id] = (
         {"a": _FakeIterableDataset([]), "b": _FakeIterableDataset([])},
         {"a": object(), "b": object()},
     )
     with pytest.raises(KeyError):
-        service._build_cursor(repo_id, "missing")  # noqa: SLF001
+        service._build_cursor(repo_id, "missing")
 
 
 # ---------------------------------------------------------------------------
@@ -972,7 +1014,7 @@ def _install_fake_metadata(
     constant_schema: dict[str, dict[str, object]],
 ) -> None:
     """Patch metadata and infos readers so tests never access the network."""
-    from plaid.storage.common import reader as reader_mod  # noqa: PLC0415
+    from plaid.storage.common import reader as reader_mod
 
     def _fake(*_args, **_kwargs):
         return ({}, variable_schema, constant_schema, {})
@@ -1048,6 +1090,8 @@ def test_feature_catalogue_helpers_expose_bases_paths_and_globals(
     constant = {
         "train": {
             "": None,
+            "Base_2_2/Zone/ZoneType": None,
+            "Base_3_3/Zone/ZoneType": None,
             "Base_2_2/Zone/GridCoordinates/CoordinateX": None,
             "Base_2_2_times/Zone/GridCoordinates/CoordinateX": None,
             "Global_times/lift": None,
@@ -1065,6 +1109,7 @@ def test_feature_catalogue_helpers_expose_bases_paths_and_globals(
     assert service.list_base_paths("ds", "Base_2_2") == [
         "Base_2_2/Zone/GridCoordinates/CoordinateX",
         "Base_2_2/Zone/VertexFields/pressure",
+        "Base_2_2/Zone/ZoneType",
         "Base_2_2_times/Zone/GridCoordinates/CoordinateX",
         "Base_2_2_times/Zone/VertexFields/pressure_times",
     ]
@@ -1078,18 +1123,17 @@ def test_feature_catalogue_helpers_discover_cgns_bases_from_sample(
     import types
 
     _make_dataset_dir(tmp_path, "ds")
-    sample = types.SimpleNamespace(
-        get_base_names=lambda: ["Base_2_3", "Global", "Base_2_3_times"],
-        get_tree=lambda: [
-            "CGNSTree",
-            None,
-            [
-                ["Base_2_3", None, [["Zone", None, [], "Zone_t"]], "CGNSBase_t"],
-                ["Global", None, [], "CGNSBase_t"],
-            ],
-            "CGNSTree_t",
+    zone_type = ["ZoneType", None, [], "ZoneType_t"]
+    tree = [
+        "CGNSTree",
+        None,
+        [
+            ["Base_2_3", None, [["Zone", None, [zone_type], "Zone_t"]], "CGNSBase_t"],
+            ["Global", None, [["lift", None, [], "DataArray_t"]], "CGNSBase_t"],
         ],
-    )
+        "CGNSTree_t",
+    ]
+    sample = types.SimpleNamespace(data={0.0: tree})
     _install_fake_init_from_disk(
         monkeypatch,
         {
@@ -1106,7 +1150,11 @@ def test_feature_catalogue_helpers_discover_cgns_bases_from_sample(
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     assert service.list_available_bases("ds") == ["Base_2_3"]
-    assert service.list_base_paths("ds", "Base_2_3") == ["Base_2_3/Zone"]
+    assert service.list_base_paths("ds", "Base_2_3") == [
+        "Base_2_3/Zone",
+        "Base_2_3/Zone/ZoneType",
+    ]
+    assert service.list_globals_paths("ds") == ["Global/lift"]
 
 
 def test_cgns_catalogue_ignores_empty_and_invalid_splits(
@@ -1206,63 +1254,98 @@ def test_load_sample_without_filter_does_not_forward_features(
     assert converter.last_features is None
 
 
-def test_streaming_open_expands_features_via_cgns_helper(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+@pytest.mark.parametrize("varies", [True, False])
+@pytest.mark.parametrize(
+    "selection, expected",
+    [
+        (["Base/Zone/VertexFields/p"], {"Base/Zone/VertexFields/p"}),
+        (["Global/index"], {"Global/index"}),
+        ([], set()),
+        (
+            None,
+            {"Base/Zone/VertexFields/p", "Base/Zone/VertexFields/u", "Global/index"},
+        ),
+    ],
+)
+def test_streaming_loads_the_selected_features(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    backend: str,
+    varies: bool,
+    selection: list[str] | None,
+    expected: set[str],
 ) -> None:
-    """Streaming path: ``init_streaming_from_hub`` receives the expanded list.
+    """From a dataset saved by plaid, through the real readers and converters."""
+    import datasets
 
-    The expansion is delegated to
-    ``plaid.utils.cgns_helper.update_features_for_CGNS_compatibility``;
-    we patch that helper to a deterministic stub and assert the service
-    hands the stub's output through.
-    """
-    repo_id = "org/stream_filter"
-    variable = {"Base_2_2/Zone/VertexFields/pressure": None}
-    constant = {"train": {"Base": None, "Base_2_2/Zone": None}}
-    _install_fake_metadata(
-        monkeypatch, variable_schema=variable, constant_schema=constant
+    from plaid.storage import save_to_disk
+    from plaid.storage.common import reader as common_reader
+    from plaid.storage.hf_datasets import reader as hf_reader
+    from plaid.storage.zarr import reader as zarr_reader
+    from plaid.utils.cgns_helper import flatten_cgns_tree
+
+    def constructor(index: int) -> Sample:
+        n_nodes = 3 + index * varies
+        sample = Sample()
+        sample.init_base(2, 2, "Base")
+        sample.init_zone(np.array([[n_nodes, 1, 0]]), zone="Zone")
+        sample.set_nodes(np.arange(2.0 * n_nodes).reshape(n_nodes, 2))
+        for name in ("p", "u"):
+            sample.add_field(name, np.arange(n_nodes) + float(index))
+        sample.add_global("index", index)
+        return sample
+
+    hub = tmp_path / "hub"
+    save_to_disk(hub, constructor, {"train": [0, 1]}, backend=backend)
+
+    def hf_hub_download(repo_id: str, filename: str, repo_type: str) -> str:  # noqa: ARG001
+        return str(hub / filename)
+
+    def snapshot_download(repo_id: str, local_dir: Path, **_: object) -> str:  # noqa: ARG001
+        shutil.copytree(hub, local_dir, dirs_exist_ok=True)
+        return str(local_dir)
+
+    monkeypatch.setattr(common_reader, "snapshot_download", snapshot_download)
+    for module in (common_reader, zarr_reader):
+        monkeypatch.setattr(module, "hf_hub_download", hf_hub_download)
+    get_mapper = zarr_reader.fsspec.get_mapper
+    monkeypatch.setattr(
+        zarr_reader.fsspec,
+        "get_mapper",
+        lambda url, **_: get_mapper(str(hub / url.split("/resolve/main/")[1])),
     )
-
-    captured: dict[str, object] = {}
-
-    def _fake_init_streaming_from_hub(_repo, features=None):
-        captured["features"] = features
-        return (
-            {"train": _FakeDataset(range(1))},
-            {"train": _FakeConverter({0: object()})},
+    if backend == "hf_datasets":
+        parquet = str(tmp_path / "train.parquet")
+        datasets.load_from_disk(str(hub / "data"))["train"].to_parquet(parquet)
+        monkeypatch.setattr(
+            hf_reader,
+            "load_dataset",
+            lambda _repo, **kwargs: datasets.load_dataset(
+                "parquet", data_files={"train": parquet}, **kwargs
+            ),
         )
-
-    import plaid.storage as storage  # noqa: PLC0415
-
-    monkeypatch.setattr(
-        storage,
-        "init_streaming_from_hub",
-        _fake_init_streaming_from_hub,
-        raising=False,
-    )
-
-    from plaid.utils import cgns_helper  # noqa: PLC0415
-
-    def _fake_expand(features, _constant, _variable):
-        # Deterministic: append a sentinel so we can verify that the
-        # service actually routes through the helper instead of
-        # forwarding the raw user selection.
-        return sorted(set(features) | {"__expanded__"})
-
-    monkeypatch.setattr(
-        cgns_helper,
-        "update_features_for_CGNS_compatibility",
-        _fake_expand,
-    )
+    monkeypatch.delenv("HF_ENDPOINT", raising=False)
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
-    service.add_hub_dataset(repo_id)
-    service.set_features(repo_id, ["Base_2_2/Zone/VertexFields/pressure"])
-    service.list_samples(repo_id)  # triggers ``_open``
-    assert captured["features"] == [
-        "Base_2_2/Zone/VertexFields/pressure",
-        "__expanded__",
-    ]
+    service.add_hub_dataset("org/ds")
+    service.set_features("org/ds", selection)
+    service.advance_stream_cursor("org/ds", "train")
+    ref = service.advance_stream_cursor("org/ds", "train")
+    flat, _ = flatten_cgns_tree(service.load_sample(ref).get_tree())
+
+    controlled = {
+        "Base/Zone/VertexFields/p",
+        "Base/Zone/VertexFields/u",
+        "Global/index",
+    }
+    assert controlled & set(flat) == expected
+    if "Global/index" in expected:
+        assert flat["Global/index"] == 1
+    if selection != ["Global/index"]:
+        np.testing.assert_array_equal(
+            flat["Base/Zone/GridCoordinates/CoordinateX"], [0, 2, 4, 6][: 3 + varies]
+        )
 
 
 def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
@@ -1296,21 +1379,13 @@ def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
             {"train": _FakeConverter({0: object()})},
         )
 
-    import plaid.storage as storage  # noqa: PLC0415
+    import plaid.storage as storage
 
     monkeypatch.setattr(
         storage,
         "init_streaming_from_hub",
         _fake_init_streaming_from_hub,
         raising=False,
-    )
-
-    from plaid.utils import cgns_helper  # noqa: PLC0415
-
-    monkeypatch.setattr(
-        cgns_helper,
-        "update_features_for_CGNS_compatibility",
-        lambda features, _constant, _variable: sorted(features),
     )
 
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
@@ -1322,67 +1397,6 @@ def test_streaming_open_empty_filter_keeps_geometry_but_drops_globals(
         "Base_2_2/Zone",
         "Base_2_2/Zone/GridCoordinates/CoordinateX",
     ]
-
-
-def test_streaming_hf_requests_only_parquet_columns_on_next(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Hub constants must not be requested as Parquet columns on Next."""
-    from types import SimpleNamespace  # noqa: PLC0415
-
-    import pyarrow as pa  # noqa: PLC0415
-
-    import plaid.storage as storage  # noqa: PLC0415
-    from plaid.storage.common import reader as reader_mod  # noqa: PLC0415
-
-    repo_id = "org/force_asr"
-    base = "Base_2_2"
-    zone = f"{base}/Zone"
-    coordinate = f"{zone}/GridCoordinates/CoordinateX"
-    constant = {
-        "train": {
-            base: None,
-            f"{base}_times": None,
-            zone: None,
-            f"{zone}_times": None,
-            f"{zone}/ZoneType": None,
-            f"{zone}/ZoneType_times": None,
-            f"{zone}/GridCoordinates": None,
-            f"{zone}/GridCoordinates_times": None,
-            f"{zone}/VertexFields": None,
-            f"{zone}/VertexFields_times": None,
-        }
-    }
-    variable = {coordinate: None, f"{coordinate}_times": None}
-    _install_fake_metadata(
-        monkeypatch, variable_schema=variable, constant_schema=constant
-    )
-    monkeypatch.setattr(
-        reader_mod,
-        "load_infos_from_hub",
-        lambda _repo: SimpleNamespace(storage_backend="hf_datasets"),
-    )
-    requested: list[str] = []
-
-    def fake_init(_repo: str, features=None):
-        requested[:] = features or []
-
-        def rows():
-            missing = set(requested) - set(variable)
-            if missing:
-                raise pa.ArrowInvalid(f"No match for FieldRef.Name({min(missing)})")
-            yield {coordinate: [0.0]}
-
-        return {"train": rows()}, {"train": object()}
-
-    monkeypatch.setattr(storage, "init_streaming_from_hub", fake_init)
-    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
-    service.add_hub_dataset(repo_id)
-    service.set_features(repo_id, [coordinate])
-
-    service.advance_stream_cursor(repo_id, "train")
-
-    assert requested == sorted(variable)
 
 
 def test_set_features_invalidates_store_cache(
@@ -1406,9 +1420,9 @@ def test_set_features_invalidates_store_cache(
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     service.list_samples("ds")  # populates cache
-    assert "ds" in service._store_cache  # noqa: SLF001
+    assert "ds" in service._store_cache
     service.set_features("ds", ["Base_2_2/Zone/VertexFields/pressure"])
-    assert "ds" not in service._store_cache  # noqa: SLF001
+    assert "ds" not in service._store_cache
 
 
 def test_get_and_clear_features(
@@ -1512,9 +1526,9 @@ def test_load_sample_cache_invalidated_on_set_features(
     ref = SampleRef(dataset_id="ds", split="train", sample_id="0")
     service.load_sample(ref)
     # Cache populated under the "no filter" key.
-    assert len(service._sample_cache) == 1  # noqa: SLF001
+    assert len(service._sample_cache) == 1
     service.set_features("ds", ["Base_2_2/Zone/VertexFields/pressure"])
-    assert len(service._sample_cache) == 0  # noqa: SLF001
+    assert len(service._sample_cache) == 0
 
 
 def test_split_feature_keys_falls_back_to_dataset_union(
@@ -1527,8 +1541,8 @@ def test_split_feature_keys_falls_back_to_dataset_union(
         constant_schema={"train": {"const": None}},
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
-    assert service._split_feature_keys("ds", "train") == {"var", "const"}  # noqa: SLF001
-    assert service._split_feature_keys("ds", "missing") == {"var", "const"}  # noqa: SLF001
+    assert service._split_feature_keys("ds", "train") == {"var", "const"}
+    assert service._split_feature_keys("ds", "missing") == {"var", "const"}
 
 
 def test_open_raises_for_empty_dataset(
@@ -1560,7 +1574,7 @@ def test_open_hub_feature_keyerror_falls_back_unfiltered(
             "train": _FakeConverter({0: object()})
         }
 
-    import plaid.storage as storage  # noqa: PLC0415
+    import plaid.storage as storage
 
     monkeypatch.setattr(storage, "init_streaming_from_hub", fake_init, raising=False)
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
@@ -1640,12 +1654,6 @@ class _SummarySample:
     def get_all_time_values(self):
         return [2, 1]
 
-    def get_scalar_names(self):
-        return ["s"]
-
-    def get_scalar(self, _name: str):
-        return 3
-
     def get_global_names(self, **_kwargs):
         return ["IterationValues", "TimeValues", "g", "bad"]
 
@@ -1658,7 +1666,7 @@ class _SummarySample:
         return self._report
 
 
-def test_summary_time_globals_and_validation(
+def test_time_globals_and_validation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _make_dataset_dir(tmp_path, "ds")
@@ -1674,8 +1682,6 @@ def test_summary_time_globals_and_validation(
     )
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     ref = SampleRef("ds", "train", "0")
-    summary = service.get_sample_summary(ref)
-    assert summary.globals == {"s": "3"}
     assert service.list_time_values(ref) == [1.0, 2.0]
     assert service.describe_globals(ref) == [
         {"name": "g", "shape": [], "dtype": "int", "preview": "4"}
@@ -1757,7 +1763,7 @@ def test_describe_globals_all_times_empty_when_no_time_axis(
     """Static (time-less) samples produce an empty ``by_time`` mapping."""
     _make_dataset_dir(tmp_path, "ds")
     sample = _SummarySample()
-    sample.get_all_time_values = lambda: []
+    sample.get_all_time_values = list
     _install_fake_init_from_disk(
         monkeypatch,
         {
@@ -1868,21 +1874,77 @@ def test_time_globals_and_validation_error_branches(
 def test_dataset_dir_and_infos_helpers(tmp_path: Path) -> None:
     service = PlaidDatasetService(ViewerConfig())
     with pytest.raises(FileNotFoundError):
-        service._dataset_dir("ds")  # noqa: SLF001
+        service._dataset_dir("ds")
     service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
     with pytest.raises(FileNotFoundError):
-        service._dataset_dir("missing")  # noqa: SLF001
+        service._dataset_dir("missing")
     base = _make_dataset_dir(tmp_path, "ds")
-    assert PlaidDatasetService._load_infos(base) is None  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) is None
     (base / "infos.json").write_text("bad")
-    assert PlaidDatasetService._load_infos(base) is None  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) is None
     (base / "infos.json").write_text('{"a": 1}')
-    assert PlaidDatasetService._load_infos(base) == {"a": 1}  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) == {"a": 1}
     (base / "infos.json").unlink()
     (base / "infos.yaml").write_text("a: 2")
-    assert PlaidDatasetService._load_infos(base) == {"a": 2}  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) == {"a": 2}
     (base / "infos.yaml").write_text("a: [")
-    assert PlaidDatasetService._load_infos(base) is None  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) is None
+
+
+@pytest.mark.parametrize("dataset_id", ["", ".", "..", "../out", "root/../../out"])
+def test_dataset_ids_cannot_leave_the_root(tmp_path: Path, dataset_id: str) -> None:
+    root = tmp_path / "root"
+    _make_dataset_dir(root, "root")
+    _make_dataset_dir(tmp_path, "out")
+    service = PlaidDatasetService(ViewerConfig(datasets_root=root))
+    for bad_id in (dataset_id, str(tmp_path / "out")):
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.get_dataset(bad_id)
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.list_samples(bad_id)
+        with pytest.raises(ValueError, match="Invalid dataset id"):
+            service.list_available_features(bad_id)
+
+
+def test_linked_datasets_remain_available(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A link placed in the root by its owner is a regular dataset."""
+    root = tmp_path / "root"
+    root.mkdir()
+    target = _make_dataset_dir(tmp_path, "elsewhere")
+    try:
+        (root / "linked").symlink_to(target, target_is_directory=True)
+    except OSError:  # pragma: no cover - Windows without link privilege
+        pytest.skip("symbolic links are not available")
+    split = {"train": _FakeDataset(range(2))}
+    _install_fake_init_from_disk(
+        monkeypatch, {"linked": (split, {"train": _FakeConverter({})})}
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=root))
+    assert [d.dataset_id for d in service.list_datasets()] == ["linked"]
+    assert service.get_dataset("linked").splits == {"train": 2}
+
+
+def test_pinned_dataset_is_the_only_one_served(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    payload = {}
+    for name in ("first", "second"):
+        _make_dataset_dir(tmp_path, name)
+        payload[name] = (
+            {"train": _FakeDataset(range(1))},
+            {"train": _FakeConverter({0: name})},
+        )
+    _install_fake_init_from_disk(monkeypatch, payload)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    service.list_samples("second")  # Already cached when the pin is set.
+    service.pin_dataset("first")
+    assert service.load_sample(SampleRef("first", "train", "0")) == "first"
+    with pytest.raises(PermissionError):
+        service.load_sample(SampleRef("second", "train", "0"))
+    with pytest.raises(PermissionError):
+        service.list_available_features("second")
 
 
 def test_load_infos_handles_read_errors(
@@ -1893,55 +1955,20 @@ def test_load_infos_handles_read_errors(
 
     original_read_text = Path.read_text
 
-    def broken_read_text(self: Path, *args, **kwargs):  # noqa: ANN002, ANN003
+    def broken_read_text(self: Path, *args, **kwargs):
         if self.name == "infos.json":
             raise OSError("boom")
         return original_read_text(self, *args, **kwargs)
 
     monkeypatch.setattr(Path, "read_text", broken_read_text)
-    assert PlaidDatasetService._load_infos(base) is None  # noqa: SLF001
+    assert PlaidDatasetService._load_infos(base) is None
 
 
-def test_time_keys_describe_tree_empty_and_cached_service(tmp_path: Path) -> None:
+def test_time_keys_empty_and_cached_service(tmp_path: Path) -> None:
     import types
 
-    from CGNS.PAT import cgnskeywords as CK
-
     sample = types.SimpleNamespace(features=types.SimpleNamespace(data={}))
-    assert PlaidDatasetService._time_keys(sample) == []  # noqa: SLF001
-    assert PlaidDatasetService._describe_tree(sample, []) == (
-        {},
-        {},
-        {},
-    ) or PlaidDatasetService._describe_tree(sample, []) == ([], {}, {})  # noqa: SLF001
-
-    visual_base = [
-        "Base",
-        None,
-        [
-            [
-                "Zone",
-                None,
-                [
-                    [
-                        "FlowSolution",
-                        None,
-                        [["Pressure", None, [], CK.DataArray_ts]],
-                        CK.FlowSolution_ts,
-                    ]
-                ],
-                CK.Zone_ts,
-            ]
-        ],
-        CK.CGNSBase_ts,
-    ]
-    tree = ["CGNSTree", None, [visual_base], "CGNSTree_t"]
-    sample = types.SimpleNamespace(data={0.0: tree})
-    assert PlaidDatasetService._describe_tree(sample, [0.0]) == (  # noqa: SLF001
-        ["Base"],
-        {"Base": ["Zone"]},
-        {"Base": ["Pressure"]},
-    )
+    assert PlaidDatasetService._time_keys(sample) == []
     _cached_service.cache_clear()
     assert _cached_service(str(tmp_path)) is _cached_service(str(tmp_path))
 
@@ -2140,3 +2167,101 @@ def test_extract_globals_without_time_selector_preserves_raw_histories(
     assert values["Global/missing"] is None
     assert requests == [(0, ["Global/a", "Global/a_times", "Global/missing"])]
     assert converter.feature_requests == []
+
+
+@pytest.mark.parametrize("backend", ["zarr", "hf_datasets"])
+def test_extract_globals_with_accented_text(tmp_path: Path, backend: str) -> None:
+    """Text is stored as UTF-8 by ``zarr`` and ``hf_datasets``."""
+    import numpy as np
+
+    from plaid.storage import save_to_disk
+    from plaid.viewer.global_plots import iter_globals_csv
+
+    texts = ["été".encode(), b"hiver"]
+
+    def constructor(index):
+        sample = Sample()
+        sample.add_global("season", np.frombuffer(texts[index], dtype="S1"))
+        return sample
+
+    save_to_disk(tmp_path / "ds", constructor, {"train": [0, 1]}, backend=backend)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    records = service.extract_globals("ds", time_step="first")
+    actual = [record["values"]["Global/season"] for record in records["train"]]
+    assert [value.tobytes() for value in actual] == texts
+    assert "été" in b"".join(iter_globals_csv(records)).decode("utf-8")
+
+
+def _mesh_sample(index: int, bases: dict[str, tuple[float, ...]]) -> Sample:
+    """Return a sample with a square, a field and a Global per base and time.
+
+    Args:
+        index: Shifts the values.
+        bases: Times of each base that has a mesh.
+    """
+    import numpy as np
+
+    sample = Sample()
+    for base, times in bases.items():
+        for time in times:
+            sample.init_base(2, 2, base, time=time)
+            sample.init_zone(np.array([[4, 1, 0]]), base=base, time=time)
+            square = np.array([[0.0, 0], [1, 0], [1, 1], [0, 1]]) + index
+            sample.set_nodes(square, base=base, time=time)
+            sample.add_field("p", np.arange(4.0) + index + time, base=base, time=time)
+            sample.add_global("load", index + time, time=time)
+    return sample
+
+
+@pytest.mark.parametrize("backend", ["cgns", "zarr", "hf_datasets"])
+def test_bases_with_a_mesh_are_offered_whatever_their_name(
+    tmp_path: Path, backend: str
+) -> None:
+    """Bases without zones and storage paths are not bases to display."""
+    from plaid.storage import save_to_disk
+
+    def constructor(index: int) -> Sample:
+        sample = _mesh_sample(index, {"Fluid": (0.0, 1.0), "Base_2_2": (0.0, 1.0)})
+        sample.init_base(1, 1, "Tables", time=0.0)
+        return sample
+
+    save_to_disk(tmp_path / "ds", constructor, {"train": [0, 1]}, backend=backend)
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert service.list_available_bases("ds") == ["Base_2_2", "Fluid"]
+    assert "Global/load" in service.list_globals_paths("ds")
+    assert service.list_available_features("ds") == [
+        "Base_2_2/Zone/VertexFields/p",
+        "Fluid/Zone/VertexFields/p",
+    ]
+
+
+def test_cgns_bases_of_every_time_are_offered(tmp_path: Path) -> None:
+    """A user base may end with ``_times``, or exist only at a later time."""
+    from plaid.storage import save_to_disk
+
+    bases = {"Fluid": (0.0, 1.0), "Fluid_times": (0.0,), "Late": (1.0,)}
+    save_to_disk(
+        tmp_path / "ds",
+        lambda index: _mesh_sample(index, bases),
+        {"train": [0]},
+        backend="cgns",
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert service.list_available_bases("ds") == list(bases)
+
+
+def test_discover_sample_features_without_split_name(tmp_path: Path) -> None:
+    """A reference without split name designates the only split."""
+    samples = [Sample(), Sample()]
+    samples[0].add_global("common", 1.0)
+    samples[1].add_global("common", 2.0)
+    samples[1].add_global("rare", 3.0)
+    save_to_disk(
+        tmp_path / "ds", samples.__getitem__, {"train": [0, 1]}, backend="cgns"
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    assert "Global/rare" not in service.list_globals_paths("ds")
+
+    service.discover_sample_features(SampleRef("ds", None, "1"))
+
+    assert "Global/rare" in service.list_globals_paths("ds")

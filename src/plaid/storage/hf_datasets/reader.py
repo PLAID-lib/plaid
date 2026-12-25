@@ -16,16 +16,14 @@ import os
 import tempfile
 from collections.abc import Iterable
 from pathlib import Path
-from typing import Any, Optional, Union
+from typing import Any
 
 import datasets
 from datasets import load_dataset, load_from_disk
 from huggingface_hub import snapshot_download
 
-from plaid.storage.common.reader import (
-    load_infos_from_hub,
-    prepare_local_folder_for_download,
-)
+from plaid.storage.common.reader import load_infos_from_hub
+from plaid.storage.common.writer import prepare_folder
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +35,7 @@ logger = logging.getLogger(__name__)
 HFDatasetDict = Any
 
 
-def init_datasetdict_from_disk(path: Union[str, Path]) -> HFDatasetDict:
+def init_datasetdict_from_disk(path: str | Path) -> HFDatasetDict:
     """Initializes a DatasetDict from local disk files.
 
     Args:
@@ -64,11 +62,16 @@ def _split_download(
     repo_id: str,
     tmp_dir: str,
     output_folder: Path,
-) -> None:  # pragma: no cover
+) -> None:
     infos = load_infos_from_hub(repo_id=repo_id)
     split_names = list(infos.num_samples.keys())
     base = Path(tmp_dir) / "data"
-    data_files = {sn: str(base / f"{sn}*.parquet") for sn in split_names}
+    # Shard names of `push_to_hub`: `{sn}*` would also match the splits starting with `sn`.
+    # Old versions of `datasets` add a hash before the extension.
+    digits = "[0-9]" * 5
+    data_files = {
+        sn: str(base / f"{sn}-{digits}-of-{digits}*.parquet") for sn in split_names
+    }
     datasetdict = load_dataset(
         "parquet",
         data_files=data_files,
@@ -79,9 +82,9 @@ def _split_download(
 
 def download_datasetdict_from_hub(
     repo_id: str,
-    local_dir: Union[str, Path],
-    split_ids: Optional[dict[str, Iterable[int]]] = None,  # noqa: ARG001
-    features: Optional[list[str]] = None,  # noqa: ARG001
+    local_dir: str | Path,
+    split_ids: dict[str, Iterable[int]] | None = None,  # noqa: ARG001
+    features: list[str] | None = None,  # noqa: ARG001
     overwrite: bool = False,
 ) -> Path:
     """Downloads a dataset from Hugging Face Hub to local directory.
@@ -91,17 +94,19 @@ def download_datasetdict_from_hub(
         local_dir (Union[str, Path]): Local directory to download to.
         split_ids (Optional[dict[str, Iterable[int]]]): Unused parameter for split selection.
         features (Optional[list[str]]): Unused parameter for feature selection.
-        overwrite (bool): Whether to overwrite existing directory.
+        overwrite (bool): If True, replaces an existing local directory once the download is
+            complete: both need disk space meanwhile. A failed download leaves the
+            existing one untouched.
 
     Returns:
         str: Path to the downloaded dataset.
     """
-    output_folder = prepare_local_folder_for_download(
-        local_dir,
-        overwrite=overwrite,
-    )
+    output_folder = Path(local_dir).expanduser()
 
-    with tempfile.TemporaryDirectory() as tmp_dir:
+    with (
+        prepare_folder(output_folder, overwrite) as folder,
+        tempfile.TemporaryDirectory() as tmp_dir,
+    ):
         snapshot_download(
             repo_id=repo_id,
             repo_type="dataset",
@@ -111,7 +116,7 @@ def download_datasetdict_from_hub(
         _split_download(
             repo_id=repo_id,
             tmp_dir=tmp_dir,
-            output_folder=output_folder,
+            output_folder=folder,
         )
 
     return output_folder
@@ -119,8 +124,8 @@ def download_datasetdict_from_hub(
 
 def init_datasetdict_streaming_from_hub(
     repo_id: str,
-    split_ids: Optional[dict[str, Iterable[int]]] = None,  # noqa: ARG001
-    features: Optional[list[str]] = None,
+    split_ids: dict[str, Iterable[int]] | None = None,  # noqa: ARG001
+    features: list[str] | None = None,
 ) -> Any:  # pragma: no cover
     """Initializes a streaming DatasetDict from Hugging Face Hub.
 

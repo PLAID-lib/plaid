@@ -1,15 +1,61 @@
 """This file defines shared pytest fixtures and test configurations."""
 
 import copy
+import os
+import socket
+import sys
+from collections import Counter
+
+import pytest
+
+# Each pytest-xdist worker would otherwise start one thread per core. Set it before the
+# compiled libraries are imported.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
 
 import numpy as np
-import pytest
 from Muscat.Bridges.CGNSBridge import MeshToCGNS
 from Muscat.MeshTools import MeshCreationTools as MCT
 
 from plaid.containers.sample import Sample
 from plaid.infos import Infos
 from plaid.types import CGNSTree
+
+_crashes = Counter()
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_handlecrashitem(crashitem, report, sched):
+    """Run a test again, twice at most, when it kills its pytest-xdist worker.
+
+    On Windows, CGNS.MAP.save of pyCGNS 6.3.5 crashes at times, likely because it reads
+    its context after freeing it. Remove this hook once pyCGNS is fixed.
+    """
+    _crashes[crashitem] += 1
+    if sys.platform == "win32" and _crashes[crashitem] <= 2:
+        sched.mark_test_pending(crashitem)
+        report.outcome = "rerun"
+
+
+@pytest.fixture()
+def loopback(monkeypatch) -> str:
+    """Address for the test servers, which every client connection then uses.
+
+    WSL can send the connections to 127.0.0.1 through Windows, which refuses some of them
+    or gives empty replies. Those between other loopback addresses stay in Linux.
+    """
+    if sys.platform != "linux":
+        return "127.0.0.1"
+    host = "127.0.0.2"
+    connect = socket.create_connection
+
+    def create_connection(address, *args, **kwargs):
+        kwargs["source_address"] = (host, 0)
+        return connect((host, address[1]), *args[:1], **kwargs)
+
+    monkeypatch.setattr(socket, "create_connection", create_connection)
+    # Called by HTTPServer: looking for the name of this address can take 30 s.
+    monkeypatch.setattr(socket, "getfqdn", lambda name="": name)
+    return host
 
 
 @pytest.fixture()
@@ -158,8 +204,7 @@ def muscat_mesh(nodes, triangles, vertex_field, cell_center_field, nodal_tags):
 
 @pytest.fixture()
 def tree(muscat_mesh):
-    tree = MeshToCGNS(muscat_mesh)
-    return tree
+    return MeshToCGNS(muscat_mesh)
 
 
 @pytest.fixture()
@@ -173,10 +218,7 @@ def sample_with_tree(tree: CGNSTree) -> Sample:
 @pytest.fixture()
 def samples_with_tree(nb_samples: int, sample_with_tree: Sample) -> list[Sample]:
     """Generate a list of Sample objects with a tree."""
-    sample_list = []
-    for _ in range(nb_samples):
-        sample_list.append(copy.deepcopy(sample_with_tree))
-    return sample_list
+    return [copy.deepcopy(sample_with_tree) for _ in range(nb_samples)]
 
 
 @pytest.fixture()

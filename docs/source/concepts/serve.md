@@ -8,33 +8,56 @@ authentication, authorization, or TLS.
 
 ## Start the server
 
-Run the server with a default dataset:
+Run the server with the dataset to serve:
 
 ```bash
 uv run plaid-serve --dataset /path/to/plaid_dataset
 ```
 
-By default, the server listens on `0.0.0.0:8000`. Use `--host` and `--port` to
-change the bind address and port:
+By default, the server listens on `127.0.0.1:8000`, so only local clients can
+connect. Use `--host` and `--port` to change the bind address and port. Pass
+`--host 0.0.0.0` to accept clients from other machines, on a trusted network only:
 
 ```bash
 uv run plaid-serve \
   --dataset /path/to/plaid_dataset \
-  --host 127.0.0.1 \
+  --host 0.0.0.0 \
   --port 9000
 ```
 
-If no default dataset is provided, each dataset request must include a dataset
-location in the JSON body using either `dataset` or `uri`.
+From another machine, use the IP address of the server, for example
+`http://192.0.2.7:9000`. To use a machine name instead, declare it with
+`--allowed-host`:
+
+```bash
+uv run plaid-serve \
+  --dataset /path/to/plaid_dataset \
+  --host 0.0.0.0 \
+  --port 9000 \
+  --allowed-host node1.example.com
+```
+
+To let each request choose its dataset, pass the directory that contains the
+datasets instead:
+
+```bash
+uv run plaid-serve --root /path/to/datasets
+```
+
+Each dataset request must then include a dataset location in the JSON body using
+either `dataset` or `uri`. The ParaView plugin and `PlaidClient` do not send one:
+use `--dataset` with them.
 
 ## Command-line options
 
 | Option | Description |
 | --- | --- |
-| `--host HOST` | Bind address. Defaults to `0.0.0.0`. |
+| `--host HOST` | Bind address. Defaults to `127.0.0.1`. |
 | `--port PORT` | Bind port. Defaults to `8000`. |
-| `--dataset PATH` | Default local PLAID dataset directory used by dataset endpoints. |
-| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_PORT` to the selected port, and stop the server when ParaView exits. The ParaView executable is read from `PARAVIEW_EXEC`. |
+| `--allowed-host NAME` | Machine name, without port, that clients use to reach the server. Repeat the option for several names. |
+| `--dataset PATH` | Local PLAID dataset directory to serve. Requests for any other dataset are refused. |
+| `--root PATH` | Directory containing the PLAID datasets that requests can select. Exactly one of `--dataset` and `--root` is required. |
+| `--ParaViewRun` | Launch ParaView with the PLAID plugin, set `PLAID_HOST` and `PLAID_PORT` to the address of this server, and stop the server when ParaView exits. The exit code is the one of ParaView. The ParaView executable is read from `PARAVIEW_EXEC`. |
 
 When `--ParaViewRun` is used, the launcher passes a generated script to
 ParaView to create and display a **Plaid Explorer** source. The script is kept
@@ -42,16 +65,35 @@ available until the launcher exits.
 
 ## Request conventions
 
-Dataset endpoints use `POST` with a JSON object body. The server resolves the
-dataset path in this order:
+Every request needs one `Host` header, which HTTP clients set from the URL. The
+server accepts any IP address, `localhost`, the `--host` value and the
+`--allowed-host` names, with or without a port. It answers HTTP 403 to any other
+host. Behind a reverse proxy, declare the name that the proxy forwards. Requests
+sent by the web pages of other sites are refused too.
+
+The server closes a connection on which nothing is sent or received for 30 seconds
+while it reads a request or sends a reply, or whose client reads less than a few KB/s. Loading a sample can take longer.
+
+Dataset endpoints use `POST` with a JSON object body of at most 1 MiB, whose size is
+given by `Content-Length`. Chunked bodies are refused with HTTP 400. The
+server resolves the dataset path in this order:
 
 1. the request `dataset` field;
 2. the request `uri` field;
 3. the `--dataset` value configured when the server was started.
 
 The current implementation loads datasets from local directories with
-`plaid.storage.init_from_disk`. A dataset path must exist and be a directory.
-Loaded datasets are cached by path for subsequent sample requests.
+`plaid.storage.init_from_disk`. Paths are resolved first, including `..` and
+symbolic links. With `--dataset`, the result must be that dataset. With `--root`,
+relative paths start from the root, and the result must be inside it: a link to a
+dataset stored elsewhere is refused.
+Loaded datasets are cached by resolved path for subsequent sample requests. When a
+dataset is replaced, for example by `save_to_disk(..., overwrite=True)`, the next
+request loads the new version, and one reply never mixes two versions. The server
+detects the change from `infos.yaml`: editing other files in place needs a restart.
+During the replacement itself, a request can get `Dataset is not available`: send it
+again. Windows cannot replace a `zarr` or `hf_datasets` dataset that the server has
+loaded: stop the server first.
 
 ## Discovery endpoints
 
@@ -142,7 +184,7 @@ Request fields:
 | --- | --- | --- |
 | `dataset` or `uri` | Required unless `--dataset` was provided | Local PLAID dataset directory. Values are stripped of surrounding whitespace. |
 | `split` | Required when the dataset has multiple splits | Split name such as `train`, `test`, or `OOD`. Values are stripped of surrounding whitespace. If the dataset has exactly one split, the split can be omitted. |
-| `sample_ids` | Yes | Non-empty list of non-negative integer sample IDs. |
+| `sample_ids` | Yes | List of 1 to 100 distinct non-negative integer sample IDs. Send several requests to get more samples. |
 
 The response shape is:
 
@@ -179,9 +221,12 @@ if client.check_connection():
     problem_definition = client.problem_definition()
     sample = client.samples(
         sample_ids=[0],
-        split=problem_definition["training_split"][0],
+        split=next(iter(problem_definition["train_split"])),
     )[0]
 ```
+
+When the server refuses a request, the client raises `urllib.error.HTTPError` with the
+message of the server.
 
 The same client also has a `process(...)` method for servers that implement
 `POST /process`, but `plaid-serve` itself intentionally does not implement that
@@ -224,6 +269,11 @@ zone names when the data is round-tripped through VTK field-data metadata. VTK
 character arrays containing only `0` and `1` are interpreted as mesh-tag masks;
 other arrays are treated as fields.
 
+CGNS stores the cells grouped by type: cell fields and tags are reordered
+with their cells, and a tag that has the name of a field is exported as `<name>_tag`,
+with a warning. Fields and globals that VTK cannot store, such as complex values or 3D
+globals, are ignored with a warning, and the mesh is still displayed.
+
 Uniform fixed-size unstructured VTK grids use bulk connectivity conversion for
 better performance. Mixed cell types and layouts that do not meet the fast-path
 requirements use per-cell conversion instead. Supported CGNS cell types are
@@ -236,8 +286,11 @@ as `ZoneType_t` and `GridLocation_t` may also be supplied as plain JSON strings;
 they are restored as one-byte character arrays.
 
 `plaid-serve --ParaViewRun` starts ParaView with the PLAID plugin and keeps the
-HTTP server alive until ParaView exits. The plugin reads the connection port
-from `PLAID_PORT` and can retrieve `/infos`, `/problem_definition`, and
+HTTP server alive until ParaView exits. Stopping the server with Ctrl-C or SIGTERM
+also stops ParaView, even when `PARAVIEW_EXEC` is a script that starts it. On Windows,
+only the program named by `PARAVIEW_EXEC` is stopped: use the ParaView executable, not
+a script. The plugin reads the address of the server
+from `PLAID_HOST` and `PLAID_PORT` and can retrieve `/infos`, `/problem_definition`, and
 `/samples` from the server.
 
 The launcher bundles the plugin and its CGNS JSON, JSON codec, and VTK conversion
@@ -376,8 +429,11 @@ invalid time metadata, and duplicate timestamps are also reported explicitly.
 ## Error responses
 
 Validation errors return HTTP 400 with an `error` message. Typical validation
-errors include missing dataset paths, invalid JSON bodies, missing or invalid
-`sample_ids`, unknown splits, and non-string problem-definition names.
+errors include missing dataset paths, invalid JSON bodies or `Content-Length`, missing, invalid,
+repeated, unknown or too many `sample_ids`, unknown splits, unavailable problem definitions, and
+non-string problem-definition names. A dataset that is refused, missing or
+unreadable always returns `Dataset is not available`; the server log gives the
+cause of loading failures.
 
 Unknown `GET` routes return:
 
@@ -391,8 +447,8 @@ Unknown `POST` routes return:
 {"POST error": "Not Found"}
 ```
 
-Unexpected server errors return HTTP 500 with an `error` message and are logged
-by the server.
+Unexpected server errors return HTTP 500 with a generic `error` message; the
+details are logged by the server.
 
 
 ### Experimental reader Globals output

@@ -3,10 +3,12 @@
 import ast
 import builtins
 import copy
+import io
 import json
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
+from urllib import error
 
 import numpy as np
 import pytest
@@ -14,7 +16,10 @@ import vtk
 from vtk.util.vtkAlgorithm import VTKPythonAlgorithmBase
 
 from plaid import Sample
-from plaid.cli.paraview_plugin import get_ParaView_plugin_path_one_file
+from plaid.cli.paraview_plugin import (
+    get_ParaView_plugin_path,
+    get_ParaView_plugin_path_one_file,
+)
 from plaid.utils.cgns_helper import compare_cgns_trees
 from plaid.utils.cgns_vtk import VtkToCGNSTree
 from plaid.utils.sample_json import (
@@ -30,14 +35,13 @@ def load_plugin(tmp_path):
     directory = get_ParaView_plugin_path_one_file(tmp_path)
     path = Path(directory) / "PlaidParaViewPlugin.py"
 
-    def load(with_plaid=True):
+    def load(with_plaid=True, path=path):
         def decorator(*_args, **_kwargs):
             return lambda obj: obj
 
         decorators = SimpleNamespace(
-            **{
-                name: decorator
-                for name in (
+            **dict.fromkeys(
+                (
                     "reader",
                     "source",
                     "filter",
@@ -50,8 +54,9 @@ def load_plugin(tmp_path):
                     "input",
                     "datatype",
                     "dataarrayselection",
-                )
-            }
+                ),
+                decorator,
+            )
         )
 
         def filechooser(extensions, file_description):
@@ -99,6 +104,14 @@ def timed_sample():
     sample.add_tree(tree, time=2.0, in_place=False)
     sample.add_tree(tree, time=0.5, in_place=False)
     return sample_from_json(sample_to_json(sample))
+
+
+def test_unbundled_plugin_without_plaid_says_what_to_do(load_plugin):
+    """A plugin file loaded without plaid points to the bundled one."""
+    path = get_ParaView_plugin_path() / "PlaidParaViewPlugin.py"
+    namespace = load_plugin(with_plaid=False, path=path)
+    with pytest.raises(ImportError, match="get_ParaView_plugin_path_one_file"):
+        namespace["vtk_to_json_payload"](vtk.vtkUnstructuredGrid())
 
 
 @pytest.mark.parametrize("with_plaid", [True, False])
@@ -413,11 +426,16 @@ def test_experimental_vtk_reader_vtk_default_time(
     load_plugin, tmp_path, vtk_compatible_sample
 ):
     """Document VTK's synthetic zero time when a file lacks time metadata."""
-    tree = copy.deepcopy(vtk_compatible_sample.data[0.5])
-    for base in tree[2]:
-        base[2] = [child for child in base[2] if child[3] != "BaseIterativeData_t"]
+    h5py = pytest.importorskip("h5py")
+    tree = vtk_compatible_sample.data[0.5]
     path = tmp_path / "no_times"
     Sample(data={0.5: tree}).save_to_dir(path)
+    # `save_to_dir` always writes the times.
+    mesh_path = path / "meshes" / "mesh_000000000.cgns"
+    with h5py.File(mesh_path, "r+") as file:
+        for base in tree[2]:
+            if base[3] == "CGNSBase_t":
+                del file[base[0]]["Time"]
     reader = load_plugin(False)["PlaidSampleVTKReader"]()
     reader.SetFileName(str(path))
     assert reader.GetTimestepValues() == [0.0]
@@ -537,3 +555,347 @@ def test_experimental_globals_output_port_name():
         == '<OutputPort index="1" name="Globals" />'
         for decorator in reader.decorator_list
     )
+
+
+@pytest.mark.parametrize("class_name", ["PlaidExplorer", "PlaidDataSetReader"])
+def test_dataset_timesteps_follow_sample_and_split(load_plugin, class_name):
+    """Changing the sample or split refreshes the advertised timesteps."""
+    times = {("train", 0): [0.0], ("train", 1): [1.0, 2.0], ("test", 1): [3.0, 4.0]}
+
+    class Source(load_plugin()[class_name]):
+        """Serve in-memory samples while keeping the plugin caching logic."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": {"train": 2, "test": 2}}
+
+        def GetSampleData(self):
+            """Return empty trees at the times of the selected sample."""
+            return dict.fromkeys(times[self._selected_split, self.sample_id])
+
+    source = Source()
+    source.SetSelectedSplit("train")
+    assert source.GetTimestepValues() == [0.0]
+    source.SetSampleId(1)
+    assert source.GetTimestepValues() == [1.0, 2.0]
+    source.SetSelectedSplit("test")
+    assert source.GetTimestepValues() == [3.0, 4.0]
+    source.SetSelectedSplit(None)
+    assert source.GetTimestepValues() == [0]
+
+
+@pytest.mark.parametrize("class_name", ["PlaidExplorer", "PlaidDataSetReader"])
+def test_dataset_sample_is_the_requested_one(load_plugin, monkeypatch, class_name):
+    """The data follow the panel in any setting order, or an error is raised."""
+    plugin = load_plugin()
+    num_samples = {"train": 3, "test": 2}
+    monkeypatch.setitem(
+        plugin,
+        "init_from_disk",
+        lambda _path: (
+            {split: split for split in num_samples},
+            {
+                split: SimpleNamespace(
+                    to_plaid=lambda split, index: SimpleNamespace(
+                        data={0.0: (split, index)}
+                    )
+                )
+                for split in num_samples
+            },
+        ),
+    )
+    monkeypatch.setitem(plugin, "cgns_tree_from_json_payload", tuple)
+
+    class Source(plugin[class_name]):
+        """Replace the server and the disk, not the selection logic."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": num_samples}
+
+        def _request_json(self, _endpoint, payload):
+            """Return the requested sample as the server does."""
+            tree = (payload["split"], payload["sample_ids"][0])
+            return {"samples": [{"trees": [{"time": 0.0, "tree": tree}]}]}
+
+    # A state file sets the sample before the split.
+    source = Source()
+    source.SetSampleId(2)
+    source.SetSelectedSplit("train")
+    assert source.GetSampleData() == {0.0: ("train", 2)}
+
+    source.SetSelectedSplit("test")
+    with pytest.raises(
+        plugin["PlaidSourceError"], match="Split 'test' has 2 samples: .* sample 2"
+    ):
+        source.GetSampleData()
+    source.SetSelectedSplit("train")
+    assert source.GetSampleData() == {0.0: ("train", 2)}
+    source.SetSampleId(-1)
+    with pytest.raises(plugin["PlaidSourceError"], match="sample -1"):
+        source.GetSampleData()
+
+    # ParaView does not send the split again after a change of dataset.
+    source.SetSampleId(1)
+    source.SetSelectedSplit("test")
+    if class_name == "PlaidExplorer":
+        source.SetPortNB(9000)
+    else:
+        source.SetFileName("other")
+    assert source.GetSampleData() == {0.0: ("test", 1)}
+    del num_samples["test"]
+    source._CleanCache()
+    with pytest.raises(
+        plugin["PlaidSourceError"], match=r"no split 'test'.*\['train'\]"
+    ):
+        source.GetSampleData()
+
+
+def test_dataset_sources_open_on_the_first_sample():
+    """ParaView takes the middle of an integer range unless told otherwise."""
+    path = get_ParaView_plugin_path() / "PlaidParaViewPlugin.py"
+    text = path.read_text(encoding="utf-8")
+    assert text.count("<IntRangeDomain ") == 3
+    assert text.count('<IntRangeDomain name="range" default_mode="min">') == 3
+
+
+def test_explorer_setters_do_not_contact_the_server(load_plugin, monkeypatch):
+    """A script sets the properties before the address of the server is known."""
+    plugin = load_plugin()
+    urls = []
+    monkeypatch.setattr(plugin["request"], "urlopen", urls.append)
+    source = plugin["PlaidExplorer"]()
+    source.SetSampleId(0)
+    source.SetSelectedSplit("train")
+    source.SetHost("localhost")
+    source.SetPortNB(9000)
+    assert urls == []
+
+
+@pytest.fixture
+def vtk_messages():
+    """Collect the errors shown by the plugin in the output window.
+
+    As ParaView, this replaces the default window: on Windows, it is not ``stderr``.
+    """
+    messages = []
+
+    class OutputWindow(vtk.vtkOutputWindow):
+        def DisplayErrorText(self, text):
+            messages.append(text)
+
+    default, window = vtk.vtkOutputWindow.GetInstance(), OutputWindow()
+    vtk.vtkOutputWindow.SetInstance(window)
+    yield messages
+    vtk.vtkOutputWindow.SetInstance(default)
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [error.URLError(ConnectionRefusedError("refused")), TimeoutError("refused")],
+)
+def test_explorer_reports_an_unreachable_server_in_one_line(
+    load_plugin, monkeypatch, capfd, vtk_messages, failure
+):
+    """The user reads the address and the cause, not a Python traceback."""
+    plugin = load_plugin()
+
+    def fail(*_args, **_kwargs):
+        raise failure
+
+    monkeypatch.setattr(plugin["request"], "urlopen", fail)
+    source = plugin["PlaidExplorer"]()
+    source.SetPortNB(9000)
+    source.SetSelectedSplit("train")
+    assert source.GetAvailableSplits() == []
+    assert source.GetSampleIdRange() == (0, 0)
+    assert source.GetSomeTable() == ["Split Name", "Nb Samples"]
+    assert source.GetTimestepValues() == [0]
+    vtk_messages.clear()
+    capfd.readouterr()
+
+    source.Update()
+    output = "".join(capfd.readouterr())
+    assert set(vtk_messages) == {
+        "PLAID: the request to http://127.0.0.1:9000 failed: refused\n"
+    }
+    assert "Traceback" not in output
+    # The failure is not hidden from ParaView.
+    assert "returned failure for request" in output
+
+
+def _triangle(number_of_points: int) -> vtk.vtkUnstructuredGrid:
+    """Build a grid with one triangle, and maybe unused points."""
+    grid = vtk.vtkUnstructuredGrid()
+    points = vtk.vtkPoints()
+    for index in range(number_of_points):
+        points.InsertNextPoint(index, index % 2, 0)
+    grid.SetPoints(points)
+    grid.InsertNextCell(vtk.VTK_TRIANGLE, 3, (0, 1, 2))
+    return grid
+
+
+def _refuse(monkeypatch, plugin, body: bytes) -> list[error.HTTPError]:
+    """Make the server of the plugin refuse every request with this body."""
+    errors = []
+
+    def urlopen(req, timeout):  # noqa: ARG001 - urlopen keywords
+        failure = error.HTTPError(
+            req.full_url, 400, "Bad Request", {}, io.BytesIO(body)
+        )
+        errors.append(failure)
+        raise failure
+
+    monkeypatch.setattr(plugin["request"], "urlopen", urlopen)
+    return errors
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        (b'{"error": "use --allowed-host"}', "use --allowed-host"),
+        (b"<html>", "Bad Request"),
+        (b"[]", "Bad Request"),
+        (b'{"error": 3}', "Bad Request"),
+    ],
+)
+def test_plugin_shows_the_message_of_the_server(
+    load_plugin, monkeypatch, capsys, vtk_messages, body, reason
+):
+    """Both sources say why the server refused a request."""
+    plugin = load_plugin(False)
+    errors = _refuse(monkeypatch, plugin, body)
+    source = plugin["PlaidExplorer"]()
+    assert source.GetAvailableSplits() == []
+    assert vtk_messages == [
+        f"PLAID: the request to http://127.0.0.1:8000 failed: {reason}\n"
+    ]
+    assert not source.isServerOK()
+    assert capsys.readouterr().out == f"HTTP error: 400 {reason}\n"
+
+    process = plugin["PlaidProcess"]()
+    with pytest.raises(error.HTTPError, match=f"HTTP Error 400: {reason}"):
+        process.GetSampleData(_triangle(3))
+    assert capsys.readouterr().out == f"HTTP error: 400 {reason}\n"
+    assert len(errors) == 3
+    assert all(failure.closed for failure in errors)
+
+
+@pytest.mark.parametrize(
+    "class_name", ["PlaidExplorer", "PlaidDataSetReader", "PlaidProcess"]
+)
+def test_times_are_announced_in_order(load_plugin, monkeypatch, class_name):
+    """ParaView gets increasing times, and each one selects its own mesh."""
+    plugin = load_plugin()
+    points = {3.0: 5, 1.0: 3, 2.0: 4}
+    sample = Sample(
+        data={time: VtkToCGNSTree(_triangle(n)) for time, n in points.items()}
+    )
+    assert list(sample.data) == [3.0, 1.0, 2.0]
+    monkeypatch.setitem(
+        plugin,
+        "init_from_disk",
+        lambda _path: (
+            {"train": None},
+            {"train": SimpleNamespace(to_plaid=lambda *_args: sample)},
+        ),
+    )
+    payload = sample_to_json_payload(sample)
+    payload["trees"].sort(key=lambda entry: list(points).index(entry["time"]))
+
+    class Source(plugin[class_name]):
+        """Replace the server."""
+
+        def GetInfos(self):
+            """Return the split sizes."""
+            return {"num_samples": {"train": 1}}
+
+        def _request_json(self, _endpoint, _payload):
+            """Return the sample as a server does."""
+            return {"samples": [payload]}
+
+    source = Source()
+    if class_name == "PlaidProcess":
+        producer = vtk.vtkTrivialProducer()
+        producer.SetOutput(_triangle(3))
+        source.SetInputConnection(producer.GetOutputPort())
+    else:
+        source.SetSelectedSplit("train")
+        assert source.GetTimestepValues() == [1.0, 2.0, 3.0]
+    source.UpdateInformation()
+    info = source.GetOutputInformation(0)
+    executive = source.GetExecutive()
+    assert info.Get(executive.TIME_STEPS()) == (1.0, 2.0, 3.0)
+    assert info.Get(executive.TIME_RANGE()) == (1.0, 3.0)
+    for time in (2.0, 1.0, 3.0):
+        source.UpdateTimeStep(time)
+        assert source.GetOutputDataObject(0).GetNumberOfPoints() == points[time]
+
+
+@pytest.mark.parametrize(
+    ("class_name", "setter", "value", "url"),
+    [
+        ("PlaidExplorer", "SetHost", "node2", "http://node2:8000/samples"),
+        ("PlaidExplorer", "SetPortNB", 9000, "http://127.0.0.1:9000/samples"),
+        ("PlaidExplorer", "SetProcess", 1, "http://127.0.0.1:8000/process"),
+        ("PlaidProcess", "SetHost", "node2", "http://node2:8001/process"),
+        ("PlaidProcess", "SetPortNB", 9000, "http://127.0.0.1:9000/process"),
+        ("PlaidProcess", "SetProcessOperation", "b", "http://127.0.0.1:8001/process"),
+    ],
+)
+def test_data_of_the_previous_server_are_not_kept(
+    load_plugin, monkeypatch, class_name, setter, value, url
+):
+    """Changing the address or the process asks for the data again, once."""
+    plugin = load_plugin()
+    urls = []
+
+    def urlopen(req, timeout):  # noqa: ARG001 - urlopen keywords
+        urls.append(req.full_url)
+        trees = [{"time": float(len(urls)), "tree": None}]
+        reply = {"num_samples": {"train": 1}, "samples": [{"trees": trees}]}
+        return io.BytesIO(json.dumps(reply).encode())
+
+    monkeypatch.setattr(plugin["request"], "urlopen", urlopen)
+    monkeypatch.setitem(plugin, "cgns_tree_from_json_payload", lambda tree: tree)
+    source = plugin[class_name]()
+    arguments = (_triangle(3),) if class_name == "PlaidProcess" else ()
+    if class_name == "PlaidExplorer":
+        source.SetSelectedSplit("train")
+    before = source.GetSampleData(*arguments)
+    urls_before = len(urls)
+    getattr(source, setter)(value)
+    modified = source.GetMTime()
+    after = source.GetSampleData(*arguments)
+    assert after != before
+    assert urls[-1] == url
+    if setter in ("SetHost", "SetPortNB") and class_name == "PlaidExplorer":
+        assert urls[urls_before:] == [url.replace("samples", "infos"), url]
+    count = len(urls)
+    getattr(source, setter)(value)
+    assert source.GetSampleData(*arguments) is after
+    assert source.GetMTime() == modified
+    assert len(urls) == count
+
+
+def test_bundled_plugin_is_valid_for_the_python_of_paraview_5_11(tmp_path):
+    """Python 3.9 has no ``X | Y`` types, which are evaluated outside functions."""
+    directory = get_ParaView_plugin_path_one_file(tmp_path)
+    text = (Path(directory) / "PlaidParaViewPlugin.py").read_text()
+    tree = ast.parse(text, feature_version=(3, 9))
+
+    def evaluated_on_import(node):
+        for child in ast.iter_child_nodes(node):
+            if isinstance(node, (ast.FunctionDef, ast.Lambda)) and child in (
+                node.body if isinstance(node.body, list) else [node.body]
+            ):
+                continue
+            yield child
+            yield from evaluated_on_import(child)
+
+    unions = [
+        node.lineno
+        for node in evaluated_on_import(tree)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.BitOr)
+    ]
+    assert unions == []

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import stat
 from collections.abc import Callable
 from pathlib import Path
 
@@ -18,6 +20,24 @@ def test_ephemeral_cache_is_cleaned_up_on_close(tmp_path: Path, monkeypatch) -> 
     assert path.exists()
     cache.close()
     assert not path.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions only")
+@pytest.mark.parametrize("umask", [0o000, 0o022, 0o277])
+def test_cache_dir_is_private_whatever_the_umask(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, umask: int
+) -> None:
+    monkeypatch.setattr(cache_mod.tempfile, "tempdir", str(tmp_path))
+    previous = os.umask(umask)
+    try:
+        cache = CacheRoot(install_signal_handlers=False, run_orphan_sweep=False)
+    finally:
+        os.umask(previous)
+    with cache:
+        assert cache.path.parent == tmp_path
+        assert stat.S_IMODE(cache.path.stat().st_mode) == 0o700
+        (cache.path / "mesh.vtu").write_text("x")
+    assert not cache.path.exists()
 
 
 def test_context_manager_removes_ephemeral_dir(tmp_path: Path, monkeypatch) -> None:
@@ -40,8 +60,6 @@ def test_sweep_orphans_removes_dead_pid_dir(
 
 
 def test_sweep_orphans_keeps_live_pid_dir(tmp_path: Path) -> None:
-    import os
-
     live = tmp_path / f"plaid-viewer-{os.getpid()}-abc123def456"
     live.mkdir()
     removed = sweep_orphans(tmp_path)
@@ -192,7 +210,7 @@ def test_sweep_orphans_logs_rmtree_errors(
     victim = tmp_path / "plaid-viewer-999999-deadbeefcafe"
     victim.mkdir()
 
-    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001, FBT001, FBT002
+    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001
         raise OSError("boom")
 
     monkeypatch.setattr(cache_mod.shutil, "rmtree", broken_rmtree)
@@ -207,7 +225,7 @@ def test_cache_safe_cleanup_logs_errors(
     monkeypatch.setattr(cache_mod.tempfile, "gettempdir", lambda: str(tmp_path))
     cache = CacheRoot(install_signal_handlers=False, run_orphan_sweep=False)
 
-    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001, FBT001, FBT002
+    def broken_rmtree(_path: Path, ignore_errors: bool = False) -> None:  # noqa: ARG001
         raise RuntimeError("boom")
 
     monkeypatch.setattr(cache_mod.shutil, "rmtree", broken_rmtree)

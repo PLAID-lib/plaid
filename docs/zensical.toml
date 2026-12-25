@@ -69,6 +69,7 @@ nav = [
       { "cli" = [
         { "plaidcheck" = "api/cli/plaidcheck.md" },
         { "serve" = "api/cli/serve.md" },
+        { "tools" = "api/cli/tools.md" },
         { "paraview_plugin" = [
           { "__init__" = "api/cli/paraview_plugin/index.md" },
           { "PlaidParaViewPlugin" = "api/cli/paraview_plugin/PlaidParaViewPlugin.md" },
@@ -130,13 +131,22 @@ nav = [
         { "config" = "api/viewer/config.md" },
         { "global_plots" = "api/viewer/global_plots.md" },
         { "models" = "api/viewer/models.md" },
+        { "paraview_session" = "api/viewer/paraview_session.md" },
         { "preferences" = "api/viewer/preferences.md" },
         { "services" = [
           { "paraview_artifact_service" = "api/viewer/services/paraview_artifact_service.md" },
           { "plaid_dataset_service" = "api/viewer/services/plaid_dataset_service.md" },
         ] },
         { "trame_app" = [
+          { "dataset_sources" = "api/viewer/trame_app/dataset_sources.md" },
+          { "features" = "api/viewer/trame_app/features.md" },
+          { "globals_explorer" = "api/viewer/trame_app/globals_explorer.md" },
+          { "globals_helpers" = "api/viewer/trame_app/globals_helpers.md" },
+          { "layout" = "api/viewer/trame_app/layout.md" },
+          { "navigation" = "api/viewer/trame_app/navigation.md" },
           { "server" = "api/viewer/trame_app/server.md" },
+          { "time_axis" = "api/viewer/trame_app/time_axis.md" },
+          { "vtk_pipeline" = "api/viewer/trame_app/vtk_pipeline.md" },
         ] },
       ] },
     ] },

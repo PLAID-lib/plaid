@@ -3,6 +3,8 @@ channels:
   - conda-forge
   - nodefaults
 dependencies:
+  - python>=3.11.5,<3.15
+  - pip
 ##### RUN #####
 #---# base
   - tqdm
@@ -10,22 +12,24 @@ dependencies:
   - pyyaml
 #---# storage backends
   - pycgns-core
-  - zarr
+  - zarr>=3.1.2
 #---# SciML
-  - datasets
+  - datasets>=4
+  - huggingface_hub>=2.7,<3
   - numpy
 #---# data validation
   - beartype
   - pydantic
 ##### DEV/TESTS/EXAMPLES #####
 #---# mesh/graph libs
-  - muscat-core>=2.5.1
+  - muscat-core>=2.6.0
   - vtk
 #---# base
   - rich
 #---# testing
   - pytest
   - pytest-cov
+  - pytest-xdist
 #---# code formatters
   - ruff
 #---# dev
@@ -37,8 +41,8 @@ dependencies:
   - nbconvert
   - ipykernel
 ##### VIEWER #####
-  - skrub
+  - skrub>=0.10.1
   - trame
   - trame-vtk
-  - trame-vuetify
-  - trame-plotly
+  - trame-vuetify>=2.9
+  - trame-plotly>=3.1

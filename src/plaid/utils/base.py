@@ -14,8 +14,12 @@ def generate_random_ASCII(size: int = 16) -> str:
 
     Returns:
         str: A random ASCII string of the specified size.
+
+    Raises:
+        ValueError: If ``size`` is less than 1.
     """
-    assert size >= 1
+    if size < 1:
+        raise ValueError(f"size must be at least 1, got {size}")
     rnd_ = chr(np.random.randint(65, 91))
     for _ in range(size - 1):
         val_ = np.random.randint(91 - 65 + 10)
@@ -45,16 +49,10 @@ def safe_len(obj):
 class NotAllowedError(Exception):
     """Exception for not allowed usage."""
 
-    pass
-
 
 class ShapeError(Exception):
     """Exception for badly shaped tensors."""
 
-    pass
-
 
 class DeprecatedError(Exception):
     """Exception for deprecated methods."""
-
-    pass

@@ -76,24 +76,15 @@ def _build_cache_key(
     }
     if extra:
         payload["extra"] = dict(sorted(extra.items()))
-    digest = hashlib.sha256(
+    return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
-    return digest
 
 
-def _artifact_layout(
-    cache_root: Path, ref: SampleRef, cache_key: str
-) -> _ArtifactLayout:
-    split = ref.split if ref.split is not None else "_default"
-    root = (
-        cache_root
-        / "datasets"
-        / ref.dataset_id
-        / split
-        / ref.sample_id
-        / cache_key[:16]
-    )
+def _artifact_layout(cache_root: Path, cache_key: str) -> _ArtifactLayout:
+    # The key already identifies the sample. The parts of a ``SampleRef`` may come
+    # from the browser, so they are never used as path components.
+    root = cache_root / "datasets" / cache_key[:16]
     return _ArtifactLayout(
         root=root,
         meshes_dir=root / "meshes",
@@ -128,7 +119,7 @@ def _collect_time_values(sample) -> list[float]:
     data = getattr(sample, "data", None)
     if not data:
         return []
-    return sorted(float(t) for t in data.keys())
+    return sorted(float(t) for t in data)
 
 
 class ParaviewArtifactService:
@@ -175,10 +166,14 @@ class ParaviewArtifactService:
         The cache holds at most one artifact: any previously-ensured artifact
         whose layout root differs from ``ref``'s is removed from disk.
         """
+        # Two datasets roots may contain datasets with the same name.
+        root = getattr(self._dataset_service, "datasets_root", None)
         cache_key = _build_cache_key(
-            ref, export_version=self._export_version, extra=self._extra
+            ref,
+            export_version=self._export_version,
+            extra={**self._extra, "datasets_root": str(root)},
         )
-        layout = _artifact_layout(self._cache_root, ref, cache_key)
+        layout = _artifact_layout(self._cache_root, cache_key)
 
         # Evict the previous artifact (if any) as soon as the user requests
         # a different one. ``force`` always rebuilds the current one.
@@ -195,7 +190,13 @@ class ParaviewArtifactService:
         if layout.metadata_path.is_file() and not force:
             artifact = self._load_existing(layout, cache_key)
         else:
-            layout.root.mkdir(parents=True, exist_ok=True)
+            # ``Sample.save_to_dir`` creates the artifact directory itself and
+            # treats an existing directory as an overwrite (which logs a
+            # warning). Only create its parent and drop any stale partial
+            # artifact left by an interrupted export.
+            layout.root.parent.mkdir(parents=True, exist_ok=True)
+            if layout.root.exists():
+                shutil.rmtree(layout.root)
             artifact = self._create(ref, layout, cache_key)
         self._by_id = {artifact.artifact_id: artifact}
         self._current_root = layout.root
@@ -222,7 +223,6 @@ class ParaviewArtifactService:
         sample = self._dataset_service.load_sample(ref)
         times = _collect_time_values(sample)
 
-        layout.meshes_dir.mkdir(exist_ok=True)
         # PLAID writes one CGNS per timestep as ``meshes/mesh_{i:09d}.cgns``.
         sample.save_to_dir(layout.root, overwrite=True)
 

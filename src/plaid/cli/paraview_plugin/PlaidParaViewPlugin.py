@@ -9,22 +9,18 @@ import os
 import socket
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib import error, request
 
 import numpy as np
 import vtk
-
-try:
-    from paraview.util.vtkAlgorithm import (
-        VTKPythonAlgorithmBase,
-        smdomain,
-        smhint,
-        smproperty,
-        smproxy,
-    )
-except ImportError:
-    from vtk.util.vtkAlgorithm import VTKPythonAlgorithmBase
+from paraview.util.vtkAlgorithm import (  # pyright: ignore[reportMissingImports]
+    VTKPythonAlgorithmBase,
+    smdomain,
+    smhint,
+    smproperty,
+    smproxy,
+)
 
 try:
     from plaid.utils.cgns_json import (
@@ -36,7 +32,14 @@ except ImportError:
     # this import are in a try because for some cases the plaid library is not available (client server)
     # inthat case the body of the 2 include are injected into the plugin at run time using the function
     # get_ParaView_plugin_path_one_file
-    pass
+    def _missing_plaid(*_args, **_kwargs):
+        raise ImportError(
+            "plaid is not installed in ParaView: load the file written by "
+            "get_ParaView_plugin_path_one_file instead"
+        )
+
+    cgns_tree_from_json_payload = cgns_tree_to_json_payload = _missing_plaid
+    CGNSTreeToVtk = VtkToCGNSTree = _missing_plaid
 
 # this line is to include the import to make the plugin self-contain
 # do not modify the next line (see file function get_ParaView_plugin_path_one_file for the use case)
@@ -103,6 +106,25 @@ def find_closest_numpy(arr, target):
     return arr[idx]
 
 
+class PlaidSourceError(Exception):
+    """Error shown to the user as one line, without a Python traceback."""
+
+
+def report_error(exc):
+    """Show an error in the output messages of ParaView."""
+    vtk.vtkOutputWindow.GetInstance().DisplayErrorText(f"PLAID: {exc}\n")
+
+
+def use_server_message(exc):
+    """Replace the reason of an HTTP error by the message of the server, if any."""
+    try:
+        message = json.loads(exc.read())["error"]
+    except Exception:  # noqa: BLE001 - the body can be anything, or be cut
+        return
+    if isinstance(message, str):
+        exc.msg = message
+
+
 class PlaidDataSetBase(VTKPythonAlgorithmBase):
     """Base class for Plaid dataset readers and clients, providing common properties and caching logic."""
 
@@ -132,9 +154,37 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         self._info_cache = None
         self._problem_definition_cache = None
         self._timestep_values_cache = None
-        self._selected_split = ""
         self._sample_cache = None
         self.Modified()
+
+    def _GetPanelInfos(self):
+        """Return the dataset information, or no split if the server fails."""
+        try:
+            return self.GetInfos()
+        except PlaidSourceError as exc:
+            report_error(exc)
+            return {"num_samples": {}}
+
+    def _CheckSelection(self):
+        """Raise an error if the dataset does not have the selected sample.
+
+        The panel cannot be updated from here: reading another sample instead would
+        show data that do not match it.
+        """
+        if not self._selected_split:
+            return
+        num_samples = self.GetInfos()["num_samples"]
+        if self._selected_split not in num_samples:
+            raise PlaidSourceError(
+                f"The dataset has no split {self._selected_split!r}: "
+                f"select one of {list(num_samples)}"
+            )
+        size = int(num_samples[self._selected_split])
+        if not 0 <= self.sample_id < size:
+            raise PlaidSourceError(
+                f"Split {self._selected_split!r} has {size} samples: "
+                f"there is no sample {self.sample_id}"
+            )
 
     @smproperty.stringvector(
         name="SelectSplit",
@@ -153,12 +203,9 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         """Set the currently selected data split (e.g., 'training', 'validation', 'test')."""
         if self._selected_split != value:
             self._selected_split = value
+            self._timestep_values_cache = None
+            self._sample_cache = None
             self.Modified()
-            if isinstance(self._selected_split, str):
-                max_sample_id = self.GetSampleIdRange()[1]
-                self.sample_id = max(0, min(self.sample_id, max_sample_id))
-                self._sample_cache = None
-                self.Modified()
 
     @smproperty.intvector(
         name="SampleIdRangeInfo",
@@ -168,7 +215,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetSampleIdRange(self):
         """Return [min, max] bounds for the SampleId slider."""
-        infos = self.GetInfos()
+        infos = self._GetPanelInfos()
         if infos is None or self._selected_split not in infos["num_samples"]:
             return (0, 0)
         num_samples = int(infos["num_samples"][self._selected_split])
@@ -178,7 +225,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     @smproperty.stringvector(name="AvailableSplitsInfo", information_only="1")
     def GetAvailableSplits(self):
         """Return a list of available data splits (e.g., 'training', 'validation', 'test') for the current dataset."""
-        info = self.GetInfos()
+        info = self._GetPanelInfos()
         if self._selected_split is None and len(info["num_samples"].keys()):
             self.SetSelectedSplit(list(info["num_samples"])[0])
         print_debug(f"GetAvailableSplits {list(info['num_samples'].keys())}")
@@ -193,7 +240,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetSomeTable(self):
         """Return a table of information about the dataset, such as the number of samples in each split."""
-        info = self.GetInfos()
+        info = self._GetPanelInfos()
         print_debug(
             f"GetSomeTable {['Split Name', 'Nb Samples'] + [[str(k), str(v)] for k, v in info['num_samples'].items()]}"
         )
@@ -208,7 +255,7 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         immediate_update="1",
     )
     @smdomain.xml(
-        """<IntRangeDomain name="range" >
+        """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -216,13 +263,12 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         """
     )
     def SetSampleId(self, value):
-        """Set the current sample ID to view, with bounds checking against the available sample range."""
+        """Set the current sample ID to view."""
+        # Not checked here: the split can be set after the sample.
         value = int(value)
-        max_value = self.GetSampleIdRange()[1]
-        value = max(0, min(value, max_value))
         if self.sample_id != value:
             self.sample_id = value
-            self.timestep_values_cache = None
+            self._timestep_values_cache = None
             self._sample_cache = None
             self.Modified()
 
@@ -255,13 +301,15 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
         if out_info.Has(executive.UPDATE_TIME_STEP()):
             requested_time = float(out_info.Get(executive.UPDATE_TIME_STEP()))
         else:
-            # values = self.GetTimestepValues()
-            # requested_time = float(values[0]) if values else 0.0
             requested_time = 0.0
 
-        sample_data = self.GetSampleData()
+        try:
+            sample_data = self.GetSampleData()
+        except PlaidSourceError as exc:
+            report_error(exc)
+            return 0
 
-        if sample_data == "None":
+        if sample_data is None:
             return 1
 
         requested_time = find_closest_numpy(
@@ -281,16 +329,18 @@ class PlaidDataSetBase(VTKPythonAlgorithmBase):
     )
     def GetTimestepValues(self):
         """Return a list of available time steps for the currently selected sample and split, with caching."""
-        if (
-            (self._timestep_values_cache is None)
-            and (self._selected_split != "" and self._selected_split is not None)
-            and self.sample_id > -1
+        if (self._timestep_values_cache is None) and (
+            self._selected_split != "" and self._selected_split is not None
         ):
             print_debug(f"{self._timestep_values_cache=}")
             print_debug(f"{self._selected_split=}{type(self._selected_split)}")
             print_debug(f"{self.sample_id=}{type(self.sample_id)}")
-            sample_data = self.GetSampleData()
-            self._timestep_values_cache = [float(t) for t in sample_data.keys()]
+            try:
+                sample_data = self.GetSampleData()
+            except PlaidSourceError as exc:
+                report_error(exc)
+                return [0]
+            self._timestep_values_cache = sorted(float(t) for t in sample_data)
 
         if self._timestep_values_cache is None:
             print_debug(f"GetTimestepValues {[0]}")
@@ -361,7 +411,11 @@ class PlaidClientBase(PlaidDataSetBase):
                 )
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
-            print(f"HTTP error: {exc.code} {exc.reason}")
+            try:
+                use_server_message(exc)
+                print(f"HTTP error: {exc.code} {exc.reason}")
+            finally:
+                exc.close()
         except error.URLError as exc:
             # DNS failure, connection refused, unreachable host, etc.
             if isinstance(exc.reason, socket.timeout):
@@ -380,7 +434,7 @@ class PlaidClientBase(PlaidDataSetBase):
 
     def _request_json(
         self, endpoint: str, payload: Optional[dict[str, object]] = None
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
 
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
 
@@ -390,8 +444,20 @@ class PlaidClientBase(PlaidDataSetBase):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with request.urlopen(req, timeout=20) as response:
-            return json.loads(response.read().decode("utf-8"))
+        try:
+            with request.urlopen(req, timeout=20) as response:
+                return json.loads(response.read().decode("utf-8"))
+        except OSError as exc:
+            try:
+                if isinstance(exc, error.HTTPError):
+                    use_server_message(exc)
+                raise PlaidSourceError(
+                    f"the request to http://{self.host_name}:{self.port_nb} failed: "
+                    f"{getattr(exc, 'reason', exc)}"
+                ) from None
+            finally:
+                if isinstance(exc, error.HTTPError):
+                    exc.close()
 
     def GetProblemDefinition(self):
         """Fetch the problem definition from the server, with caching."""
@@ -417,7 +483,6 @@ class PlaidExplorer(PlaidClientBase):
     def __init__(self):
         super().__init__(nInputPorts=0, nOutputPorts=1)
 
-        self.timestep_values_cache: list[float] | None = None
         self.useProcess: bool = False
         self.input_features = ""
 
@@ -470,7 +535,7 @@ class PlaidExplorer(PlaidClientBase):
 
     @smproperty.intvector(name="SampleId", default_values="0", immediate_update="1")
     @smdomain.xml(
-        """<IntRangeDomain name="range" >
+        """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -478,7 +543,7 @@ class PlaidExplorer(PlaidClientBase):
         """
     )
     def SetSampleId(self, value):
-        """Set the current sample ID to view, with bounds checking against the available sample range."""
+        """Set the current sample ID to view."""
         print_debug(f"SetSampleId {value}")
         return super().SetSampleId(value)
 
@@ -515,6 +580,7 @@ class PlaidExplorer(PlaidClientBase):
     def GetSampleData(self):
         """Fetch sample data for the currently selected split and sample ID, with caching."""
         if self._sample_cache is None:
+            self._CheckSelection()
             endpoint = "/process" if self.useProcess else "/samples"
             payload = {
                 "sample_ids": [self.sample_id],
@@ -552,7 +618,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
             outputType="vtkUnstructuredGrid",
         )
         self._timestep_values_cache: list[float] | None = None
-        self._sample_cache = None
+        self._sample_cache: Optional[dict] = None
         self.host: str = plaid_process_server_default_host
         self.port_nb: int = plaid_process_server_default_port
         self.process_op: str = ""
@@ -629,7 +695,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
     def _request_json(
         self, endpoint: str, payload: Optional[dict[str, object]] = None
-    ) -> dict[str, object]:
+    ) -> dict[str, Any]:
         """Send a JSON request to the process server.
 
         Args:
@@ -657,7 +723,11 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
-            print(f"HTTP error: {exc.code} {exc.reason}")
+            try:
+                use_server_message(exc)
+                print(f"HTTP error: {exc.code} {exc.reason}")
+            finally:
+                exc.close()
             raise
         except error.URLError as exc:
             # DNS failure, connection refused, unreachable host, etc.
@@ -683,8 +753,6 @@ class PlaidProcess(VTKPythonAlgorithmBase):
         if out_info.Has(executive.UPDATE_TIME_STEP()):
             requested_time = float(out_info.Get(executive.UPDATE_TIME_STEP()))
         else:
-            # values = self.GetTimestepValues()
-            # requested_time = float(values[0]) if values else 0.0
             requested_time = 0.0
 
         if self._sample_cache is None:
@@ -696,7 +764,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
         sample_data = self._sample_cache
 
-        if sample_data == "None":
+        if sample_data is None:
             return 1
 
         requested_time = find_closest_numpy(
@@ -724,10 +792,10 @@ class PlaidProcess(VTKPythonAlgorithmBase):
 
         self.GetSampleData(input_data)
 
-        if len(self._timestep_values_cache) == 0:
+        time_steps = self._timestep_values_cache
+        if not time_steps:
             return 1
 
-        time_steps = self._timestep_values_cache
         out_info.Remove(executive.TIME_STEPS())
         out_info.Remove(executive.TIME_RANGE())
 
@@ -765,7 +833,7 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 time_value = float(entry["time"])
                 sample_data[time_value] = cgns_tree_from_json_payload(entry["tree"])
             self._sample_cache = sample_data
-            self._timestep_values_cache = [float(t) for t in sample_data.keys()]
+            self._timestep_values_cache = sorted(float(t) for t in sample_data)
 
             if self._timestep_values_cache is None:
                 print_debug(f"GetTimestepValues {[0]}")
@@ -826,7 +894,7 @@ class PlaidSingleSampleReaderBase(VTKPythonAlgorithmBase):
             info.Append(executive.TIME_RANGE(), times[-1])
         return 1
 
-    def _get_requested_output(self, info):
+    def _get_requested_output(self, info) -> tuple[Any, Optional[float]]:
         """Return the selected VTK object and time for pipeline information.
 
         Args:
@@ -1005,17 +1073,19 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
             columns.append(column)
             table.AddColumn(column)
         with h5py.File(str(path), "r") as stream:
-            if "Global" not in stream:
+            global_base = stream.get("Global")
+            if not isinstance(global_base, h5py.Group):
                 return table
-            for name, node in sorted(stream["Global"].items()):
+            for name, node in sorted(global_base.items()):
                 if not isinstance(node, h5py.Group):
                     continue
                 label = node.attrs.get("label", b"")
                 if isinstance(label, bytes):
                     label = label.decode("ascii")
-                if label != "DataArray_t" or " data" not in node:
+                data = node.get(" data")
+                if label != "DataArray_t" or not isinstance(data, h5py.Dataset):
                     continue
-                values = np.asarray(node[" data"][()])
+                values = np.asarray(data[()])
                 kind = node.attrs.get("type", b"")
                 if isinstance(kind, bytes):
                     kind = kind.decode("ascii")
@@ -1027,6 +1097,8 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
                     )
                     rows = [("", text)]
                 else:
+                    # CGNS files store dimensions in reverse (Fortran) order.
+                    values = values.T
                     rows = [
                         (str(index), str(values[index]))
                         for index in np.ndindex(values.shape)
@@ -1100,7 +1172,10 @@ class PlaidSampleVTKReader(PlaidSingleSampleReaderBase):
         """
         reader = vtk.vtkCGNSReader()
         errors = []
-        reader.AddObserver("ErrorEvent", lambda *_args: errors.append(True))
+        reader.AddObserver(
+            "ErrorEvent",  # pyright: ignore[reportArgumentType]
+            lambda *_args: errors.append(True),
+        )
         reader.SetFileName(str(path))
         reader.UpdateInformation()
         if time_value is not None and not errors:
@@ -1236,9 +1311,9 @@ try:
             super().__init__(
                 nInputPorts=0, nOutputPorts=1, outputType="vtkUnstructuredGrid"
             )
-            self._filename: Optional[str] = ""
-            self.datasetdict_cache = None
-            self.converterdict_cache = None
+            self._filename: str = ""
+            self.datasetdict_cache: Optional[dict[str, Any]] = None
+            self.converterdict_cache: Optional[dict[str, Any]] = None
 
         def _CleanCache(self):
             super()._CleanCache()
@@ -1246,7 +1321,6 @@ try:
             self.converterdict_cache = None
             self._info_cache = None
             self._problem_definition_cache = None
-            self._selected_split = ""
             self.Modified()
 
         @smproperty.stringvector(name="FileName")
@@ -1282,7 +1356,7 @@ try:
 
         @smproperty.intvector(name="SampleId", default_values="0", immediate_update="1")
         @smdomain.xml(
-            """<IntRangeDomain name="range" >
+            """<IntRangeDomain name="range" default_mode="min">
                 <RequiredProperties>
                     <Property name="SampleIdRangeInfo" function="RangeInfo" immediate_update="1" />
                 </RequiredProperties>
@@ -1290,7 +1364,7 @@ try:
         """
         )
         def SetSampleId(self, value):
-            """Set the current sample ID to view, with bounds checking against the available sample range."""
+            """Set the current sample ID to view."""
             return super().SetSampleId(value)
 
         @smproperty.stringvector(
@@ -1329,16 +1403,19 @@ try:
 
         def GetSampleData(self) -> dict[float, list]:
             """Fetch sample data for the currently selected split and sample ID from disk, with caching."""
-            if self._sample_cache is None:
-                if self.datasetdict_cache is None:
+            sample_data = self._sample_cache
+            if sample_data is None:
+                self._CheckSelection()
+                if self.datasetdict_cache is None or self.converterdict_cache is None:
                     self.datasetdict_cache, self.converterdict_cache = init_from_disk(
                         self._filename
                     )
 
-                self._sample_cache = self.converterdict_cache[
-                    self._selected_split
-                ].to_plaid(self.datasetdict_cache[self._selected_split], self.sample_id)
-            return self._sample_cache.data
+                sample = self.converterdict_cache[self._selected_split].to_plaid(
+                    self.datasetdict_cache[self._selected_split], self.sample_id
+                )
+                sample_data = self._sample_cache = sample.data
+            return sample_data
 
     print_debug("Reader PlaidSampleReader Loaded")
 except ImportError as exc:

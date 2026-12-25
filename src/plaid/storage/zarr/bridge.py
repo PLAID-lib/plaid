@@ -4,18 +4,24 @@ This module provides utility functions for bridging between PLAID samples and Za
 It includes functions for key transformation and sample data conversion.
 """
 
-from typing import Any, Optional
+import os
+from typing import Any
 
 import numpy as np
+from zarr.storage import LocalStore
 
-from plaid.storage.common.bridge import flatten_path, unflatten_path
+from plaid.storage.common.bridge import (
+    _as_integer_indexer,
+    decode_strings,
+    flatten_path,
+)
 
 
 def to_var_sample_dict(
     zarr_dataset: Any,
     idx: int,
-    features: Optional[list[str]],
-    indexers: Optional[dict[str, Any]] = None,
+    features: list[str] | None,
+    indexers: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Extracts a sample dictionary from a Zarr dataset by index.
 
@@ -30,30 +36,39 @@ def to_var_sample_dict(
         dict[str, Any]: Dictionary of variable features for the sample.
     """
     zarr_sample = zarr_dataset.zarr_group[f"sample_{idx:09d}"]
-    array_keys = list(zarr_sample.array_keys())
-    array_key_set = set(array_keys)
     if features is None:
-        features = [unflatten_path(p) for p in array_keys]
-
-    flattened = {feat: flatten_path(feat) for feat in features}
-    # missing = set(flattened.values()) - set(zarr_sample.array_keys())
-    # if missing:  # pragma: no cover
-    #     raise KeyError(f"Missing features in sample {idx}: {sorted(missing)}")
+        arrays = {
+            zarr_dataset.feature_path(key): arr for key, arr in zarr_sample.arrays()
+        }
+    else:
+        if isinstance(zarr_sample.store, LocalStore):
+            # Much faster than ``array_keys``, which opens every array of the sample.
+            keys = set(os.listdir(zarr_sample.store.root / zarr_sample.path))
+        else:
+            keys = set(zarr_sample.array_keys())
+        arrays = {
+            feat: zarr_sample[key]
+            for feat in features
+            if (key := flatten_path(feat)) in keys
+        }
 
     indexers = indexers or {}
     out = {}
 
-    for feat, flat_feat in flattened.items():
-        if flat_feat not in array_key_set:
-            continue
-
-        arr = zarr_sample[flat_feat]
+    for feat, arr in arrays.items():
         if feat in indexers:
-            out[feat] = _apply_indexer(arr, indexers[feat], feat)
+            out[feat] = _decode(_apply_indexer(arr, indexers[feat], feat))
         else:
-            out[feat] = np.asarray(arr)
+            out[feat] = _decode(arr)
 
     return out
+
+
+def _decode(arr: Any) -> np.ndarray:
+    """Load a Zarr array-like object, restoring strings."""
+    arr = np.asarray(arr)
+    # Numeric features are never uint8 (see ``infer_dtype``): only strings are.
+    return decode_strings(arr.tobytes()) if arr.dtype == np.uint8 else arr
 
 
 def _apply_indexer(arr: Any, indexer: Any, feat_name: str) -> np.ndarray:
@@ -69,11 +84,7 @@ def _apply_indexer(arr: Any, indexer: Any, feat_name: str) -> np.ndarray:
     if isinstance(indexer, slice):
         return np.asarray(arr[selector_prefix + (indexer,)])
 
-    idx = np.asarray(indexer, dtype=np.int64)
-    if idx.ndim != 1:
-        raise ValueError(
-            f"Indexer for feature '{feat_name}' must be a 1D sequence or slice"
-        )
+    idx = _as_integer_indexer(indexer, feat_name)
 
     axis_size = int(arr.shape[-1])
     if np.any(idx >= axis_size) or np.any(idx < -axis_size):
@@ -94,4 +105,4 @@ def sample_to_var_sample_dict(zarr_sample: dict[str, Any]) -> dict[str, Any]:
     Returns:
         dict[str, Any]: The processed variable sample dictionary.
     """
-    return zarr_sample
+    return {feat: _decode(arr) for feat, arr in zarr_sample.items()}

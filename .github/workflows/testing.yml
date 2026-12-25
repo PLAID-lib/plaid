@@ -3,42 +3,60 @@ name: Tests and Examples
 permissions:
   contents: read
 
+# A pull request runs the tests once, on its merge with main.
 on:
   push:
-    branches:
-      - '**'
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/testing.yml'
-      - 'environment.yml'
-      - 'pyproject.toml'
-      - 'uv.lock'
+    branches: [main]
   pull_request:
-    branches:
-      - '**'
-    paths:
-      - 'src/**'
-      - 'tests/**'
-      - 'examples/**'
-      - '.github/workflows/testing.yml'
-      - 'environment.yml'
-      - 'pyproject.toml'
-      - 'uv.lock'
   schedule:
     - cron: '0 0 * * *'  # Every day at 00:00 UTC
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  changes:
+    name: Detect code changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+
+      # Compare the whole pull request with main, not only its last commit: a commit
+      # that only touches the docs must not hide the failure of the previous one.
+      - name: Compare with the base branch
+        id: diff
+        run: |
+          code=true
+          if [ "$GITHUB_EVENT_NAME" = "pull_request" ]; then
+            git diff --quiet HEAD^1 HEAD -- src tests examples environment.yml \
+              pyproject.toml uv.lock .github/scripts .github/workflows/testing.yml && code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   test:
     name: Run Tests and Examples (${{ matrix.os }} / py${{ matrix.python-version }})
     runs-on: ${{ matrix.os }}
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name != github.event.pull_request.base.repo.full_name
+    # About 4 minutes on Linux and 13 on Windows; waiting for a runner does not count.
+    timeout-minutes: 40
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
         python-version: ["3.11", "3.12", "3.13", "3.14"]
+        # GitHub often has no macOS runner: the jobs wait, then are cancelled, which would
+        # block the pull requests. macOS is only tested every night and on manual runs.
+        # Delete `exclude` to test it everywhere again, once runners are available.
+        exclude: ${{ fromJSON(contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event_name) && '[]' || '[{"os":"macos-latest"}]') }}
 
     steps:
       - name: Checkout code
@@ -55,17 +73,20 @@ jobs:
 
       - name: Install uv (Linux)
         if: runner.os == 'Linux'
-        uses: astral-sh/setup-uv@v4
+        uses: astral-sh/setup-uv@v6
 
+      # Without EGL, VTK crashes when the viewer starts on a machine without a display.
       - name: Install dependencies (Linux)
         if: runner.os == 'Linux'
         run: |
-          uv sync --dev --extra viewer
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          uv sync --locked --dev --extra viewer
 
       - name: Run tests (Linux)
         if: runner.os == 'Linux'
         run: |
-          uv run pytest tests --cov=src --cov-report=xml --cov-report=term
+          uv run pytest tests -rs --cov=src --cov-report=xml --cov-report=term
 
       - name: Run examples (Linux)
         if: runner.os == 'Linux'
@@ -94,16 +115,41 @@ jobs:
           auto-activate-base: false
           miniforge-variant: Miniforge3
 
-      - name: Create environment (macOS/Windows)
+      # The date renews the environment every day, to notice new versions that break plaid.
+      - name: Get the date (macOS/Windows)
         if: runner.os != 'Linux'
-        run: |
-          mamba env create -n plaid-dev python=${{ matrix.python-version }} -f environment.yml
-          conda run -n plaid-dev pip install -e . --no-deps
+        id: date
+        shell: bash
+        run: echo "today=$(date -u +%Y-%m-%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore environment (macOS/Windows)
+        if: runner.os != 'Linux'
+        id: conda-cache
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ env.CONDA }}/envs/plaid-dev
+          key: conda-${{ runner.os }}-py${{ matrix.python-version }}-${{ steps.date.outputs.today }}-${{ hashFiles('environment.yml') }}
+
+      - name: Create environment (macOS/Windows)
+        if: runner.os != 'Linux' && steps.conda-cache.outputs.cache-hit != 'true'
+        run: mamba env create -n plaid-dev python=${{ matrix.python-version }} -f environment.yml
+
+      # Before plaid is installed, so that the cache does not contain it.
+      - name: Save environment (macOS/Windows)
+        if: runner.os != 'Linux' && steps.conda-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ env.CONDA }}/envs/plaid-dev
+          key: ${{ steps.conda-cache.outputs.cache-primary-key }}
+
+      - name: Install plaid (macOS/Windows)
+        if: runner.os != 'Linux'
+        run: conda run -n plaid-dev pip install -e . --no-deps
 
       - name: Run tests (macOS/Windows)
         if: runner.os != 'Linux'
         run: |
-          conda run -n plaid-dev pytest tests
+          conda run -n plaid-dev pytest tests -rs
 
       - name: Run examples (macOS)
         if: runner.os == 'macOS'
@@ -117,3 +163,51 @@ jobs:
         run: |
           cd examples
           conda run -n plaid-dev run_examples.bat
+
+  test-minimal:
+    name: Run Tests with the minimal versions
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+
+      # Without `--only-binary`, old versions with no wheel for this Python are compiled.
+      - name: Install the lowest versions that pyproject.toml accepts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libegl-mesa0 libgl1 libgl1-mesa-dri
+          uv venv
+          uv pip install --resolution lowest-direct --only-binary :all: --no-binary plaid \
+            -e ".[viewer]" --group dev
+
+      # Not `uv run`, which would install the versions of uv.lock.
+      - name: Run tests
+        run: .venv/bin/pytest tests -rs
+
+  # The only check to require in the protection of main: its name does not depend on the
+  # matrix, and it also runs when the tests are skipped.
+  tests-passed:
+    name: Tests passed
+    needs: [changes, test, test-minimal]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the results
+        env:
+          CODE: ${{ needs.changes.outputs.code }}
+          RESULTS: ${{ needs.test.result }} ${{ needs.test-minimal.result }}
+        run: |
+          echo "code changed: $CODE, tests: $RESULTS"
+          [ "$RESULTS" = "success success" ] || { [ "$CODE" = "false" ] && [ "$RESULTS" = "skipped skipped" ]; }

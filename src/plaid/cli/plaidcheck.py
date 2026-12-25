@@ -2,9 +2,10 @@
 
 import argparse
 import json
+import pickle
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import CGNS.PAT.cgnsutils as CGU
 import numpy as np
@@ -111,7 +112,7 @@ class CheckReport:
 
 
 def _check_required_layout(
-    path: Path, report: CheckReport, backend: Optional[str] = None
+    path: Path, report: CheckReport, backend: str | None = None
 ) -> None:
     """Validate that the dataset directory has the required PLAID layout.
 
@@ -141,7 +142,7 @@ def _check_required_layout(
             )  # pragma: no cover
 
 
-def _check_numeric_content(value: Any) -> Optional[str]:
+def _check_numeric_content(value: Any) -> str | None:
     """Inspect a feature value for invalid numeric or object content.
 
     Args:
@@ -160,10 +161,61 @@ def _check_numeric_content(value: Any) -> Optional[str]:
             return "contains NaN"
         if np.isinf(arr).any():
             return "contains Inf"
-    if arr.dtype == object:
-        if any(v is None for v in arr.flat):
-            return "contains None in object array"
+    if arr.dtype == object and any(v is None for v in arr.flat):
+        return "contains None in object array"
     return None
+
+
+def _record_invalid_value(
+    invalid_values: dict[tuple[str, str, int], list[float]],
+    name: str,
+    value: Any,
+    time: float,
+) -> None:
+    """Record the time of a value with invalid content.
+
+    Args:
+        invalid_values: Times of each invalid value, by name, issue and hash of the
+            value. Updated if the value is invalid.
+        name: Name of the feature in the report.
+        value: Feature value to validate.
+        time: Time of the value.
+    """
+    issue = _check_numeric_content(value)
+    if issue is not None:
+        key = (name, issue, hash(pickle.dumps(value)))
+        invalid_values.setdefault(key, []).append(float(time))
+
+
+def _check_zarr_chunks(
+    sample: dict[str, Any], location: str, report: CheckReport
+) -> bool:
+    """Report the missing chunks of a stored zarr sample, without reading the others.
+
+    Args:
+        sample: Zarr array of each feature.
+        location: Location of the sample in the report.
+        report: Report updated with an error for each incomplete feature.
+
+    Returns:
+        True if no chunk is missing, else the sample cannot be read.
+    """
+    complete = True
+    for feature, array in sample.items():
+        # Old versions of plaid did not write the chunks full of zeros
+        if not array.attrs.get("plaid_all_chunks"):
+            continue
+        missing = array.nchunks - array.nchunks_initialized
+        if missing > 0:
+            complete = False
+            report.add(
+                "error",
+                "MISSING_CHUNK",
+                f"{location} {feature}",
+                f"{missing} of {array.nchunks} zarr chunks are missing, please copy "
+                "or download the dataset again",
+            )
+    return complete
 
 
 def _format_missing_split_message(split: object) -> str:
@@ -209,7 +261,7 @@ def _check_num_samples_declares_splits(
 
 def _discover_split_names_from_disk(
     path: Path,
-    backend: Optional[str],
+    backend: str | None,
     flat_cst: dict[str, Any],
     constant_schema: dict[str, Any],
 ) -> set[str]:
@@ -241,17 +293,18 @@ def _discover_split_names_from_disk(
     return {str(split) for split in split_names}
 
 
-def _is_branch_without_data(sample: Any, path: str) -> bool:
+def _is_branch_without_data(sample: Any, path: str, time: float | None = None) -> bool:
     """Return True when `path` points to a branch node with no direct value.
 
     Args:
         sample: Sample-like object exposing `get_tree()`.
         path: CGNS path to inspect.
+        time: Time of the tree to inspect. If None, the default time is used.
 
     Returns:
         bool: True if node exists, node value is None, and node has children.
     """
-    tree = sample.get_tree()
+    tree = sample.get_tree(time)
     if tree is None:
         return False
     node = CGU.getNodeByPath(tree, path)
@@ -262,26 +315,55 @@ def _is_branch_without_data(sample: Any, path: str) -> bool:
     return node[1] is None and bool(node[2])
 
 
-def _is_branch_without_data_in_mapping(
-    feature_name: str,
-    value: Any,
-    feat_map: dict[str, Any],
-) -> bool:
-    """Return True when a dict-based feature entry represents a branch node.
+def _is_transposed_zone(value: Any) -> bool:
+    """Return True for the value of a structured zone stored transposed.
+
+    Each row of a valid 2D or 3D structured zone holds the numbers of vertices, cells
+    (vertices - 1) and boundary vertices (0) along one direction. Once transposed, these
+    are rows: a last row of zeros is not a valid direction, so valid zones never match.
 
     Args:
-        feature_name: Feature path/key currently inspected.
-        value: Feature value currently inspected.
-        feat_map: Mapping of feature names to values for a given sample/time.
+        value: Value of a ``Zone_t`` node.
 
     Returns:
-        bool: True when current entry is a branch with no direct data and
-            child entries exist in `feat_map`.
+        bool: True if the value is only valid once transposed.
     """
-    if value is not None:
-        return False
-    prefix = f"{feature_name}/"
-    return any(name.startswith(prefix) for name in feat_map)
+    value = np.asarray(value)
+    return (
+        value.shape in {(3, 2), (3, 3)}
+        and not value[2].any()
+        and bool(np.all(value[0] == value[1] + 1))
+    )
+
+
+def _check_dropped_features(
+    cgns_types: dict[str, str], known_features: set[str], report: CheckReport
+) -> None:
+    """Warn about names starting with ``Time`` dropped by old versions of plaid.
+
+    ``cgns_types.yaml`` lists every node of the original samples, and the schemas every
+    stored one. ``<Base>/Time`` is not stored because it is rebuilt when reading.
+
+    Args:
+        cgns_types: CGNS type of each node of the original samples.
+        known_features: Paths of the variable and constant features.
+        report: Report updated with a warning if nodes are missing.
+    """
+    dropped = sorted(
+        path
+        for path in cgns_types
+        if "/Time" in path
+        and path.split("/")[1] != "Time"
+        and path not in known_features
+    )
+    if dropped:
+        report.add(
+            "warning",
+            "DROPPED_FEATURES",
+            "cgns_types.yaml",
+            f"Nodes lost when writing with an old version of plaid: {dropped}. "
+            "Regenerate the dataset from its source to restore them",
+        )
 
 
 def _progress(
@@ -329,6 +411,7 @@ def _check_problem_definition_sample_features(
     converter: Any,
     features: list[str],
     report: CheckReport,
+    optional_features: set[str] | None = None,
 ) -> None:
     """Instantiate and validate one problem-definition sample view.
 
@@ -351,8 +434,12 @@ def _check_problem_definition_sample_features(
         converter: Storage converter exposing ``to_plaid``.
         features: Feature paths to request and validate.
         report: Report updated with detected errors/warnings.
+        optional_features: Feature paths that may be absent from the sample,
+            such as outputs hidden from a test split. Present values are still
+            validated normally.
     """
     location = f"problem_definitions/{pb_name}/{split_dict_name}/{split_name}[{idx}]"
+    optional = optional_features or set()
     try:
         sample = converter.to_plaid(dataset, idx, features=features)
     except Exception as exc:
@@ -365,14 +452,26 @@ def _check_problem_definition_sample_features(
         return
 
     for feature in features:
+        issue = None
         try:
-            sample.get_feature_by_path(feature)
+            if sample.get_feature_by_path(feature) is None:
+                # A feature may exist at some times only, and a sample may be empty
+                times = sample.get_all_time_values()
+                if times and all(
+                    sample.get_feature_by_path(feature, time=time) is None
+                    for time in times
+                ):
+                    if feature in optional:
+                        continue
+                    issue = "feature value is None"
         except Exception as exc:
+            issue = str(exc)
+        if issue is not None:
             report.add(
                 "error",
                 "PB_DEF_FEATURE_READ_ERROR",
                 f"{location} {feature}",
-                str(exc),
+                issue,
             )
 
 
@@ -387,9 +486,26 @@ def _check_problem_definition_first_sample_feature_keys(
     input_features: list[str],
     output_features: list[str],
     report: CheckReport,
+    optional_features: set[str] | None = None,
 ) -> None:
-    """Validate problem-definition feature keys on one representative sample."""
+    """Validate problem-definition feature keys on one representative sample.
+
+    Args:
+        pb_name: Problem-definition name.
+        split_dict_name: ``train_split`` or ``test_split``.
+        split_name: Dataset split name.
+        idx: Sample index.
+        dataset: Backend dataset object.
+        converter: Storage converter exposing ``to_plaid``.
+        input_features: Input feature paths.
+        output_features: Output feature paths.
+        report: Report updated with detected errors/warnings.
+        optional_features: Feature paths that may be absent from the sample,
+            such as outputs hidden from a test split. Present values are still
+            validated normally.
+    """
     location = f"problem_definitions/{pb_name}/{split_dict_name}/{split_name}[{idx}]"
+    optional = optional_features or set()
     try:
         sample = converter.to_plaid(dataset, idx)
     except Exception as exc:
@@ -401,13 +517,21 @@ def _check_problem_definition_first_sample_feature_keys(
         )
         return
 
+    times = sample.get_all_time_values()
+    if not times:  # empty sample
+        return
+
     for kind, features in [
         ("INPUT", input_features),
         ("OUTPUT", output_features),
     ]:
         for feature in features:
             try:
-                value = sample.get_feature_by_path(feature)
+                # A feature may exist at some times only
+                has_value = any(
+                    sample.get_feature_by_path(feature, time=time) is not None
+                    for time in times
+                )
             except Exception as exc:
                 report.add(
                     "error",
@@ -416,7 +540,7 @@ def _check_problem_definition_first_sample_feature_keys(
                     str(exc),
                 )
                 continue
-            if value is None:
+            if not has_value and feature not in optional:
                 report.add(
                     "error",
                     f"PB_DEF_{kind}_FEATURE_NOT_IN_SAMPLE",
@@ -435,7 +559,6 @@ def compute_checksum(sample: Any) -> str:
         str: Hexadecimal SHA-256 digest of the pickled sample.
     """
     import hashlib
-    import pickle
 
     sha256 = hashlib.sha256()
     sha256.update(pickle.dumps(sample))
@@ -444,9 +567,9 @@ def compute_checksum(sample: Any) -> str:
 
 def check_dataset(
     path: Path,
-    splits: Optional[list[str]] = None,
+    splits: list[str] | None = None,
     show_progress: bool = True,
-    problem_definitions: Optional[list[str]] = None,
+    problem_definitions: list[str] | None = None,
 ) -> CheckReport:
     """Run integrity checks on a local PLAID dataset.
 
@@ -458,6 +581,7 @@ def check_dataset(
         5. For each checked split:
            - verify split-level schema/value consistency,
            - validate sample IDs,
+           - verify that no zarr chunk is missing,
            - convert each sample and validate values,
            - compute checksums for duplicate-data detection,
            - build scalar signatures to detect duplicated DOE-like inputs.
@@ -527,10 +651,11 @@ def check_dataset(
         flat_cst: dict = {}
         variable_schema: dict = {}
         constant_schema: dict = {}
+        cgns_types: dict = {}
     else:
         try:
-            flat_cst, variable_schema, constant_schema, _ = load_metadata_from_disk(
-                path
+            flat_cst, variable_schema, constant_schema, cgns_types = (
+                load_metadata_from_disk(path)
             )
         except Exception as exc:
             report.add("error", "METADATA_READ_ERROR", str(path), str(exc))
@@ -545,6 +670,9 @@ def check_dataset(
     _check_num_samples_declares_splits(num_samples, discovered_splits, report)
     if report.has_errors():
         return report
+
+    known_features = set(variable_schema).union(*constant_schema.values())
+    _check_dropped_features(cgns_types or {}, known_features, report)
 
     try:
         datasetdict, converterdict = init_from_disk(path)
@@ -563,7 +691,9 @@ def check_dataset(
     # Resolve the user-requested splits against the splits actually available.
     dataset_splits = set(datasetdict.keys())
     target_splits = set(splits) if splits else dataset_splits
-    unknown_splits = target_splits - dataset_splits
+    # A split declared with 0 samples may legitimately have no directory.
+    empty_splits = {split for split, n in num_samples.items() if n == 0}
+    unknown_splits = target_splits - dataset_splits - empty_splits
     for split in sorted(unknown_splits):
         available = " and ".join(f'"{x}"' for x in dataset_splits)
         report.add(
@@ -572,12 +702,21 @@ def check_dataset(
             split,
             f"Split not found in dataset, available are {available}",
         )
+    if not splits:
+        for split in sorted(set(num_samples) - dataset_splits - empty_splits):
+            report.add(
+                "error",
+                "MISSING_SPLIT",
+                split,
+                f"Split declared in infos.yaml with {num_samples[split]} samples "
+                "but not found in the stored dataset",
+            )
     target_splits = target_splits & dataset_splits
 
     checksum_report = {}
     # Track shape of each Global feature across all checked splits/samples to
-    # detect inconsistencies (e.g. a Global stored as a scalar in one sample
-    # and as a vector in another).
+    # detect inconsistent numbers of dimensions (e.g. a Global stored as a vector
+    # in one sample and as a matrix in another). Sizes may vary, as for texts.
     global_shape_observations: dict[str, dict[tuple, list[str]]] = {}
     for split in sorted(target_splits):
         dataset = datasetdict[split]
@@ -619,6 +758,10 @@ def check_dataset(
             total=actual_n,
         ):
             try:
+                if declared_backend_for_layout == "zarr" and not _check_zarr_chunks(
+                    dataset[idx], f"{split}[{idx}]", report
+                ):
+                    continue
                 sample = converter.to_plaid(dataset, idx)
             except Exception as exc:
                 report.add(
@@ -634,38 +777,82 @@ def check_dataset(
             sample_checksum = compute_checksum(sample)
             checksum_report[(idx, split)] = sample_checksum
 
-            for global_name in sample.get_global_names():
-                global_path = "Global/" + global_name
-                value = sample.get_feature_by_path(global_path)
-
-                if _is_branch_without_data(sample, global_path):
-                    continue
-
-                issue = _check_numeric_content(value)
-                if issue is not None:
+            times = sample.get_all_time_values()
+            if declared_backend_for_layout == "cgns":
+                # One file is written per time, whose value is read from the file.
+                sample_path = path / "data" / split / f"sample_{idx:09d}"
+                n_files = len(list(sample_path.glob("meshes/mesh_*.cgns")))
+                if n_files == 0:
+                    # An empty sample is written without this directory
+                    lost = (sample_path / "meshes").is_dir()
+                    report.add(
+                        "error" if lost else "warning",
+                        "MISSING_MESH",
+                        f"{split}[{idx}]",
+                        "the mesh files are missing, please copy or download the "
+                        "dataset again"
+                        if lost
+                        else "no mesh file: the sample is empty, or its meshes are lost",
+                    )
+                if n_files > len(times):
                     report.add(
                         "warning",
-                        "INVALID_DATA_VALUE A",
-                        f"{split}[{idx}] global/{global_name}",
-                        issue,
+                        "DUPLICATED_TIME",
+                        f"{split}[{idx}]",
+                        f"{n_files} mesh files but {len(times)} distinct times: files "
+                        "with the same time hide each other",
                     )
 
-                # Record the observed shape of this Global so we can later
-                # detect dimension mismatches across all checked samples
-                # (across splits). At this point ``_check_numeric_content``
-                # already coerced ``value`` through ``np.asarray`` without
-                # error, so the same call here is safe.
-                if value is not None:
-                    shape = tuple(np.asarray(value).shape)
-                    global_shape_observations.setdefault(global_name, {}).setdefault(
-                        shape, []
-                    ).append(f"{split}[{idx}]")
+            # Times of each invalid global or coordinate, to report once a value that
+            # does not change with time.
+            invalid_values: dict[tuple[str, str, int], list[float]] = {}
+            seen_globals = set()
+            for time in times:
+                for global_name in sample.get_global_names(time=time):
+                    global_path = "Global/" + global_name
+                    value = sample.get_feature_by_path(global_path, time=time)
 
-            for time in sample.get_all_time_values():
+                    if _is_branch_without_data(sample, global_path, time):
+                        continue
+
+                    _record_invalid_value(
+                        invalid_values, f"global/{global_name}", value, time
+                    )
+
+                    # Record the first observed shape of this Global so we can later
+                    # detect dimension mismatches across all checked samples
+                    # (across splits). At this point ``_check_numeric_content``
+                    # already coerced ``value`` through ``np.asarray`` without
+                    # error, so the same call here is safe.
+                    if value is not None and global_name not in seen_globals:
+                        seen_globals.add(global_name)
+                        shape = tuple(np.asarray(value).shape)
+                        global_shape_observations.setdefault(
+                            global_name, {}
+                        ).setdefault(shape, []).append(f"{split}[{idx}]")
+
                 local_bases = sample.get_base_names(time=time)
                 for base in local_bases:
                     zone_names = sample.get_zone_names(base=base, time=time)
                     for zone in zone_names:
+                        zone_node = sample.get_zone(zone, base=base, time=time)
+                        if zone_node is not None and _is_transposed_zone(zone_node[1]):
+                            report.add(
+                                "warning",
+                                "TRANSPOSED_ZONE",
+                                f"{split}[{idx}][{time}] {base}/{zone}",
+                                "the zone size is transposed, as written by old versions "
+                                "of plaid: other arrays with 2 or more dimensions may "
+                                "be transposed too, please regenerate the dataset",
+                            )
+                        for grid in CGU.hasChildType(
+                            zone_node or [], "GridCoordinates_t"
+                        ):
+                            for array in CGU.hasChildType(grid, "DataArray_t"):
+                                name = f"{base}/{zone}/{grid[0]}/{array[0]}"
+                                _record_invalid_value(
+                                    invalid_values, name, array[1], time
+                                )
                         for location in CGNS_FIELD_LOCATIONS:
                             field_names = sample.get_field_names(
                                 location=location,
@@ -675,26 +862,47 @@ def check_dataset(
                             )
 
                             for f_name in field_names:
-                                field_value = sample.get_field(
-                                    f_name,
-                                    location=location,
-                                    zone=zone,
-                                    base=base,
-                                    time=time,
-                                )
+                                field_location = f"{split}[{idx}][{time}] {base}/{zone}/{location}/{f_name}"
+                                try:
+                                    field_value = sample.get_field(
+                                        f_name,
+                                        location=location,
+                                        zone=zone,
+                                        base=base,
+                                        time=time,
+                                    )
+                                except ValueError as exc:
+                                    # Held by several solution nodes
+                                    report.add(
+                                        "warning",
+                                        "DUPLICATED_FIELD",
+                                        field_location,
+                                        str(exc),
+                                    )
+                                    continue
                                 issue = _check_numeric_content(field_value)
                                 if issue is not None:
                                     report.add(
                                         "warning",
                                         "INVALID_DATA_VALUE A",
-                                        f"{split}[{idx}][{time}] {base}/{zone}/{location}/{f_name}",
+                                        field_location,
                                         issue,
                                     )
+
+            for (name, issue, _), issue_times in invalid_values.items():
+                if len(issue_times) > 1:
+                    issue += f" (same value at times {issue_times})"
+                report.add(
+                    "warning",
+                    "INVALID_DATA_VALUE A",
+                    f"{split}[{idx}][{issue_times[0]}] {name}",
+                    issue,
+                )
 
     # Report Globals whose dimension/shape is not consistent across all
     # checked samples (across splits).
     for global_name, shape_to_locations in global_shape_observations.items():
-        if len(shape_to_locations) <= 1:
+        if len({len(shape) for shape in shape_to_locations}) <= 1:
             continue
         details = "; ".join(
             f"shape={shape} at {locations[:5]}"
@@ -707,30 +915,33 @@ def check_dataset(
             "error",
             "GLOBAL_SHAPE_MISMATCH",
             f"global/{global_name}",
-            f"Global '{global_name}' has inconsistent shapes across samples: {details}",
+            f"Global '{global_name}' has inconsistent numbers of dimensions across samples: {details}",
         )
 
     # Compare checksums from every checked sample to flag identical sample data.
-    checksum_values = list(checksum_report.values())
-    if len(checksum_report) != len(np.unique(checksum_values)):
-        k = list(checksum_report.keys())
-        v = list(checksum_report.values())
-        uni, cou = np.unique(v, return_counts=True)
-        for u, c in zip(uni, cou):
-            if c == 1:
-                continue
-            duplicated = k[v == u]
-
+    samples_by_checksum: dict[str, list[str]] = {}
+    for (idx, split), checksum in checksum_report.items():
+        samples_by_checksum.setdefault(checksum, []).append(f"{split}[{idx}]")
+    for locations in samples_by_checksum.values():
+        if len(locations) > 1:
             report.add(
                 "warning",
                 "DUPLICATED_DATA",
-                str(duplicated),
+                ", ".join(locations),
                 "duplicated sample",
             )
     # If problem definitions are present, verify that their feature references,
     # split names, and sample indices are compatible with the dataset.
     pb_def_dir = path / "problem_definitions"
-    if pb_def_dir.exists():
+    if not pb_def_dir.exists():
+        for pb_name in sorted(set(problem_definitions or [])):
+            report.add(
+                "error",
+                "PB_DEF_UNKNOWN",
+                f"problem_definitions/{pb_name}",
+                "Problem definition not found, the dataset has none",
+            )
+    else:
         try:
             pb_defs = load_problem_definitions_from_disk(path)
         except Exception as exc:
@@ -739,6 +950,14 @@ def check_dataset(
                 "PB_DEF_READ_ERROR",
                 "problem_definitions",
                 str(exc),
+            )
+            return report
+        if pb_defs is None:
+            report.add(
+                "error",
+                "PB_DEF_READ_ERROR",
+                "problem_definitions",
+                "problem_definitions must be a directory",
             )
             return report
 
@@ -820,6 +1039,13 @@ def check_dataset(
                         )
                         continue
 
+                    # Outputs may be intentionally absent from samples declared
+                    # in test_split. They are still validated when present.
+                    optional_features = (
+                        set(pb_def.output_features)
+                        if split_dict_name == "test_split"
+                        else set()
+                    )
                     if ids_list:
                         _check_problem_definition_first_sample_feature_keys(
                             pb_name=pb_name,
@@ -831,14 +1057,12 @@ def check_dataset(
                             input_features=list(pb_def.input_features),
                             output_features=list(pb_def.output_features),
                             report=report,
+                            optional_features=optional_features,
                         )
 
-                    if split_dict_name == "train_split":
-                        features = list(pb_def.input_features) + list(
-                            pb_def.output_features
-                        )
-                    else:
-                        features = list(pb_def.input_features)
+                    features = list(pb_def.input_features) + list(
+                        pb_def.output_features
+                    )
 
                     for idx in _progress(
                         ids_list,
@@ -855,6 +1079,7 @@ def check_dataset(
                             converter=converterdict[split_name],
                             features=features,
                             report=report,
+                            optional_features=optional_features,
                         )
 
     return report
@@ -893,7 +1118,7 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     """CLI entry point for `plaid-check`.
 
     Args:

@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from plaid.viewer.global_plots import globals_dataframe
+from plaid.viewer.trame_app import globals_helpers
 from plaid.viewer.trame_app.server import _write_globals_report
 
 
@@ -53,7 +54,7 @@ def test_report_blocker_refuses_too_wide_selections(monkeypatch) -> None:
     """Wide selections are refused with an explanation, never truncated."""
     from plaid.viewer.trame_app import server as srv
 
-    monkeypatch.setattr(srv, "SKRUB_MAX_COLUMNS", 3)
+    monkeypatch.setattr(globals_helpers, "SKRUB_MAX_COLUMNS", 3)
     assert srv._report_blocker([], ["Global/case"]) == ""
     assert srv._report_blocker(["Global/a", "Global/b"], ["Global/case"]) == ""
     message = srv._report_blocker(["Global/a", "Global/b", "Global/c"], ["Global/case"])
@@ -79,8 +80,8 @@ def test_write_globals_report_enables_plots_for_small_selections(
             Path(path).write_text("report")
 
     monkeypatch.setattr(skrub, "TableReport", _Report)
-    monkeypatch.setattr(srv, "SKRUB_MAX_PLOT_COLUMNS", 2)
-    monkeypatch.setattr(srv, "SKRUB_MAX_ASSOCIATION_COLUMNS", 1)
+    monkeypatch.setattr(globals_helpers, "SKRUB_MAX_PLOT_COLUMNS", 2)
+    monkeypatch.setattr(globals_helpers, "SKRUB_MAX_ASSOCIATION_COLUMNS", 1)
     records = {"train": [{"sample_id": "0", "values": {"Global/v": [1.0, 2.0, 3.0]}}]}
     for count in (1, 2, 3):
         columns = [f"Global/v_{i}" for i in range(1, count + 1)]

@@ -3,7 +3,8 @@
 # hard coded paths
 ##################
 # Unix
-/data/
+# Not in a relative path: PLAID datasets have a folder of this name.
+(?<![\w.}-])/([^\s"']*/)?data/
 /gpfs/
 /apps/
 /softs/

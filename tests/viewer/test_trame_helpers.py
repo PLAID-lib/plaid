@@ -6,10 +6,12 @@ import sys
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
 from plaid.viewer.trame_app import server as srv
+from plaid.viewer.trame_app import vtk_pipeline
 
 
 @pytest.mark.parametrize(
@@ -96,22 +98,22 @@ class _Selection:
         self.enabled: list[str] = []
         self.disabled: list[str] = []
 
-    def GetNumberOfArrays(self) -> int:  # noqa: N802
+    def GetNumberOfArrays(self) -> int:
         return len(self.names)
 
-    def GetArrayName(self, i: int) -> str:  # noqa: N802
+    def GetArrayName(self, i: int) -> str:
         return self.names[i]
 
-    def ArrayExists(self, name: str) -> bool:  # noqa: N802
+    def ArrayExists(self, name: str) -> bool:
         return name in self.names
 
-    def DisableArray(self, name: str) -> None:  # noqa: N802
+    def DisableArray(self, name: str) -> None:
         self.disabled.append(name)
 
-    def DisableAllArrays(self) -> None:  # noqa: N802
+    def DisableAllArrays(self) -> None:
         self.disabled.extend(self.names)
 
-    def EnableArray(self, name: str) -> None:  # noqa: N802
+    def EnableArray(self, name: str) -> None:
         self.enabled.append(name)
 
 
@@ -123,19 +125,19 @@ class _Reader:
         self.modified = False
         self.updated = False
 
-    def GetBaseSelection(self):  # noqa: N802
+    def GetBaseSelection(self):
         return self.base
 
-    def GetPointDataArraySelection(self):  # noqa: N802
+    def GetPointDataArraySelection(self):
         return self.point
 
-    def GetCellDataArraySelection(self):  # noqa: N802
+    def GetCellDataArraySelection(self):
         return self.cell
 
-    def Modified(self) -> None:  # noqa: N802
+    def Modified(self) -> None:
         self.modified = True
 
-    def Update(self) -> None:  # noqa: N802
+    def Update(self) -> None:
         self.updated = True
 
 
@@ -155,24 +157,24 @@ def test_advance_reader_time_update_and_fallback() -> None:
     calls: list[object] = []
 
     class WithUpdate:
-        def UpdateTimeStep(self, value: float) -> None:  # noqa: N802
+        def UpdateTimeStep(self, value: float) -> None:
             calls.append(("time", value))
 
-        def Update(self) -> None:  # noqa: N802
+        def Update(self) -> None:
             calls.append("update")
 
     srv._advance_reader_time(WithUpdate(), 2.5)
     assert calls == [("time", 2.5), "update"]
 
     class Exec:
-        def SetUpdateTimeStep(self, port: int, value: float) -> None:  # noqa: N802
+        def SetUpdateTimeStep(self, port: int, value: float) -> None:
             calls.append(("exec", port, value))
 
     class WithoutUpdate:
-        def GetExecutive(self):  # noqa: N802
+        def GetExecutive(self):
             return Exec()
 
-        def Update(self) -> None:  # noqa: N802
+        def Update(self) -> None:
             calls.append("fallback-update")
 
     srv._advance_reader_time(WithoutUpdate(), 3.0)
@@ -181,7 +183,7 @@ def test_advance_reader_time_update_and_fallback() -> None:
 
 def test_advance_reader_time_swallows_reader_errors() -> None:
     class Broken:
-        def UpdateTimeStep(self, _value: float) -> None:  # noqa: N802
+        def UpdateTimeStep(self, _value: float) -> None:
             raise RuntimeError("boom")
 
     srv._advance_reader_time(Broken(), 1.0)
@@ -191,13 +193,13 @@ class _Data:
     def __init__(self, arrays: dict[str, tuple[float, float]]) -> None:
         self.arrays = arrays
 
-    def GetNumberOfArrays(self) -> int:  # noqa: N802
+    def GetNumberOfArrays(self) -> int:
         return len(self.arrays)
 
-    def GetArrayName(self, i: int) -> str:  # noqa: N802
+    def GetArrayName(self, i: int) -> str:
         return list(self.arrays)[i]
 
-    def GetArray(self, name: str):  # noqa: N802
+    def GetArray(self, name: str):
         rng = self.arrays.get(name)
         return (
             None
@@ -217,10 +219,10 @@ class _Leaf:
         self.point = _Data(point)
         self.cell = _Data(cell)
 
-    def GetPointData(self):  # noqa: N802
+    def GetPointData(self):
         return self.point
 
-    def GetCellData(self):  # noqa: N802
+    def GetCellData(self):
         return self.cell
 
 
@@ -228,10 +230,10 @@ class _Blocks:
     def __init__(self, blocks: list[object | None]) -> None:
         self.blocks = blocks
 
-    def GetNumberOfBlocks(self) -> int:  # noqa: N802
+    def GetNumberOfBlocks(self) -> int:
         return len(self.blocks)
 
-    def GetBlock(self, i: int):  # noqa: N802
+    def GetBlock(self, i: int):
         return self.blocks[i]
 
 
@@ -245,16 +247,16 @@ def test_dataset_field_helpers() -> None:
     )
     assert srv._list_point_and_cell_fields(dataset) == (["p"], ["c"])
     assert srv._compute_field_range(dataset, "p", "point") == (-1.0, 4.0)
-    assert srv._compute_field_range(dataset, "missing", "point") == (0.0, 1.0)
+    assert srv._compute_field_range(dataset, "missing", "point") is None
 
     class NoData:
-        def GetPointData(self):  # noqa: N802
+        def GetPointData(self):
             return None
 
-        def GetCellData(self):  # noqa: N802
+        def GetCellData(self):
             return _Data({})
 
-    assert srv._compute_field_range(_Blocks([NoData()]), "p", "point") == (0.0, 1.0)
+    assert srv._compute_field_range(_Blocks([NoData()]), "p", "point") is None
 
 
 def test_scalar_bar_helpers() -> None:
@@ -264,20 +266,23 @@ def test_scalar_bar_helpers() -> None:
             self.title = None
             self.visible = None
 
-        def SetLookupTable(self, lut) -> None:  # noqa: N802, ANN001
+        def SetLookupTable(self, lut) -> None:
             self.lut = lut
 
-        def SetTitle(self, title: str) -> None:  # noqa: N802
+        def SetTitle(self, title: str) -> None:
             self.title = title
 
-        def SetNumberOfLabels(self, count: int) -> None:  # noqa: N802
+        def SetNumberOfLabels(self, count: int) -> None:
             self.labels = count
 
-        def SetVisibility(self, visible: bool) -> None:  # noqa: N802, FBT001
+        def SetLabelFormat(self, label_format: str) -> None:
+            self.label_format = label_format
+
+        def SetVisibility(self, visible: bool) -> None:
             self.visible = visible
 
     scalar_bar = ScalarBar()
-    lut = object()
+    lut = types.SimpleNamespace(GetTableRange=lambda: (0.0, 1.0))
 
     srv._show_scalar_bar_for_field(scalar_bar, lut, "pressure", "point")
     assert scalar_bar.lut is lut
@@ -293,6 +298,38 @@ def test_scalar_bar_helpers() -> None:
     assert scalar_bar.visible is False
 
 
+@pytest.mark.parametrize(
+    ("lo", "hi", "first", "last"),
+    [
+        (0.0, 1.0, "0.00", "1.00"),
+        (1015.0, 1016.0, "1015.0", "1016.0"),
+        (-1016.0, -1015.0, "-1016.0", "-1015.0"),
+        (1.0, 1.0000001, "1.00000000", "1.00000010"),
+        (1e-9, 2e-9, "1.00e-09", "2.00e-09"),
+        (1e12, 2e12, "1.00e+12", "2.00e+12"),
+    ],
+)
+@pytest.mark.parametrize("iso_contour", [False, True])
+def test_scalar_bar_labels_differ(lo, hi, first, last, iso_contour) -> None:
+    """Each label has its own text, without more digits than needed."""
+    vtk = pytest.importorskip("vtk")
+    scalar_bar = vtk.vtkScalarBarActor()
+    lut = srv._build_lut("viridis", lo, hi)
+    srv._show_scalar_bar_for_field(scalar_bar, lut, "p", "point", iso_contour)
+    values = np.linspace(lo, hi, scalar_bar.GetNumberOfLabels())
+    labels = [scalar_bar.GetLabelFormat().format(value).strip() for value in values]
+    assert len(set(labels)) == len(labels)
+    assert float(labels[0]) == float(first)
+    assert float(labels[-1]) == float(last)
+    assert max(map(len, labels)) <= max(len(first), len(last)) + 1
+
+
+@pytest.mark.parametrize("bounds", [(5.0, 5.0), (float("-inf"), float("inf"))])
+def test_scalar_bar_labels_without_a_usable_range(bounds) -> None:
+    """Constant and infinite ranges keep the default precision."""
+    assert srv._scalar_bar_label_format(*bounds, 5).format(5.0).strip() == "5.00"
+
+
 def test_load_reader_plain_and_build_lut(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -301,19 +338,19 @@ def test_load_reader_plain_and_build_lut(
             self.file_name = None
             self.calls: list[str] = []
 
-        def SetFileName(self, name: str) -> None:  # noqa: N802
+        def SetFileName(self, name: str) -> None:
             self.file_name = name
 
-        def UpdateInformation(self) -> None:  # noqa: N802
+        def UpdateInformation(self) -> None:
             self.calls.append("info")
 
-        def EnableAllBases(self) -> None:  # noqa: N802
+        def EnableAllBases(self) -> None:
             self.calls.append("bases")
 
-        def EnableAllPointArrays(self) -> None:  # noqa: N802
+        def EnableAllPointArrays(self) -> None:
             self.calls.append("points")
 
-        def EnableAllCellArrays(self) -> None:  # noqa: N802
+        def EnableAllCellArrays(self) -> None:
             self.calls.append("cells")
 
     class FakeLookupTable:
@@ -323,16 +360,16 @@ def test_load_reader_plain_and_build_lut(
             self.table: dict[int, tuple[float, ...]] = {}
 
         def SetTableRange(self, *_args):
-            pass  # noqa: ANN002
+            pass
 
-        def SetNumberOfColors(self, count: int) -> None:  # noqa: N802
+        def SetNumberOfColors(self, count: int) -> None:
             self.colors = count
 
         def SetHueRange(self, *args):
-            self.hue = args  # noqa: ANN002
+            self.hue = args
 
         def SetTableValue(self, index, *rgba):
-            self.table[index] = rgba  # noqa: ANN001, ANN002
+            self.table[index] = rgba
 
         def Build(self):
             pass
@@ -349,7 +386,7 @@ def test_load_reader_plain_and_build_lut(
     assert lut.hue == (0.667, 0.0)
     assert lut.colors == srv.CONTINUOUS_COLORS == 256
     # Known colormaps sample matplotlib instead of a hue ramp.
-    import matplotlib  # noqa: PLC0415
+    import matplotlib
 
     viridis = srv._build_lut("viridis", 0.0, 1.0)
     assert viridis.hue is None
@@ -366,20 +403,20 @@ def test_install_vtk_log_router_with_fake_vtk(monkeypatch: pytest.MonkeyPatch) -
 
     class FakeOutputWindow:
         @staticmethod
-        def SetInstance(instance) -> None:  # noqa: N802
+        def SetInstance(instance) -> None:
             captured["instance"] = instance
             calls.append(("output", instance.__class__.__name__))
 
     class FakeObject:
         @staticmethod
-        def GlobalWarningDisplayOff() -> None:  # noqa: N802
+        def GlobalWarningDisplayOff() -> None:
             calls.append("warnings-off")
 
     class FakeLogger:
         VERBOSITY_OFF = 0
 
         @staticmethod
-        def SetStderrVerbosity(value: int) -> None:  # noqa: N802
+        def SetStderrVerbosity(value: int) -> None:
             calls.append(("verbosity", value))
 
     fake_vtk = types.SimpleNamespace(
@@ -388,7 +425,7 @@ def test_install_vtk_log_router_with_fake_vtk(monkeypatch: pytest.MonkeyPatch) -
         vtkLogger=FakeLogger,
     )
     monkeypatch.setitem(sys.modules, "vtk", fake_vtk)
-    monkeypatch.setattr(srv, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_INSTALLED", set())
 
     srv._install_vtk_log_router()
     srv._install_vtk_log_router()
@@ -411,30 +448,30 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
 ) -> None:
     real_import = __import__
 
-    def missing_vtk(name, globals=None, locals=None, fromlist=(), level=0):  # noqa: A002, ANN001, ANN002
+    def missing_vtk(name, globals=None, locals=None, fromlist=(), level=0):
         if name == "vtk":
             raise ImportError("no vtk")
         return real_import(name, globals, locals, fromlist, level)
 
     monkeypatch.delitem(sys.modules, "vtk", raising=False)
     monkeypatch.setattr("builtins.__import__", missing_vtk)
-    monkeypatch.setattr(srv, "_VTK_LOG_ROUTER_INSTALLED", False)
+    monkeypatch.setattr(vtk_pipeline, "_INSTALLED", set())
     srv._install_vtk_log_router()
-    assert srv._VTK_LOG_ROUTER_INSTALLED is False
+    assert not vtk_pipeline._INSTALLED
 
     class FakeOutputWindow:
         @staticmethod
-        def SetInstance(_instance) -> None:  # noqa: N802
+        def SetInstance(_instance) -> None:
             pass
 
     class FakeObject:
         @staticmethod
-        def GlobalWarningDisplayOff() -> None:  # noqa: N802
+        def GlobalWarningDisplayOff() -> None:
             pass
 
     class OldLogger:
         @staticmethod
-        def SetStderrVerbosity(_value: int) -> None:  # noqa: N802
+        def SetStderrVerbosity(_value: int) -> None:
             raise AttributeError("old")
 
     monkeypatch.setattr("builtins.__import__", real_import)
@@ -448,7 +485,7 @@ def test_install_vtk_log_router_ignores_missing_and_old_vtk(
         ),
     )
     srv._install_vtk_log_router()
-    assert srv._VTK_LOG_ROUTER_INSTALLED is True
+    assert {"vtk_log_router"} == vtk_pipeline._INSTALLED
 
 
 @pytest.mark.parametrize(
@@ -598,7 +635,7 @@ def test_scatter_selection_resolves_plot_indices_across_splits() -> None:
         selected = srv._scatter_selected_rows(figure, points)
         assert selected == {("train", "2"), ("test", "0")}
         frame = globals_dataframe(records, selected)
-        assert list(zip(frame["split"], frame["sample_id"])) == [
+        assert list(zip(frame["split"], frame["sample_id"], strict=True)) == [
             ("train", "2"),
             ("test", "0"),
         ]
