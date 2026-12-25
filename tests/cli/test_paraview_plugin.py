@@ -220,6 +220,7 @@ def test_windows_paraview_process_poll_delegates_to_launcher():
     assert process.poll() == 7
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="WSL runs Linux Python")
 def test_wsl_windows_paraview_uses_real_windows_pid(monkeypatch, tmp_path):
     """WSL launches return the Windows PID and preserve plugin arguments."""
     captured = {}
@@ -546,6 +547,7 @@ def test_paraview_script_directory_is_cleaned_up_on_plugin_failure(
     assert list(tmp_path.iterdir()) == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="WSL runs Linux Python")
 def test_paraview_script_directory_is_cleaned_up_on_windows_launch_failure(
     monkeypatch, tmp_path
 ):

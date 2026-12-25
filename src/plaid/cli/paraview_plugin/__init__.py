@@ -189,7 +189,7 @@ def _to_windows_path(path: str) -> str:
 def _read_line_with_timeout(stream: _PipeStream, timeout: float) -> str:
     """Read one line from a pipe without waiting indefinitely."""
     fileno = getattr(stream, "fileno", None)
-    if fileno is None:
+    if fileno is None or os.name == "nt":
         return _read_line_in_thread(stream, timeout)
     try:
         fd = fileno()

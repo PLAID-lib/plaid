@@ -1614,6 +1614,7 @@ def test_stop_process_delegates_without_signaling_windows_pid(monkeypatch):
         serve.os,
         "killpg",
         lambda *_: pytest.fail("a Windows PID must not be used as a process group"),
+        raising=False,
     )
     calls = []
 
