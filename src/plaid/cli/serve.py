@@ -891,7 +891,10 @@ def main(argv: list[str] | None = None) -> int:
     Returns:
         Process exit code.
     """
-    args = _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.dataset is not None and not Path(args.dataset).is_dir():
+        parser.error(f"--dataset directory does not exist: {args.dataset}")
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
@@ -899,9 +902,15 @@ def main(argv: list[str] | None = None) -> int:
     # Clean up on SIGTERM as on Ctrl-C.
     signal.signal(signal.SIGTERM, signal.default_int_handler)
     context = ServeContext(default_dataset_uri=args.dataset, dataset_root=args.root)
-    server = _ServeHTTPServer(
-        (str(args.host), int(args.port)), context, args.allowed_host
-    )
+    try:
+        server = _ServeHTTPServer(
+            (str(args.host), int(args.port)), context, args.allowed_host
+        )
+    except OSError as exc:
+        log.error(
+            "Cannot listen on %s:%s: %s", args.host, args.port, exc.strerror or exc
+        )
+        return 1
     log.info("PLAID data API listening on http://%s:%s", args.host, server.server_port)
 
     if not args.ParaViewRun:

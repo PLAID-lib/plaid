@@ -610,6 +610,12 @@ def build_layout(  # pragma: no cover - trame/VTK UI startup is not CI-headless 
                 v_if=("loading",),
             )
 
+        # Vuetify animates VMain's padding when the footer height is
+        # measured. The panel below sizes itself from the same layout
+        # variables, so the transient mismatch resizes the application
+        # and makes ResizeObserver report a loop. Layout variables change
+        # immediately; the padding does not need to animate.
+        layout.content["style"] = "transition: none;"
         with layout.content:
             # VContainer.fill-height is a row-oriented flex container in
             # Vuetify: tabs and panels become narrow columns beside each

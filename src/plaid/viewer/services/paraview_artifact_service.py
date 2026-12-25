@@ -190,7 +190,13 @@ class ParaviewArtifactService:
         if layout.metadata_path.is_file() and not force:
             artifact = self._load_existing(layout, cache_key)
         else:
-            layout.root.mkdir(parents=True, exist_ok=True)
+            # ``Sample.save_to_dir`` creates the artifact directory itself and
+            # treats an existing directory as an overwrite (which logs a
+            # warning). Only create its parent and drop any stale partial
+            # artifact left by an interrupted export.
+            layout.root.parent.mkdir(parents=True, exist_ok=True)
+            if layout.root.exists():
+                shutil.rmtree(layout.root)
             artifact = self._create(ref, layout, cache_key)
         self._by_id = {artifact.artifact_id: artifact}
         self._current_root = layout.root
@@ -217,7 +223,6 @@ class ParaviewArtifactService:
         sample = self._dataset_service.load_sample(ref)
         times = _collect_time_values(sample)
 
-        layout.meshes_dir.mkdir(exist_ok=True)
         # PLAID writes one CGNS per timestep as ``meshes/mesh_{i:09d}.cgns``.
         sample.save_to_dir(layout.root, overwrite=True)
 

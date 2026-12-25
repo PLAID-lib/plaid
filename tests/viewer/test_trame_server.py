@@ -825,6 +825,33 @@ def test_color_range_controls_follow_field_and_reject_invalid_limits(
 
 
 @pytest.mark.usefixtures("headless_trame_view")
+def test_main_panel_does_not_animate_layout_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Avoid a ResizeObserver loop while the footer height is measured."""
+    from trame import app
+
+    from plaid.viewer.config import ViewerConfig
+    from plaid.viewer.services import (
+        ParaviewArtifactService,
+        PlaidDatasetService,
+    )
+    from plaid.viewer.trame_app.server import build_server
+
+    get_server = app.get_server
+    monkeypatch.setattr(
+        app,
+        "get_server",
+        lambda **kwargs: get_server(name="layout-transition", **kwargs),
+    )
+    service = PlaidDatasetService(ViewerConfig(datasets_root=tmp_path))
+    server = build_server(service, ParaviewArtifactService(service, tmp_path))
+    server.state.ready()
+    template = server.state["trame__template_main"]
+    assert '<VMain style="transition: none;">' in template
+
+
+@pytest.mark.usefixtures("headless_trame_view")
 def test_color_range_ui_has_independent_limits_and_modes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

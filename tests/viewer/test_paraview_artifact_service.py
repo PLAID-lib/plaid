@@ -65,6 +65,49 @@ def test_ensure_artifact_single_timestep_creates_single_cgns(
     assert artifact.cgns_path.exists()
 
 
+def test_ensure_artifact_does_not_precreate_root_or_its_meshes(
+    tmp_path: Path, ref: SampleRef
+) -> None:
+    """The artifact root is created by ``save_to_dir``, not before it.
+
+    Pre-creating it would take ``Sample.save_to_dir``'s overwrite path and log
+    an "Existing ... directory has been reset." warning on every export.
+    """
+    states: list[tuple[bool, bool]] = []
+
+    class RecordingSample(_FakeSample):
+        def save_to_dir(
+            self,
+            path: Path,
+            overwrite: bool = False,
+            memory_safe: bool = False,
+        ) -> None:
+            target = Path(path)
+            states.append((target.exists(), target.parent.is_dir()))
+            super().save_to_dir(target, overwrite=overwrite, memory_safe=memory_safe)
+
+    class RecordingService:
+        def __init__(self) -> None:
+            self.sample = RecordingSample(Path("."), 1)
+
+        def load_sample(self, _ref: SampleRef) -> RecordingSample:
+            return self.sample
+
+    service = ParaviewArtifactService(RecordingService(), tmp_path)  # type: ignore[arg-type]
+    artifact = service.ensure_artifact(ref)
+    assert states == [(False, True)]
+
+    # A stale partial root left by an interrupted export is removed before the
+    # next save, so it is not reported as an overwritten directory either.
+    artifact_root = artifact.cgns_path.parent
+    (artifact_root / "metadata.json").unlink()
+    stray = artifact_root / "stale"
+    stray.write_text("partial")
+    service.ensure_artifact(ref)
+    assert states == [(False, True), (False, True)]
+    assert not stray.exists()
+
+
 def test_ensure_artifact_time_series_writes_series_sidecar(
     tmp_path: Path, ref: SampleRef
 ) -> None:

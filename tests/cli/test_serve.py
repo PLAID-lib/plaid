@@ -1149,7 +1149,7 @@ def test_run_server_until_process_exits_kills_process_on_error(monkeypatch):
 
 
 @pytest.mark.parametrize("stop_signal", [signal.SIGINT, signal.SIGTERM])
-def test_main_runs_server_until_interrupted(monkeypatch, stop_signal):
+def test_main_runs_server_until_interrupted(monkeypatch, stop_signal, tmp_path):
     """The CLI entry point should run a server and close it when interrupted."""
     calls = []
 
@@ -1167,14 +1167,40 @@ def test_main_runs_server_until_interrupted(monkeypatch, stop_signal):
 
     monkeypatch.setattr(serve, "_ServeHTTPServer", FakeServer)
 
-    argv = ["--host", "0.0.0.0", "--port", "0", "--dataset", "data"]
+    dataset = str(tmp_path)
+    argv = ["--host", "0.0.0.0", "--port", "0", "--dataset", dataset]
     argv += ["--allowed-host", "node1", "--allowed-host", "node1.lan"]
     assert serve.main(argv) == 0
     assert calls == [
-        ("init", ("0.0.0.0", 0), "data", ["node1", "node1.lan"]),
+        ("init", ("0.0.0.0", 0), dataset, ["node1", "node1.lan"]),
         "serve_forever",
         "server_close",
     ]
+
+
+@pytest.mark.parametrize("kind", ["missing", "file"])
+def test_main_rejects_invalid_dataset_before_binding(tmp_path, capsys, kind):
+    """A missing or non-directory --dataset fails fast without a traceback."""
+    path = tmp_path / ("missing" if kind == "missing" else "file")
+    if kind == "file":
+        path.write_text("not a dataset")
+
+    with pytest.raises(SystemExit) as error:
+        serve.main(["--port", "0", "--dataset", str(path)])
+
+    assert error.value.code == 2
+    assert f"--dataset directory does not exist: {path}" in capsys.readouterr().err
+
+
+def test_main_reports_busy_port_without_traceback(tmp_path, caplog):
+    """An occupied port is reported as a concise error and a nonzero status."""
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        port = occupied.getsockname()[1]
+        assert serve.main(["--port", str(port), "--dataset", str(tmp_path)]) == 1
+
+    assert f"Cannot listen on 127.0.0.1:{port}" in caplog.text
 
 
 @pytest.mark.parametrize("argv", [[], ["--dataset", "data", "--root", "datasets"]])
@@ -1185,7 +1211,7 @@ def test_main_requires_one_dataset_source(argv):
 
 
 @pytest.mark.parametrize("return_code", [0, 3])
-def test_main_runs_until_paraview_process_exits(monkeypatch, return_code):
+def test_main_runs_until_paraview_process_exits(monkeypatch, return_code, tmp_path):
     """ParaView mode should launch the plugin and use process-bound serving."""
     calls = []
     process = object()
@@ -1211,15 +1237,16 @@ def test_main_runs_until_paraview_process_exits(monkeypatch, return_code):
         ),
     )
 
-    argv = ["--port", "8123", "--dataset", "data", "--ParaViewRun"]
+    dataset = str(tmp_path)
+    argv = ["--port", "8123", "--dataset", dataset, "--ParaViewRun"]
     assert serve.main(argv) == return_code
-    assert calls[0] == ("init", ("127.0.0.1", 8123), "data")
+    assert calls[0] == ("init", ("127.0.0.1", 8123), dataset)
     assert calls[1] == ("launch", 8123, "192.0.2.7", 0)
     assert calls[2][0] == "run_until_exit"
     assert calls[2][2] is process
 
 
-def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
+def test_main_closes_server_when_paraview_cannot_launch(monkeypatch, tmp_path):
     """A failed ParaView launch must release the bound data API port."""
     calls = []
 
@@ -1245,9 +1272,10 @@ def test_main_closes_server_when_paraview_cannot_launch(monkeypatch):
         "plaid.cli.paraview_plugin.run_paraview_with_plugin_client_server", fail
     )
 
+    dataset = str(tmp_path)
     with pytest.raises(OSError, match="ParaView not found"):
-        serve.main(["--port", "8123", "--dataset", "/tmp/data", "--ParaViewRun"])
-    assert calls == [("bind", "/tmp/data"), ("launch", 8123), "close"]
+        serve.main(["--port", "8123", "--dataset", dataset, "--ParaViewRun"])
+    assert calls == [("bind", dataset), ("launch", 8123), "close"]
 
 
 def test_malformed_origin_is_refused():
@@ -1584,7 +1612,9 @@ def test_paraview_ignoring_sigterm_behind_a_script_is_killed(
     ("bind_host", "contacted"),
     [("0.0.0.0", "127.0.0.1"), ("", "127.0.0.1"), ("localhost", "127.0.0.1")],
 )
-def test_paraview_contacts_an_address_of_the_server(monkeypatch, bind_host, contacted):
+def test_paraview_contacts_an_address_of_the_server(
+    monkeypatch, bind_host, contacted, tmp_path
+):
     """The bind address is not always an address that a client can reach."""
     launched = []
 
@@ -1595,7 +1625,15 @@ def test_paraview_contacts_an_address_of_the_server(monkeypatch, bind_host, cont
     monkeypatch.setattr(
         "plaid.cli.paraview_plugin.run_paraview_with_plugin_client_server", launch
     )
-    argv = ["--host", bind_host, "--port", "0", "--dataset", "data", "--ParaViewRun"]
+    argv = [
+        "--host",
+        bind_host,
+        "--port",
+        "0",
+        "--dataset",
+        str(tmp_path),
+        "--ParaViewRun",
+    ]
     assert serve.main(argv) == 0
     assert launched == [contacted]
 
