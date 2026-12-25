@@ -26,7 +26,8 @@ import zarr
 import zarr.errors
 from datasets import IterableDataset
 from datasets.splits import NamedSplit
-from huggingface_hub import hf_hub_download, snapshot_download
+from huggingface_hub import hf_hub_download, hf_hub_url, snapshot_download
+from huggingface_hub.utils import build_hf_headers
 from zarr.core.buffer import Buffer, BufferPrototype
 from zarr.storage import FsspecStore, LocalStore
 
@@ -288,20 +289,39 @@ def sample_generator(
     Yields:
         dict: Dictionary mapping feature names to Zarr arrays.
     """
-    base_url = (
-        f"https://huggingface.co/datasets/{repo_id}/resolve/main/data/{split}/sample_"
-    )
+    # One header build and one HTTP filesystem per set of headers: requests stay
+    # lazy and share their connection, and the token follows the Hugging Face rules
+    # (HF_TOKEN, cached login, HF_HUB_DISABLE_IMPLICIT_TOKEN).
+    headers = build_hf_headers()
+    endpoint = os.getenv("HF_ENDPOINT", "").strip().rstrip("/") or None
     for idx in ids:
         sample = {}
+        sample_path = f"data/{split}/sample_{idx:09d}"
         for feat in selected_features:
             flatten_feat = flatten_path(feat)
-            mapper = fsspec.get_mapper(base_url + f"{idx:09d}/{flatten_feat}")
+            url = hf_hub_url(
+                repo_id=repo_id,
+                filename=f"{sample_path}/{flatten_feat}",
+                repo_type="dataset",
+                revision="main",
+                endpoint=endpoint,
+            )
+            mapper = fsspec.get_mapper(url, headers=headers)
             try:
                 store = _RemoteArrayStore.from_mapper(mapper, read_only=True)
                 sample[feat] = zarr.open(store, mode="r")
             except zarr.errors.NodeNotFoundError:
                 # The sample does not have this feature. Fail if it does not exist.
-                zarr.open_group(fsspec.get_mapper(base_url + f"{idx:09d}"), mode="r")
+                sample_url = hf_hub_url(
+                    repo_id=repo_id,
+                    filename=sample_path,
+                    repo_type="dataset",
+                    revision="main",
+                    endpoint=endpoint,
+                )
+                zarr.open_group(
+                    fsspec.get_mapper(sample_url, headers=headers), mode="r"
+                )
 
         yield sample
 

@@ -1313,7 +1313,7 @@ def test_streaming_loads_the_selected_features(
     monkeypatch.setattr(
         zarr_reader.fsspec,
         "get_mapper",
-        lambda url: get_mapper(str(hub / url.split("/resolve/main/")[1])),
+        lambda url, **_: get_mapper(str(hub / url.split("/resolve/main/")[1])),
     )
     if backend == "hf_datasets":
         parquet = str(tmp_path / "train.parquet")

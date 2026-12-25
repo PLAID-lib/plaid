@@ -10,6 +10,7 @@ import sys
 import tempfile
 from pathlib import Path
 from unittest.mock import call, create_autospec
+from urllib.parse import unquote
 
 import CGNS.PAT.cgnsutils as CGU
 import fsspec
@@ -1012,7 +1013,7 @@ def fake_hub(tmp_path, monkeypatch):
     monkeypatch.setattr(
         zarr_reader.fsspec,
         "get_mapper",
-        lambda url: get_mapper(str(hub / url.split("/resolve/main/")[1])),
+        lambda url, **_: get_mapper(str(hub / unquote(url.split("/resolve/main/")[1]))),
     )
     monkeypatch.delenv("HF_ENDPOINT", raising=False)
     return hub
