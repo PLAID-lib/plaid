@@ -65,11 +65,14 @@ class PlaidClient:
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             body, reason = b"", exc.reason
-            # The body can be anything, or be cut: then, keep the standard reason.
-            with suppress(Exception):
-                body = exc.read()
-                message = json.loads(body)["error"]
-                reason = message if isinstance(message, str) else reason
+            try:
+                # The body can be anything, or be cut: then, keep the standard reason.
+                with suppress(Exception):
+                    body = exc.read()
+                    message = json.loads(body)["error"]
+                    reason = message if isinstance(message, str) else reason
+            finally:
+                exc.close()
             raise error.HTTPError(
                 exc.url, exc.code, reason, exc.headers, BytesIO(body)
             ) from None

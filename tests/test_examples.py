@@ -112,6 +112,10 @@ def test_downloadable_examples_load_first_sample(monkeypatch) -> None:
         lambda repo_id: ({"train": [0]}, {"train": FakeConverter()}),  # noqa: ARG005
     )
     queue = mp.Queue(maxsize=1)
-    downloadable_examples._load_first_sample("owner/name", queue)
+    try:
+        downloadable_examples._load_first_sample("owner/name", queue)
 
-    assert queue.get(timeout=30).get_global_names() == ["P"]
+        assert queue.get(timeout=30).get_global_names() == ["P"]
+    finally:
+        queue.close()
+        queue.join_thread()

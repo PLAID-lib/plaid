@@ -64,6 +64,8 @@ def _download_sample(repo_id: str) -> Sample:
     finally:
         process.terminate()
         process.join()
+        queue.close()
+        queue.join_thread()
 
 
 class Samples_example:

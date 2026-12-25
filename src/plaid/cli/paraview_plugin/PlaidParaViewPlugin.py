@@ -411,8 +411,11 @@ class PlaidClientBase(PlaidDataSetBase):
                 )
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
-            use_server_message(exc)
-            print(f"HTTP error: {exc.code} {exc.reason}")
+            try:
+                use_server_message(exc)
+                print(f"HTTP error: {exc.code} {exc.reason}")
+            finally:
+                exc.close()
         except error.URLError as exc:
             # DNS failure, connection refused, unreachable host, etc.
             if isinstance(exc.reason, socket.timeout):
@@ -445,12 +448,16 @@ class PlaidClientBase(PlaidDataSetBase):
             with request.urlopen(req, timeout=20) as response:
                 return json.loads(response.read().decode("utf-8"))
         except OSError as exc:
-            if isinstance(exc, error.HTTPError):
-                use_server_message(exc)
-            raise PlaidSourceError(
-                f"the request to http://{self.host_name}:{self.port_nb} failed: "
-                f"{getattr(exc, 'reason', exc)}"
-            ) from None
+            try:
+                if isinstance(exc, error.HTTPError):
+                    use_server_message(exc)
+                raise PlaidSourceError(
+                    f"the request to http://{self.host_name}:{self.port_nb} failed: "
+                    f"{getattr(exc, 'reason', exc)}"
+                ) from None
+            finally:
+                if isinstance(exc, error.HTTPError):
+                    exc.close()
 
     def GetProblemDefinition(self):
         """Fetch the problem definition from the server, with caching."""
@@ -716,8 +723,11 @@ class PlaidProcess(VTKPythonAlgorithmBase):
                 return json.loads(response.read().decode("utf-8"))
         except error.HTTPError as exc:
             # Server was reachable, but returned e.g. 400, 404, 500
-            use_server_message(exc)
-            print(f"HTTP error: {exc.code} {exc.reason}")
+            try:
+                use_server_message(exc)
+                print(f"HTTP error: {exc.code} {exc.reason}")
+            finally:
+                exc.close()
             raise
         except error.URLError as exc:
             # DNS failure, connection refused, unreachable host, etc.

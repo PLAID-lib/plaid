@@ -735,13 +735,19 @@ def _triangle(number_of_points: int) -> vtk.vtkUnstructuredGrid:
     return grid
 
 
-def _refuse(monkeypatch, plugin, body: bytes) -> None:
+def _refuse(monkeypatch, plugin, body: bytes) -> list[error.HTTPError]:
     """Make the server of the plugin refuse every request with this body."""
+    errors = []
 
     def urlopen(req, timeout):  # noqa: ARG001 - urlopen keywords
-        raise error.HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(body))
+        failure = error.HTTPError(
+            req.full_url, 400, "Bad Request", {}, io.BytesIO(body)
+        )
+        errors.append(failure)
+        raise failure
 
     monkeypatch.setattr(plugin["request"], "urlopen", urlopen)
+    return errors
 
 
 @pytest.mark.parametrize(
@@ -758,7 +764,7 @@ def test_plugin_shows_the_message_of_the_server(
 ):
     """Both sources say why the server refused a request."""
     plugin = load_plugin(False)
-    _refuse(monkeypatch, plugin, body)
+    errors = _refuse(monkeypatch, plugin, body)
     source = plugin["PlaidExplorer"]()
     assert source.GetAvailableSplits() == []
     assert vtk_messages == [
@@ -771,6 +777,8 @@ def test_plugin_shows_the_message_of_the_server(
     with pytest.raises(error.HTTPError, match=f"HTTP Error 400: {reason}"):
         process.GetSampleData(_triangle(3))
     assert capsys.readouterr().out == f"HTTP error: 400 {reason}\n"
+    assert len(errors) == 3
+    assert all(failure.closed for failure in errors)
 
 
 @pytest.mark.parametrize(

@@ -300,15 +300,21 @@ def test_samples_sends_selection_payload_and_decodes_samples(
 def test_refused_request_shows_the_message_of_the_server(monkeypatch, body, message):
     """The user reads why the server refused; the exception stays an HTTPError."""
 
+    refusal = error.HTTPError("/infos", 403, "Forbidden", {}, io.BytesIO(body))
+
     def refuse(req, timeout):  # noqa: ARG001 - urlopen keywords
-        raise error.HTTPError(req.full_url, 403, "Forbidden", {}, io.BytesIO(body))
+        raise refusal
 
     monkeypatch.setattr("plaid.utils.process_client.request.urlopen", refuse)
     with pytest.raises(error.HTTPError) as raised:
         PlaidClient("node1", 8000).infos()
-    assert str(raised.value) == message
-    assert raised.value.code == 403
-    assert raised.value.read() == body
+    try:
+        assert str(raised.value) == message
+        assert raised.value.code == 403
+        assert raised.value.read() == body
+    finally:
+        raised.value.close()
+    assert refusal.closed
 
 
 def test_samples_refuses_a_reply_with_missing_samples(monkeypatch):
