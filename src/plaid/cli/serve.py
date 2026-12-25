@@ -805,7 +805,7 @@ def _signal_group(process: Any, signum: int) -> bool:
     Returns:
         Whether the group exists. It never does on Windows, which has no groups.
     """
-    if sys.platform == "win32":
+    if sys.platform == "win32" or getattr(process, "uses_process_group", True) is False:
         return False
     try:
         os.killpg(process.pid, signum)

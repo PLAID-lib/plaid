@@ -7,10 +7,11 @@ import errno
 import logging
 import threading
 from pathlib import Path
-from subprocess import Popen
-from typing import Any
 
-from plaid.cli.paraview_plugin import run_paraview_with_plugin_client_server
+from plaid.cli.paraview_plugin import (
+    ParaViewProcess,
+    run_paraview_with_plugin_client_server,
+)
 from plaid.cli.serve import ServeContext, _ServeHTTPServer, _stop_process
 
 logger = logging.getLogger(__name__)
@@ -24,7 +25,7 @@ class ParaViewSession:
     def __init__(
         self,
         server: _ServeHTTPServer,
-        process: Popen[Any],
+        process: ParaViewProcess,
         server_thread: threading.Thread,
     ) -> None:
         """Store the running HTTP server and ParaView process.
@@ -127,6 +128,7 @@ def open_dataset_in_paraview(dataset_path: Path) -> ParaViewSession:
         raise FileNotFoundError(f"Dataset is not a directory: {path}")
     server = _create_server(ServeContext(default_dataset_uri=str(path)))
     server_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    process: ParaViewProcess | None = None
     try:
         # Bind and serve before launching: the plugin can connect immediately.
         server_thread.start()
@@ -138,6 +140,11 @@ def open_dataset_in_paraview(dataset_path: Path) -> ParaViewSession:
         session = ParaViewSession(server, process, server_thread)
         session.start()
     except BaseException:
+        if process is not None:
+            try:
+                _stop_process(process)
+            except Exception:  # the server must be closed even if stopping fails
+                logger.exception("Failed to stop ParaView after session failure")
         if server_thread.is_alive():
             server.shutdown()
         server.server_close()

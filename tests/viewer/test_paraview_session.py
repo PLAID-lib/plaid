@@ -12,6 +12,7 @@ from urllib import request
 
 import pytest
 
+from plaid.cli import paraview_plugin
 from plaid.viewer import paraview_session
 
 
@@ -79,6 +80,89 @@ def test_launch_failure_releases_port(
     )
     with pytest.raises(OSError, match="Cannot launch on"):
         paraview_session.open_dataset_in_paraview(dataset)
+
+
+def test_session_accepts_windows_paraview_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Windows process wrapper satisfies the beartyped session process type."""
+    dataset = tmp_path / "selected"
+    dataset.mkdir()
+    launcher = Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=PIPE)
+    assert launcher.stdin is not None
+    process = paraview_plugin._WindowsParaViewProcess(launcher, 4242, "123456789")
+    monkeypatch.setattr(
+        paraview_session,
+        "run_paraview_with_plugin_client_server",
+        lambda **_: process,
+    )
+
+    session = paraview_session.open_dataset_in_paraview(dataset)
+    try:
+        assert session.process is process
+        assert session in paraview_session._sessions
+    finally:
+        launcher.stdin.close()
+        deadline = time.monotonic() + 10
+        while session in paraview_session._sessions:
+            assert time.monotonic() < deadline, "the session did not close"
+            time.sleep(0.05)
+        if launcher.poll() is None:
+            launcher.kill()
+        launcher.wait(timeout=5)
+
+
+def test_session_construction_failure_stops_process_and_releases_server(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A failed session construction stops ParaView and closes the API server."""
+    dataset = tmp_path / "selected"
+    dataset.mkdir()
+    calls: list[object] = []
+    port = 0
+
+    class Process:
+        uses_process_group = False
+        pid = 4242
+        returncode = None
+
+        def poll(self) -> int | None:
+            return None
+
+        def terminate(self) -> None:
+            calls.append("terminate")
+
+        def wait(self, timeout: float | None = None) -> int:
+            calls.append(("wait", timeout))
+            return 0
+
+        def kill(self) -> None:
+            calls.append("kill")
+
+    class FailingSession:
+        def __init__(self, server: object, process: object, _thread: object) -> None:
+            nonlocal port
+            port = server.server_port
+            calls.append(("init", process))
+            raise RuntimeError("session failed")
+
+    process = Process()
+    monkeypatch.setattr(
+        paraview_session,
+        "run_paraview_with_plugin_client_server",
+        lambda **_: process,
+    )
+    monkeypatch.setattr(paraview_session, "ParaViewSession", FailingSession)
+    monkeypatch.setattr(paraview_session, "_PARAVIEW_PORTS", (0,))
+
+    with pytest.raises(RuntimeError, match="session failed"):
+        paraview_session.open_dataset_in_paraview(dataset)
+
+    assert ("init", process) in calls
+    assert "terminate" in calls
+    assert ("wait", 5) in calls
+    with socket.socket() as released:
+        released.bind(("127.0.0.1", port))
 
 
 def test_missing_dataset_is_rejected(tmp_path: Path) -> None:

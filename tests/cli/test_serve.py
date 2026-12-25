@@ -1608,6 +1608,33 @@ def test_paraview_ignoring_sigterm_behind_a_script_is_killed(
         _wait_until(lambda: not _is_running(pid), timeout=5)
 
 
+def test_stop_process_delegates_without_signaling_windows_pid(monkeypatch):
+    """A Windows wrapper is stopped through its own process methods."""
+    monkeypatch.setattr(
+        serve.os,
+        "killpg",
+        lambda *_: pytest.fail("a Windows PID must not be used as a process group"),
+    )
+    calls = []
+
+    class WindowsProcess:
+        uses_process_group = False
+
+        def terminate(self):
+            calls.append("terminate")
+
+        def wait(self, timeout=None):
+            calls.append(("wait", timeout))
+            return 0
+
+        def kill(self):
+            calls.append("kill")
+
+    serve._stop_process(WindowsProcess())
+    assert calls[0] == "terminate"
+    assert calls[1][0] == "wait"
+
+
 @pytest.mark.parametrize(
     ("bind_host", "contacted"),
     [("0.0.0.0", "127.0.0.1"), ("", "127.0.0.1"), ("localhost", "127.0.0.1")],
